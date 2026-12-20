@@ -9,6 +9,14 @@ pub fn get(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/plain; charset=utf-8",
             include_bytes!("../dashboard/dist/NOTICE.txt"),
         ),
+        "/manrope.woff2" => (
+            "font/woff2",
+            include_bytes!("../dashboard/dist/manrope.woff2"),
+        ),
+        "/space-grotesk.woff2" => (
+            "font/woff2",
+            include_bytes!("../dashboard/dist/space-grotesk.woff2"),
+        ),
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../dashboard/dist/app.js"),
