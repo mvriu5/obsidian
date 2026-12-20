@@ -138,16 +138,16 @@ function App(){
  return <div className={'shell '+(menu?'nav-open':'')}>
  {menu&&<button className="scrim" aria-label="Menü schließen" onClick={()=>setMenu(false)}/>}
  <aside className="rail">
- <div className="logo"><Mark/><span>Obsidian<small>Server Console</small></span></div>
+ <div className="logo"><Mark/><span>Obsidian<small>{data.standaloneLab?"Practice Lab":"Server Console"}</small></span></div>
  <nav>{Object.entries(pages).map(([k,[label,Icon]])=><React.Fragment key={k}>
  {['home','practice','performance','lab'].includes(k)&&<small>{{home:'Monitor',practice:'Verwaltung',performance:'System',lab:'Entwicklung'}[k]}</small>}
  <button aria-current={key===k?'page':undefined} onClick={()=>go(k)}><Icon size={18}/>{label}{k==='matches'&&<span>{data.matches.length}</span>}{k==='players'&&<span>{data.players.length}</span>}{k==='lab'&&data.labRunning&&<i className="dot"/>}</button>
  </React.Fragment>)}</nav>
- <Skyline/><div className="railfoot"><ShieldCheck size={16}/> Nur lokal <small>v{data.version}</small></div>
+ <Skyline/><div className="railfoot"><ShieldCheck size={16}/> {data.standaloneLab?'Testserver · lokal':'Nur lokal'} <small>v{data.version}</small></div>
  </aside>
  <main className="workspace">
  <header className="top"><button className="hamb" onClick={()=>setMenu(true)} aria-label="Navigation"><Menu size={21}/></button>
- <div><h1>{title}</h1><span>{data.season||'Obsidian'} <i/> Java 26.4.1</span></div>
+ <div><h1>{title}</h1>{data.standaloneLab&&key!=="lab"&&<button className="labShortcut" onClick={()=>go("lab")}><FlaskConical size={15}/>Lab</button>}<span>{data.standaloneLab?'Testserver':data.season||'Obsidian'} <i/> Java 26.4.1</span></div>
  <span className="uptime"><Clock3 size={15}/>{duration(data.uptime)}</span>
  <button className="addr" title="Port kopieren" onClick={()=>navigator.clipboard.writeText(String(data.port)).then(()=>notify('Port kopiert.'),()=>notify('Kopieren fehlgeschlagen.',true))}><Machine size={15}/> Port {data.port}<Copy size={13}/></button>
  <span className={'state '+(offline?'off':'')}><i className="dot"/>{offline?'Getrennt':'Online'}</span></header>

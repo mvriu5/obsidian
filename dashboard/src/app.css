@@ -142,3 +142,6 @@ svg{flex-shrink:0}
  .homegrid>.stack:first-child{order:2}.homegrid .duel{grid-template-columns:52px minmax(0,1fr) auto 14px}.top .state{font-size:12px}
 }
 @media(max-height:820px){.sky{display:none}.railfoot{margin-top:auto}.rail nav>small{margin-top:18px}}
+.labShortcut{display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-size:13px;font-weight:700;background:#302640;border:1px solid #483562;padding:6px 11px;border-radius:20px}
+.labShortcut:hover{background:#453562}
+@media(max-width:720px){.top>div{gap:9px}.labShortcut{padding:5px 8px}.top:has(.labShortcut) .state{display:none}}

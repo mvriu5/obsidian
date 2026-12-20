@@ -33,7 +33,7 @@ Wähle einen Kopf oder eine Zeile in der Spielerliste. Die Detailansicht folgt d
 
 ## Einen Gegner hinzufügen
 
-1. Im Projektordner **Start-Lab.cmd** öffnen. Dafür brauchst du Node.js 22 oder neuer und die mitgelieferte `obsidian-0.30.exe`. Der Starter öffnet das [Dashboard](http://127.0.0.1:8765) und eine leere lokale Testinstanz. Falls sich der Browser nicht öffnet, die Adresse manuell aufrufen.
+1. Im Projektordner **Start-Lab.cmd** öffnen. Dafür brauchst du Node.js 22 oder neuer und die mitgelieferte `obsidian-0.30.exe`. Der Starter öffnet das [Dashboard](http://127.0.0.1:8767) und eine leere lokale Testinstanz. Falls sich der Browser nicht öffnet, die Adresse manuell aufrufen.
 2. In Minecraft Java über **Direktverbindung** mit `127.0.0.1:25566` verbinden. Der normale Server auf Port 25565 wird nicht verwendet.
 3. Im Dashboard **LabNova** hinzufügen, **Kämpfen** und die automatische Annahme auswählen.
 4. Im Spiel `/obsidian duel LabNova classic` eingeben. Alternativ im Dashboard **Unranked beitreten** auswählen und selbst mit `/obsidian queue classic` derselben Warteschlange beitreten.

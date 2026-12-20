@@ -58,8 +58,8 @@ export default function Lab({ data, act }) {
         <span className={'lab29-state lab29-'+phase} role="status">{statusLabels[phase]}</span>
         {live && <code>127.0.0.1:25566</code>}
       </div>
-      {live && <a className="btn" href={labUrl} target="_blank" rel="noopener noreferrer">Separat öffnen <ArrowUpRight size={15}/></a>}
-      {live ? <button className="btn danger" disabled={busy || confirm} onClick={()=>setConfirm(true)}><Square size={14}/> Lab stoppen</button>
+      {live && <a className="btn" href={labUrl+'/tools'} target="_blank" rel="noopener noreferrer">Separat öffnen <ArrowUpRight size={15}/></a>}
+      {data.standaloneLab ? <small>Beenden mit Strg+C im Lab-Fenster</small> : live ? <button className="btn danger" disabled={busy || confirm} onClick={()=>setConfirm(true)}><Square size={14}/> Lab stoppen</button>
         : <button className="btn primary" disabled={working} onClick={()=>send('labStart')}>
           {working ? <LoaderCircle className="lab29-spin" size={16}/> : <Play size={16}/>}
           {working ? 'Bitte warten' : 'Lab starten'}

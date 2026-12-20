@@ -25,7 +25,7 @@
 .lab29-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .lab29-tools article{padding:22px}
 .lab29-tools h3{margin:12px 0 6px;font-size:16px}
-.lab29-frame{display:block;width:100%;height:max(760px,calc(100dvh - 210px));color-scheme:dark}
+.lab29 .lab29-frame{display:block;border:0;background:var(--bg);width:100%;height:max(760px,calc(100dvh - 210px));color-scheme:dark}
 .lab29-spin{animation:lab29spin 1s linear infinite}
 @keyframes lab29spin{to{transform:rotate(360deg)}}
 @media(max-width:900px){.lab29-preview,.lab29-tools{grid-template-columns:1fr}.lab29-field img{max-height:245px}.lab29-field{min-height:220px}.lab29-toolbar{justify-content:space-between}.lab29-title{width:100%}}

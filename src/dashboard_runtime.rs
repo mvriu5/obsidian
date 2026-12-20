@@ -4,6 +4,7 @@ use serde_json::json;
 
 pub(super) struct Admin {
     http: dashboard::Dashboard,
+    standalone_lab: bool,
     history: dashboard_state::History,
     lab: Lab,
     sample: Instant,
@@ -18,6 +19,7 @@ impl Admin {
         console::log("DASH", "Lokale Verwaltung gestartet");
         Some(Self {
             http,
+            standalone_lab: std::env::var_os("OBSIDIAN_STANDALONE_LAB").is_some(),
             history: Default::default(),
             lab: Default::default(),
             sample: Instant::now(),
@@ -30,6 +32,9 @@ impl Admin {
         if let Some((v, reply)) = self.http.poll() {
             let kind = v["action"].as_str().unwrap_or("");
             let result = match kind {
+                "labStart" | "labStop" if self.standalone_lab => {
+                    Err("Dieses Lab wird über Start-Lab.cmd verwaltet.".into())
+                }
                 "labStart" => self
                     .lab
                     .start(rt.cfg.network.dashboard_port)
@@ -53,8 +58,13 @@ impl Admin {
         }
         if (changed || now >= self.refresh) && self.http.wanted() {
             let mut state = self.history.snapshot(players, rt, m);
-            state["labRunning"] = json!(self.lab.running());
-            state["labStatus"] = json!(self.lab.status());
+            state["standaloneLab"] = json!(self.standalone_lab);
+            state["labRunning"] = json!(self.standalone_lab || self.lab.running());
+            state["labStatus"] = json!(if self.standalone_lab {
+                "running"
+            } else {
+                self.lab.status()
+            });
             state["log"] = console::recent();
             self.http.publish(state);
             self.refresh =

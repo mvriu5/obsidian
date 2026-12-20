@@ -4,11 +4,13 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {pathToFileURL} from 'node:url';
 import {Lab} from './lab.mjs';
-import {Sandbox} from './sandbox.mjs';
+import {Sandbox,labDashboardPort,labDashboardUrl} from './sandbox.mjs';
 
 const host='127.0.0.1', port=8765, origin='http://'+host+':'+port;
 const files=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/style.css',['style.css','text/css']]]);
 
+files.set('/tools',['index.html','text/html']);
+for(const font of ['manrope','space-grotesk']) files.set('/'+font+'.woff2',['../../../dashboard/dist/'+font+'.woff2','font/woff2']);
 files.set('/atlas.js',['atlas.js','text/javascript']);
 for(const file of ['geometry.js','camera.js','replay.js']) files.set('/'+file,[file,'text/javascript']);
 files.set('/art.js',['art.js','text/javascript']);
@@ -16,14 +18,14 @@ for(let i=0;i<11;i++) for(const suffix of ['','-top']) {
   const file='map-'+i+suffix+'.png';
   files.set('/'+file,[file,'image/png']);
 }
-export function handler(lab, managed=false) {
+export function handler(lab, managed=false, standalone=false) {
   return async (req,res)=>{
-    const embed=managed && req.url==='/embedded';
-    const dashboardPort=Number(process.env.OBSIDIAN_DASHBOARD_PORT);
+    const embed=(managed||standalone) && req.url==='/embedded';
+    const dashboardPort=standalone?labDashboardPort:Number(process.env.OBSIDIAN_DASHBOARD_PORT);
     const parent=embed?"http://127.0.0.1:"+(Number.isInteger(dashboardPort)&&dashboardPort>0&&dashboardPort<=65535?dashboardPort:8766):"'none'";
     const send=(status,value,type='application/json')=>{
       res.writeHead(status,{
-        'Content-Type':type==='image/png'?type:type+'; charset=utf-8','Cache-Control':type==='image/png'?'private, max-age=3600':'no-store',
+        'Content-Type':type==='image/png'||type==='font/woff2'?type:type+'; charset=utf-8','Cache-Control':type==='image/png'?'private, max-age=3600':'no-store',
         'Content-Security-Policy':"default-src 'self'; frame-ancestors "+parent+"; base-uri 'none'; form-action 'none'; object-src 'none'",
         'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':embed?'same-site':'same-origin'
       });
@@ -32,6 +34,10 @@ export function handler(lab, managed=false) {
     try {
       if(req.headers.host!==host+':'+port || (req.headers.origin && req.headers.origin!==origin))
         return send(403,{error:'Ungültige Herkunft.'});
+      if(req.method==='GET' && standalone && req.url==='/') {
+        res.writeHead(302,{Location:labDashboardUrl+'/','Cache-Control':'no-store'});
+        return res.end();
+      }
       if(req.method==='GET' && embed) {
         const html=await readFile(new URL('./public/index.html',import.meta.url),'utf8');
         return send(200,html.replace('<body>','<body class="embedded">'),'text/html');
@@ -61,7 +67,9 @@ export function handler(lab, managed=false) {
 async function launch() {
   const sandbox=new Sandbox(), lab=new Lab(sandbox);
   const managed=process.argv.includes('--managed');
-  const web=createServer({requestTimeout:10000},handler(lab,managed));
+  const standalone=!managed && process.argv.includes("--dashboard");
+  const url=standalone?labDashboardUrl:origin;
+  const web=createServer({requestTimeout:10000},handler(lab,managed,standalone));
   let timer,closing=false;
   async function stop(error) {
     if(closing) return;
@@ -86,14 +94,14 @@ async function launch() {
     web.listen(port,host);
     await once(web,'listening');
     if(closing) return;
-    await sandbox.start(text=>lab.log(text),stop);
+    await sandbox.start(text=>lab.log(text),stop,standalone);
     if(closing) return;
     timer=setInterval(()=>lab.tick(),50);
     if(managed) console.log('OBSIDIAN_LAB_READY');
-    console.log('Practice Lab   '+origin+'\nMinecraft      '+host+':'+sandbox.port+
+    console.log('Practice Lab   '+url+'\nMinecraft      '+host+':'+sandbox.port+
       '\nTestdaten      '+sandbox.dir+'\nStrg+C beendet Dashboard und Testserver.');
     if(process.platform==='win32' && process.argv.includes('--open')) {
-      spawn('explorer.exe',[origin],{windowsHide:true,stdio:'ignore'}).on('error',()=>console.log(origin)).unref();
+      spawn('explorer.exe',[url],{windowsHide:true,stdio:'ignore'}).on('error',()=>console.log(url)).unref();
     }
   } catch(e) {await stop(e.message);}
 }

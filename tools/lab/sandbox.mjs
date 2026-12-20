@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {check} from './rules.mjs';
 
-export const settings = port => [
+export const labDashboardPort=8767;
+export const labDashboardUrl="http://127.0.0.1:"+labDashboardPort;
+export const settings = (port,dashboard=false) => [
   'port='+port,'view_distance=4','local_admin=false','operators=[]','pvp=true',
   '[practice]','enabled=true','lobby=true',
-  '[network]','bind="127.0.0.1"','online_mode=false','max_players=40','compression=256',
+  '[network]','dashboard_port='+(dashboard?labDashboardPort:0),'bind="127.0.0.1"','online_mode=false','max_players=40','compression=256',
   'motd="Obsidian Practice Lab"','[combat]',''
 ].join('\n');
 
@@ -17,16 +19,17 @@ export class Sandbox {
   port=25566;
   ready=false;
   metrics={players:null,tps:null,mspt:null,memoryMiB:null};
-  async start(log,exit) {
+  async start(log,exit,dashboard=false) {
     const managed=process.argv.includes('--managed') && process.env.OBSIDIAN_LAB_EXE;
     const exe=managed||fileURLToPath(new URL('../../obsidian-0.30.exe',import.meta.url));
     await access(exe).catch(()=>{throw Error('Server-Build für das Lab fehlt im Projektordner.');});
     this.dir=await mkdtemp(join(tmpdir(),'obsidian-lab-'));
-    await writeFile(join(this.dir,'obsidian.toml'),settings(this.port),{flag:'wx'});
+    await writeFile(join(this.dir,'obsidian.toml'),settings(this.port,dashboard),{flag:'wx'});
     if(this.stopping) throw Error('Start abgebrochen.');
     const env={...process.env};
     for(const k of Object.keys(env)) if(k.toUpperCase().startsWith('OBSIDIAN_')) delete env[k];
-    env.OBSIDIAN_NO_DASHBOARD='1';
+    if(dashboard) env.OBSIDIAN_STANDALONE_LAB='1';
+    else env.OBSIDIAN_NO_DASHBOARD='1';
     const child=this.child=spawn(exe,[],{cwd:this.dir,env,windowsHide:true});
     child.stdin.on('error',()=>{});
     this.done=new Promise(resolve=>{
@@ -41,11 +44,16 @@ export class Sandbox {
     });
     child.stderr.on('data',data=>{log(data.toString().trim());console.error(data.toString().trim());});
     await new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>reject(Error('Startzeit überschritten.')),30000);
+      let gameReady=false,uiReady=!dashboard;
+      const timer=setTimeout(()=>reject(Error(uiReady?'Startzeit überschritten.':'Lab-Dashboard nicht bereit. Port 8767 und Serverversion prüfen.')),30000);
       child.once('error',reject);
       child.once('close',()=>{clearTimeout(timer);reject(Error('Testserver konnte nicht starten.'));});
       createInterface({input:child.stdout}).on('line',line=>{
-        if(!this.ready && line.includes('127.0.0.1:'+this.port+' | offline') && line.includes('help for commands')) {
+        if(line.trim()==="Dashboard  "+labDashboardUrl) uiReady=true;
+        if(line.includes('127.0.0.1:'+this.port+' | offline') && line.includes('help for commands')) {
+          gameReady=true;
+        }
+        if(!this.ready && gameReady && uiReady) {
           clearTimeout(timer);
           this.ready=true;
           resolve();
