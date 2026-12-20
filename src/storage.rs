@@ -197,6 +197,9 @@ fn player_path(uuid: [u8; 16], name: &str, verified: bool) -> PathBuf {
 fn verified(cfg: &Settings) -> bool {
     cfg.network.online_mode || std::env::var_os("OBSIDIAN_VELOCITY_SECRET").is_some()
 }
+pub(super) fn managed(cfg: &Settings, world: &str) -> bool {
+    reserved(cfg, world) || (cfg.lobby() && world == "lobby")
+}
 pub(super) fn reserved(cfg: &Settings, world: &str) -> bool {
     cfg.practice.enabled && crate::settings::PRACTICE_WORLDS.contains(&world)
 }
@@ -245,7 +248,8 @@ pub(super) fn load_player(a: &mut Player, rt: &Runtime) -> Result<bool, String> 
     a.items.food = s.food;
     a.items.saturation = s.saturation;
     a.items.exhaustion = s.exhaustion;
-    if s.version == 2
+    if !rt.cfg.lobby()
+        && s.version == 2
         && let Some(location) = s.location
         && !reserved(&rt.cfg, &location.world)
     {
@@ -363,7 +367,7 @@ impl Runtime {
             .chain(saved.borders.keys())
             .chain(saved.spawns.keys())
             .chain(saved.void.iter())
-            .find(|name| reserved(&self.cfg, name))
+            .find(|name| managed(&self.cfg, name))
         {
             return Err(format!(
                 "Saved world {name} conflicts with Practice. Disable Practice before moving this world."
@@ -399,13 +403,13 @@ impl Runtime {
             spawns: self
                 .spawns
                 .iter()
-                .filter(|(w, _)| !reserved(&self.cfg, w))
+                .filter(|(w, _)| !managed(&self.cfg, w))
                 .map(|(w, p)| (w.clone(), *p))
                 .collect(),
             ..Default::default()
         };
         for w in self.worlds.names() {
-            if reserved(&self.cfg, w) {
+            if managed(&self.cfg, w) {
                 continue;
             }
             save.blocks.insert(w.into(), self.blocks.snapshot(w));
@@ -421,6 +425,9 @@ impl Runtime {
     fn persistent_containers(&self) -> containers::Store {
         let mut store = self.containers.clone();
         if self.cfg.practice.enabled {
+            if self.cfg.lobby() {
+                store.remove("lobby");
+            }
             for name in crate::settings::PRACTICE_WORLDS {
                 store.remove(name);
             }
@@ -512,7 +519,7 @@ pub(super) fn manage(
             }
             return Ok("Access updated".into());
         }
-        [_, world, ..] if reserved(&rt.cfg, world) => {
+        [_, world, ..] if managed(&rt.cfg, world) => {
             return Err("Practice arenas are managed by the plugin".into());
         }
         ["spawn" | "reset" | "import", world, ..]

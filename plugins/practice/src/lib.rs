@@ -1,6 +1,7 @@
 //! Practice rules and matchmaking. Player IDs are valid for one connection.
 //! The host owns the clock, world transitions and temporary inventories.
 pub mod kits;
+pub mod lobby;
 pub mod maps;
 use std::collections::{BTreeMap, VecDeque};
 

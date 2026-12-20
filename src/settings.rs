@@ -9,6 +9,7 @@ pub const PRACTICE_WORLDS: [&str; 3] = ["practice0", "practice1", "practice2"];
 #[serde(default, deny_unknown_fields)]
 pub struct PracticeSettings {
     pub enabled: bool,
+    pub lobby: bool,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +77,10 @@ fn enabled() -> bool {
     true
 }
 impl Settings {
+    pub fn lobby(&self) -> bool {
+        self.practice.enabled && self.practice.lobby
+    }
+
     pub fn rules(&self, name: &str) -> (bool, f64, &Config) {
         let w = self.instances.get(name);
         (
@@ -164,7 +169,8 @@ impl Settings {
             return Err("Invalid network limits".into());
         }
         if cfg.practice.enabled {
-            for name in PRACTICE_WORLDS {
+            let lobby = cfg.lobby().then_some("lobby");
+            for name in PRACTICE_WORLDS.into_iter().chain(lobby) {
                 if cfg.instances.contains_key(name) {
                     return Err(format!(
                         "World {name} is reserved while Practice is enabled"
@@ -173,9 +179,9 @@ impl Settings {
                 cfg.instances.insert(
                     name.into(),
                     Instance {
-                        void: false,
-                        radius: 48.,
-                        pvp: Some(true),
+                        void: name == "lobby",
+                        radius: if name == "lobby" { 80. } else { 48. },
+                        pvp: Some(name != "lobby"),
                         reach: None,
                         combat: None,
                     },
@@ -253,6 +259,8 @@ mod tests {
     fn practice_worlds_follow_config_and_repeated_population() {
         let cfg = Settings::parse("port=25565\n[combat]\n[practice]\nenabled=true").unwrap();
         assert!(cfg.practice.enabled);
+        assert!(!cfg.lobby());
+        assert!(!cfg.instances.contains_key("lobby"));
         let mut worlds = crate::world::Worlds::default();
         cfg.populate(&mut worlds).unwrap();
         cfg.populate(&mut worlds).unwrap();
@@ -262,6 +270,26 @@ mod tests {
             assert_eq!(worlds.radius(name), 48.);
             assert!(cfg.rules(name).0);
             assert!(cfg.instances[name].combat.is_none());
+        }
+    }
+    #[test]
+    fn practice_lobby_requires_both_flags_and_reserves_its_name() {
+        let config = "port=25565\n[combat]\n[practice]\nenabled=true\nlobby=true";
+        let cfg = Settings::parse(config).unwrap();
+        assert!(cfg.lobby());
+        let mut worlds = crate::world::Worlds::default();
+        cfg.populate(&mut worlds).unwrap();
+        assert!(worlds.is_void("lobby"));
+        assert_eq!(worlds.radius("lobby"), 80.);
+        assert!(!cfg.rules("lobby").0);
+        let custom = format!("{config}\n[instances.lobby]\nradius=40");
+        assert!(Settings::parse(&custom).is_err());
+        for flag in ["enabled", "lobby"] {
+            let cfg =
+                Settings::parse(&custom.replace(&format!("{flag}=true"), &format!("{flag}=false")))
+                    .unwrap();
+            assert!(!cfg.lobby());
+            assert_eq!(cfg.instances["lobby"].radius, 40.);
         }
     }
     #[test]

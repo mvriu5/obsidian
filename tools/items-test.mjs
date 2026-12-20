@@ -16,7 +16,7 @@ export function floats(...values) {
 }
 export function position(x,y,z) {
   const b = Buffer.alloc(8);
-  b.writeBigUInt64BE((BigInt(x) << 38n) | (BigInt(z) << 12n) | BigInt(y));
+  b.writeBigUInt64BE((BigInt.asUintN(26,BigInt(x)) << 38n) | (BigInt.asUintN(26,BigInt(z)) << 12n) | BigInt.asUintN(12,BigInt(y)));
   return b;
 }
 export const stone = position(9,64,7);

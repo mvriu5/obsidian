@@ -21,7 +21,7 @@ cargo run --locked
 On Windows, `Start.cmd` also works. It uses the matching prebuilt executable when available and falls back to Cargo. The repository contains source code.
 
 1. Open **Multiplayer → Direct Connection** in Java Edition and enter `127.0.0.1:25565`.
-2. Walk around the flat starter world or connect a second player. You start empty-handed.
+2. Explore Astral Court or connect a second player to start a duel. New profiles start empty-handed.
 3. Use `/obsidian help` in chat to see your commands. Type `obsidian stop` in the server console to save and shut down.
 
 ## Practice 1v1
@@ -47,7 +47,13 @@ Three arenas rotate between matches. Up to three pairs can play concurrently. Ea
 
 The [Practice crate](plugins/practice) is compiled with the server. The shipped configuration enables it. Existing installations can add `[practice]` with `enabled = true` and restart. The world names `practice0`, `practice1` and `practice2` are reserved while enabled. Finish duels before reloading. The separate Wasm duel example changes server-wide join and combat rules and should stay inactive when using Practice.
 
-## What's in 0.8
+### Astral Court
+
+The shipped configuration sets `lobby = true` in `[practice]`. Players join on the central avenue facing the floating amethyst. The plaza, bridges and towers are generated from [the lobby layout](plugins/practice/src/lobby.rs) at startup. The lobby is protected against PvP, building and mining. Falling off the islands returns you to spawn. Players keep their saved inventory on login. A duel returns them to the position they left.
+
+The lobby uses the reserved name `lobby` and leaves the original `world` terrain intact. Set `lobby = false` and restart to resume regular world and position loading.
+
+## What's in 0.9
 
 - **Movement** — Ground and air acceleration, momentum when turning, collision checks and ping-aware recovery. A normal jump off a three-block ledge is safe.
 - **PvP** — Sprint resets, sword blocking, separate air knockback, directional hurt feedback and hit checks against recent target positions.
@@ -151,6 +157,7 @@ node tools/terrain-test.mjs target/debug/obsidian
 node tools/container-test.mjs target/debug/obsidian
 node tools/automation-test.mjs target/debug/obsidian
 node tools/practice-test.mjs target/debug/obsidian
+node tools/lobby-test.mjs target/debug/obsidian
 node tools/online-test.mjs target/debug/obsidian
 node tools/plugin-test.mjs target/debug/obsidian
 node tools/velocity-test.mjs target/debug/obsidian

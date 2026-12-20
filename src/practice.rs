@@ -30,6 +30,20 @@ pub(super) fn setup(rt: &mut Runtime) -> Result<(), String> {
     if !rt.cfg.practice.enabled {
         return Ok(());
     }
+    if rt.cfg.lobby() {
+        let data = obsidian_practice::lobby::build()
+            .into_iter()
+            .map(|(pos, name)| {
+                crate::blocks::state_id(name)
+                    .map(|id| (pos, id))
+                    .ok_or_else(|| format!("Unknown lobby block {name}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        rt.blocks.restore("lobby", &data)?;
+        rt.spawns
+            .insert("lobby".into(), obsidian_practice::lobby::SPAWN);
+        println!("Astral Court | {} blocks", data.len());
+    }
     for (index, world) in WORLDS.into_iter().enumerate() {
         let cells = obsidian_practice::maps::build(index)
             .into_iter()

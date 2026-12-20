@@ -543,7 +543,15 @@ impl Player {
                     self.last_move = now;
                     self.physics.record(now, self.pos, self.sneak);
 
-                    self.land(step.damage, others);
+                    if rt.cfg.lobby() && self.world == "lobby" {
+                        if self.pos[1] < 80. {
+                            self.teleport(self.home);
+                            self.broadcast(others, self.movement());
+                            return Ok(());
+                        }
+                    } else {
+                        self.land(step.damage, others);
+                    }
                 }
                 if kind == 31 || kind == 32 {
                     self.yaw = f32::from_be_bytes(bytes(&mut r)?);
@@ -664,6 +672,12 @@ fn add(
         .unwrap_or([8., 64., 8.]);
     let mut a = Player::new(id, uuid, name, out, rt.spawn_point("world", home));
     a.original_home = home;
+    if rt.cfg.lobby() {
+        a.world = "lobby".into();
+        a.home = obsidian_practice::lobby::SPAWN;
+        a.pitch = -18.;
+        a.pos = a.home;
+    }
     let restored = match storage::load_player(&mut a, rt) {
         Ok(value) => value,
         Err(e) => {
@@ -692,8 +706,14 @@ fn add(
         a.gain(0);
     } else {
         a.batch(a.inventory.sync());
+        if rt.cfg.lobby() {
+            a.emit(a.vitals());
+        }
     }
     a.emit(ui::tab("Obsidian", "Java 26.4.1"));
+    if rt.cfg.lobby() {
+        a.batch(ui::title("Astral Court", "Obsidian Practice"));
+    }
     if rt.cfg.practice.enabled {
         a.chat("Practice · /obsidian queue classic · /obsidian duel <Name> · /obsidian kits");
     }
@@ -768,7 +788,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
         }
         ["create", name] => println!("created={}", rt.worlds.create(name)),
         ["remove" | "border", name, ..]
-            if storage::reserved(&rt.cfg, name)
+            if storage::managed(&rt.cfg, name)
                 || players
                     .iter()
                     .any(|a| a.before_match.as_ref().is_some_and(|p| p.world == *name)) =>

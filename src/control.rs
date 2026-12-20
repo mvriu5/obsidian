@@ -3,7 +3,7 @@ use crate::stack::{Item, Stack};
 
 pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), String> {
     let cfg = Settings::load()?;
-    if cfg.practice.enabled != rt.cfg.practice.enabled {
+    if cfg.practice.enabled != rt.cfg.practice.enabled || cfg.lobby() != rt.cfg.lobby() {
         return Err("Practice enable/disable requires restart".into());
     }
     if players.iter().any(|a| a.before_match.is_some()) {

@@ -1,5 +1,6 @@
 # Java 26.4.1. Offline mode is restricted to loopback.
 port = 25565
+view_distance = 5
 # Only for private loopback testing. An explicit operator list takes precedence.
 local_admin = true
 operators = []
@@ -9,6 +10,8 @@ reach = 3.0
 # Reserve practice0, practice1 and practice2 for managed 1v1 arenas.
 [practice]
 enabled = true
+# Reserve the non-PvP lobby while Practice is enabled.
+lobby = true
 
 [network]
 bind = "127.0.0.1"

@@ -458,7 +458,7 @@ impl Player {
     }
 
     fn bucket(&mut self, h: i32, item: Item, others: &mut [Player], rt: &mut Runtime) {
-        if self.world == "spawn" || self.using_item() {
+        if self.world == "spawn" || (rt.cfg.lobby() && self.world == "lobby") || self.using_item() {
             return;
         }
         let mut eye = self.pos;
@@ -619,6 +619,7 @@ impl Player {
                                         | Item::Obsidian
                                 ))))
                         && self.world != "spawn"
+                        && !(rt.cfg.lobby() && self.world == "lobby")
                         && free
                         && if kind == 66 {
                             interact

@@ -1,14 +1,18 @@
-# Obsidian 0.8.1
+# Obsidian 0.9.0
 
-Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Die Standardwelt ist flach. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
+Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Beim Beitritt startet ihr in der schwebenden Lobby Astral Court. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.8.1.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.9.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
-`obsidian.toml` steuert den Server. Oberhalb von `[network]` sind `view_distance = 3` (2 bis 12), `operators = ["Spielername"]`, `pvp` und `reach` möglich. Bei leerer Operatorliste und `local_admin = true` erhält im lokalen Offline-Test der erste Spieler einer leeren Sitzung Adminrechte. Namen sind dort ungeprüft. Keine Tunnel oder Portfreigaben verwenden. Änderungen am Netzwerk und an der Sichtweite benötigen einen Neustart.
+`obsidian.toml` steuert den Server. Oberhalb von `[network]` sind `view_distance = 5` (2 bis 12), `operators = ["Spielername"]`, `pvp` und `reach` möglich. Bei leerer Operatorliste und `local_admin = true` erhält im lokalen Offline-Test der erste Spieler einer leeren Sitzung Adminrechte. Namen sind dort ungeprüft. Keine Tunnel oder Portfreigaben verwenden. Änderungen am Netzwerk und an der Sichtweite benötigen einen Neustart.
+
+## Astral Court
+
+Mit `enabled = true` und `lobby = true` unter `[practice]` startet jeder Beitritt am zentralen Weg mit Blick zum Amethyst. Die Lobby wird beim Start erzeugt, die bisherige Welt bleibt erhalten. PvP und Bauen sind in der Lobby deaktiviert. Wer von einer Insel fällt, kehrt zum Spawn zurück. Das Inventar bleibt beim erneuten Beitritt erhalten. Nach einem Duell geht es zur vorherigen Position zurück. Mit `lobby = false` und einem Neustart wird beim Beitritt wieder die gespeicherte Weltposition verwendet.
 
 ## Practice
 
@@ -133,6 +137,7 @@ node tools/terrain-test.mjs target/debug/obsidian.exe
 node tools/container-test.mjs target/debug/obsidian.exe
 node tools/automation-test.mjs target/debug/obsidian.exe
 node tools/practice-test.mjs target/debug/obsidian.exe
+node tools/lobby-test.mjs target/debug/obsidian.exe
 node tools/verify-server.mjs target/debug/obsidian.exe 10 45
 node tools/persistence-test.mjs target/debug/obsidian.exe
 node tools/velocity-test.mjs target/debug/obsidian.exe
