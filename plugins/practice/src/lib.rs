@@ -8,7 +8,7 @@ const SECOND: u64 = 20;
 const INVITE: u64 = 30 * SECOND;
 const COUNTDOWN: u64 = 3 * SECOND;
 const LIMIT: u64 = 10 * 60 * SECOND;
-const KITS: &str = "classic | nodebuff | combo";
+const KITS: &str = "classic | nodebuff | combo | builduhc";
 pub const MAPS: [&str; 3] = ["Citadel", "Oasis", "Glacier"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,17 +16,20 @@ pub enum Kit {
     Classic,
     NoDebuff,
     Combo,
+    BuildUhc,
 }
 impl Kit {
+    const ALL: [Self; 4] = [Self::Classic, Self::NoDebuff, Self::Combo, Self::BuildUhc];
     pub fn name(self) -> &'static str {
         match self {
             Self::Classic => "classic",
             Self::NoDebuff => "nodebuff",
             Self::Combo => "combo",
+            Self::BuildUhc => "builduhc",
         }
     }
     fn parse(name: &str) -> Option<Self> {
-        [Self::Classic, Self::NoDebuff, Self::Combo]
+        Self::ALL
             .into_iter()
             .find(|k| k.name().eq_ignore_ascii_case(name))
     }
@@ -53,6 +56,7 @@ struct Challenge {
     expires: u64,
 }
 struct Duel {
+    kit: Kit,
     players: [i32; 2],
     start: u64,
     seconds: u64,
@@ -72,6 +76,12 @@ impl Practice {
         self.arenas
             .iter()
             .position(|slot| slot.as_ref().is_some_and(|m| m.players.contains(&id)))
+    }
+    pub fn building(&self, id: i32) -> bool {
+        self.arenas
+            .iter()
+            .flatten()
+            .any(|m| m.kit == Kit::BuildUhc && m.seconds == 0 && m.players.contains(&id))
     }
     pub fn fighting(&self, id: i32) -> bool {
         self.arenas
@@ -126,6 +136,7 @@ impl Practice {
         }
         self.next = (arena + 1) % MAPS.len();
         self.arenas[arena] = Some(Duel {
+            kit,
             players,
             start: now.saturating_add(COUNTDOWN),
             seconds: 3,
@@ -151,7 +162,7 @@ impl Practice {
         // The earliest completed pair wins a free arena. An unmatched kit
         // never blocks the front of another kit's queue.
         while let Some(arena) = self.free() {
-            let mut first = [None; 3];
+            let mut first = [None; Kit::ALL.len()];
             let pair = self.waiting.iter().find_map(|&(id, kit)| {
                 let slot = &mut first[kit as usize];
                 slot.replace(id).map(|p| ([p, id], kit))
@@ -368,6 +379,23 @@ mod tests {
     fn cmd(pr: &mut Practice, id: i32, line: &str) -> Vec<Action> {
         let players: Vec<_> = (1..=12).map(|p| (p, format!("P{p}"))).collect();
         pr.command(id, line, &players, 0)
+    }
+    #[test]
+    fn building_only_during_active_build_uhc() {
+        let mut p = Practice::default();
+        cmd(&mut p, 1, "queue builduhc");
+        cmd(&mut p, 2, "queue classic");
+        cmd(&mut p, 3, "queue BuildUHC");
+        assert!(!p.building(1));
+        p.tick(60);
+        assert!(p.building(1) && p.building(3) && !p.building(2));
+        p.death(1);
+        assert!(!p.building(3));
+        cmd(&mut p, 2, "leave");
+        cmd(&mut p, 2, "duel P3 builduhc");
+        cmd(&mut p, 3, "accept");
+        p.tick(60);
+        assert!(p.building(2));
     }
     #[test]
     fn fifo_is_per_kit_and_rotates() {

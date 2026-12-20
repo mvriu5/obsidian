@@ -1,7 +1,5 @@
-//! From the repository root, compile this example with rustc --edition 2024
-//! and run the resulting binary to regenerate docs/images/practice.svg.
-#[path = "../src/maps.rs"]
-mod maps;
+//! Run cargo run -p obsidian-practice --example preview from the repository root.
+use obsidian_practice::maps;
 
 use std::{collections::BTreeMap, fmt::Write};
 

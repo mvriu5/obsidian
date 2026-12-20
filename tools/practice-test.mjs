@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, resolve } from 'node:path';
 
-const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.8.exe'));
+const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.8.1.exe'));
 const listener = createServer();
 listener.listen(0, '127.0.0.1');
 await once(listener, 'listening');
@@ -17,7 +17,7 @@ await new Promise(done => listener.close(done));
 process.argv[2] = String(port);
 process.argv[3] = '256';
 const { join: connect, clients, until } = await import('./core.mjs');
-const { observe, vi } = await import('./items-test.mjs');
+const { observe, vi, floats, position } = await import('./items-test.mjs');
 
 function login(name, identity) {
   return connect(name, false, c => {
@@ -81,7 +81,7 @@ try {
   }
 
   b.command('kits');
-  await b.expect('classic | nodebuff | combo');
+  await b.expect('classic | nodebuff | combo | builduhc');
   a.command('queue classic');
   await a.expect('Warteschlange: classic');
   b.command('queue nodebuff');
@@ -134,6 +134,42 @@ try {
   await Promise.all([restored(a,0), restored(b,1)]);
   assert.equal(b.hp.at(-1), 20);
   console.log('PASS sword kill, automatic win and lobby restoration without manual respawn');
+
+  clear(a,b);
+  a.command('queue builduhc');
+  await a.expect('Warteschlange: builduhc');
+  b.command('queue builduhc');
+  await Promise.all([a.expect('Start in 3'), b.expect('Start in 3')]);
+  await isolated();
+  const builder = a.at[0] > 0 ? a : b;
+  const send = (id,...parts) => builder.socket.write(builder.packet(id,...parts));
+  const select = slot => send(54,Buffer.from([0,slot]));
+  const place = seq => send(66,vi(0),position(10,64,2),vi(1),floats(.5,1,.5),Buffer.alloc(2),vi(seq));
+  assert.equal(builder.slots[44].name,'Golden Head');
+  assert.equal(builder.slots[44].count,3);
+  select(3);
+  place(601);
+  await until(()=>builder.acks.has(601),'countdown place rejected');
+  assert.equal(builder.slots[39].count,64);
+  await Promise.all([a.expect('Los!'), b.expect('Los!')]);
+  place(602);
+  await until(()=>builder.acks.has(602) && builder.slots[39].count===63,'BuildUHC block placement');
+  select(6);
+  send(41,vi(0),position(10,65,2),vi(2),vi(605));
+  await delay(700);
+  send(41,vi(3),position(10,65,2),vi(2),vi(606));
+  await until(()=>builder.acks.has(606) && builder.slots[39].count===64,'mine cobblestone');
+  select(4);
+  send(67,vi(0),vi(608),floats(0,90));
+  await until(()=>builder.slots[40].item===1151,'pour water');
+  send(67,vi(0),vi(609),floats(0,90));
+  await until(()=>builder.slots[40].item===1152,'collect water');
+  select(5);
+  send(67,vi(0),vi(610),floats(180,45));
+  await until(()=>builder.slots[41].item===1151,'pour lava');
+  a.command('leave');
+  await Promise.all([restored(a,0),restored(b,1)]);
+  console.log('PASS BuildUHC kit, countdown protection, placement, mining, water and lava and inventory rollback');
 
   async function challenge() {
     clear(a,b);

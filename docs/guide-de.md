@@ -1,10 +1,10 @@
-# Obsidian 0.8.0
+# Obsidian 0.8.1
 
 Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Die Standardwelt ist flach. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.8.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.8.1.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
@@ -15,6 +15,8 @@ Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist
 ![Citadel, Oasis und Glacier](images/practice.svg)
 
 Für ein schnelles 1v1 geben beide Spieler `/obsidian queue classic` ein. Die Warteschlangen sind pro Kit getrennt. Zur Auswahl stehen `classic` mit Eisenausrüstung, Angel und Bogen, `nodebuff` mit Heiltränken und Enderperlen sowie `combo` mit kürzerer Trefferimmunität.
+
+**BuildUHC** startest du mit `/obsidian queue builduhc` oder `/obsidian duel Alex builduhc`. Nach dem Countdown kannst du bis zu fünf Blöcke über dem Boden bauen, eigene und gegnerische Blöcke abbauen sowie Wasser und Lava setzen und aufnehmen. Boden und Mauern sind geschützt. Nach jedem Duell wird die Arena zurückgesetzt. Es gibt keine natürliche Heilung. Sechs Goldäpfel regenerieren jeweils zwei Herzen, drei als Golden Head benannte Goldäpfel jeweils vier Herzen über zehn Sekunden.
 
 Mit `/obsidian duel Alex nodebuff` forderst du Alex direkt heraus. Alex hat 30 Sekunden für `/obsidian accept` oder `/obsidian deny`. Bei mehreren Anfragen den Namen anhängen. `/obsidian leave` verlässt die Warteschlange oder gibt das laufende Duell auf. `/obsidian practice` zeigt die Hilfe und `/obsidian kits` die verfügbaren Kits.
 

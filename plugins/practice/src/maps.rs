@@ -16,6 +16,13 @@ fn margin(index: usize, x: i32, z: i32) -> i32 {
     (length - x).min(width - z).min(diagonal - x - z)
 }
 
+pub fn interior(index: usize, x: i32, z: i32) -> bool {
+    index < 3
+        && x.unsigned_abs() < 32
+        && z.unsigned_abs() < 32
+        && margin(index, x.abs(), z.abs()) > 0
+}
+
 fn paving(index: usize, x: i32, z: i32, edge: i32) -> Material {
     let (tile, trim, accent, light) = match index {
         0 => (

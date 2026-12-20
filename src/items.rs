@@ -36,6 +36,7 @@ struct Action {
 }
 
 pub(super) struct State {
+    pub(super) uhc: bool,
     active: Option<Action>,
     use_dirty: bool,
     pub(super) food: i32,
@@ -65,6 +66,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            uhc: false,
             active: None,
             use_dirty: false,
             food: 20,
@@ -606,7 +608,16 @@ impl Player {
                         && !self.sneak
                         && rt.blocks.material(&self.world, clicked) == Some(Item::CraftingTable)
                         && rt.blocks.reachable(&self.world, self.pos, clicked);
-                    let allowed = self.before_match.is_none()
+                    let allowed = (self.before_match.is_none()
+                        || (rt.practice.building(self.id)
+                            && (kind != 66
+                                || matches!(
+                                    held,
+                                    Item::Cobblestone
+                                        | Item::OakPlanks
+                                        | Item::Stone
+                                        | Item::Obsidian
+                                ))))
                         && self.world != "spawn"
                         && free
                         && if kind == 66 {
@@ -728,7 +739,11 @@ impl Player {
                 if self.inventory.is_open()
                     || (self.before_match.is_some()
                         && (!rt.practice.fighting(self.id)
-                            || matches!(item, Item::Bucket | Item::WaterBucket | Item::LavaBucket)))
+                            || (!rt.practice.building(self.id)
+                                && matches!(
+                                    item,
+                                    Item::Bucket | Item::WaterBucket | Item::LavaBucket
+                                ))))
                     || rt.plugins.event(8, self.id, item.id(), kind) & 1 != 0
                 {
                     self.emit(self.use_flags());
@@ -760,6 +775,8 @@ impl Player {
         if !self.action_valid(a) || (self.items.food >= 20 && a.item != Item::GoldenApple) {
             return;
         }
+        let head =
+            self.items.uhc && self.inventory.held(a.hand).custom_name() == Some("Golden Head");
         let eaten = if a.item == Item::MushroomStew {
             self.inventory
                 .replace_hand(a.hand, Stack::new(Item::Bowl, 1))
@@ -774,11 +791,12 @@ impl Player {
         self.items.food = (self.items.food + food).min(20);
         self.items.saturation = (self.items.saturation + saturation).min(self.items.food as f32);
         if apple {
-            self.items.regen = now + 5000;
+            let duration = if head { 10000 } else { 5000 };
+            self.items.regen = self.items.regen.max(now + duration);
             self.items.next_regen = now + 1250;
             self.items.golden = now + 120000;
             self.items.hearts = 4.;
-            self.effect(9, 1, 100);
+            self.effect(9, 1, ((self.items.regen - now) / 50) as i32);
             self.effect(21, 0, 2400);
         }
         let mut b = self.id.to_be_bytes().to_vec();
@@ -900,7 +918,7 @@ impl Player {
             // a new hit if the update loop stalled.
             let until = now.min(self.items.regen);
             let pulses = 1 + until.saturating_sub(self.items.next_regen) / 1250;
-            self.hp = (self.hp + pulses.min(4) as f32).min(20.);
+            self.hp = (self.hp + pulses.min(if self.items.uhc { 8 } else { 4 }) as f32).min(20.);
             self.items.next_regen += 1250 * pulses;
             if self.items.next_regen > self.items.regen {
                 self.items.regen = 0;
@@ -914,7 +932,7 @@ impl Player {
             self.emit(visuals::speed(self.id, false, self.items.speed()));
             self.broadcast(others, vec![visuals::pose(self.id, self.sneak, false)]);
         }
-        if self.hp >= 20. || self.items.food < 18 || self.items.next_heal == 0 {
+        if self.items.uhc || self.hp >= 20. || self.items.food < 18 || self.items.next_heal == 0 {
             self.items.next_heal = now + 4000;
         } else if now >= self.items.next_heal {
             self.items.next_heal = now + 4000;
@@ -941,6 +959,37 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn build_uhc_heals_only_from_items() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+        let mut p = Player::new(1, [0; 16], "UHC".into(), tx, [0., 64., 0.]);
+        p.pending = false;
+        p.hp = 8.;
+        p.items.uhc = true;
+        let b = Blocks::default();
+        p.item_tick(0, &b, &mut []);
+        p.item_tick(5000, &b, &mut []);
+        assert_eq!(p.hp, 8.);
+        p.inventory
+            .replace_hand(0, Stack::new(Item::GoldenApple, 1).with_name("Golden Head"));
+        p.items.active = Some(Action {
+            item: Item::GoldenApple,
+            hand: 0,
+            slot: 0,
+            start: 5000,
+        });
+        p.item_tick(6600, &b, &mut []);
+        p.item_tick(11600, &b, &mut []);
+        assert_eq!(p.hp, 12.);
+        p.item_tick(16600, &b, &mut []);
+        assert_eq!(p.hp, 16.);
+        assert_eq!(p.items.hearts, 4.);
+        p.hp = 8.;
+        p.items.regen = 26600;
+        p.items.next_regen = 17850;
+        p.item_tick(26600, &b, &mut []);
+        assert_eq!(p.hp, 16.);
+    }
     #[test]
     fn legacy_regen_costs_food_and_starvation_stops_at_one_hp() {
         let (tx, _rx) = std::sync::mpsc::sync_channel(32);

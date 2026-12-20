@@ -45,6 +45,28 @@ impl Kit {
                 slots.extend((10..36).chain(38..43).map(|i| (i, "splash_healing", 1)));
                 (diamond, 2, 3, slots)
             }
+            Self::BuildUhc => (
+                diamond,
+                2,
+                3,
+                vec![
+                    (36, "diamond_sword", 1),
+                    (37, "fishing_rod", 1),
+                    (38, "bow", 1),
+                    (39, "cobblestone", 64),
+                    (40, "water_bucket", 1),
+                    (41, "lava_bucket", 1),
+                    (42, "diamond_pickaxe", 1),
+                    (43, "golden_apple", 6),
+                    (44, "golden_apple", 3),
+                    (9, "arrow", 64),
+                    (10, "oak_planks", 64),
+                    (11, "diamond_axe", 1),
+                    (12, "water_bucket", 1),
+                    (13, "lava_bucket", 1),
+                    (14, "cooked_beef", 16),
+                ],
+            ),
             Self::Combo => (
                 diamond,
                 4,

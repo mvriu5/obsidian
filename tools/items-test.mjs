@@ -49,6 +49,7 @@ export function observe(c) {
       for (let j = 0; j < components; ++j) {
         const type = integer();
         switch (type) {
+          case 6: {assert.equal(integer(),8);const len=b.readUInt16BE(i);i+=2;s.name=b.toString("utf8",i,i+len);i+=len;break;}
           case 3: s.damage = integer(); break;
           case 13:
             for (let n = integer(); n > 0; --n) s.enchants[integer()] = integer();

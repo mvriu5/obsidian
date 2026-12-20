@@ -509,6 +509,13 @@ impl Player {
                     if (self.before_match.is_some()
                         && !rt.practice.fighting(self.id)
                         && next != self.pos)
+                        || rt.practice.arena(self.id).is_some_and(|index| {
+                            !obsidian_practice::maps::interior(
+                                index,
+                                next[0].floor() as i32,
+                                next[2].floor() as i32,
+                            )
+                        })
                         || !rt.worlds.inside(&self.world, next)
                         || rt.plugins.event(12, self.id, 0, (next[1] * 100.) as i32) & 1 != 0
                     {

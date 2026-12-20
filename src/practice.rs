@@ -40,6 +40,7 @@ pub(super) fn setup(rt: &mut Runtime) -> Result<(), String> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         rt.blocks.restore(world, &cells)?;
+        rt.blocks.protect_arena(world, index);
         rt.spawns.insert(world.into(), [0.5, 65., 0.5]);
     }
     println!("Practice | Citadel, Oasis, Glacier | /obsidian practice");
@@ -136,6 +137,7 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                     transfer(players, rt, id, None);
                 }
                 rt.projectiles.remove_world(WORLDS[arena]);
+                rt.blocks.reset_arena(WORLDS[arena]);
                 rt.overrides.remove(WORLDS[arena]);
             }
         }
@@ -176,6 +178,7 @@ fn transfer(players: &mut [Player], rt: &mut Runtime, id: i32, entry: Option<(&s
         old.items = std::mem::take(&mut a.items);
         a.before_match = Some(old);
         a.clear_items();
+        a.items.uhc = kit == Kit::BuildUhc;
         a.home = [if side == 0 { -9.5 } else { 10.5 }, 65., 0.5];
         (a.home, if side == 0 { -90. } else { 90. }, 0.)
     } else {

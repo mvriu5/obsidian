@@ -877,6 +877,10 @@ impl Inventory {
             match slot {
                 5..=8 => stack.protection = gear.protection,
                 MAIN => stack.sharpness = gear.sharpness,
+                38 if kit == obsidian_practice::Kit::BuildUhc => stack.power = 3,
+                44 if kit == obsidian_practice::Kit::BuildUhc => {
+                    stack = stack.with_name("Golden Head")
+                }
                 _ => (),
             }
             inv.slots[slot] = stack;
@@ -1316,7 +1320,7 @@ mod tests {
     fn practice_loadouts_are_valid_fresh_inventories() {
         use Item::*;
         use obsidian_practice::Kit;
-        for kit in [Kit::Classic, Kit::NoDebuff, Kit::Combo] {
+        for kit in [Kit::Classic, Kit::NoDebuff, Kit::Combo, Kit::BuildUhc] {
             let inv = round_trip(&Inventory::practice_kit(kit));
             assert_eq!(inv.selected_slot(), 0);
             assert!(inv.held(1).is_empty() && inv.cursor.is_empty());
@@ -1334,6 +1338,11 @@ mod tests {
                         inv.slots.iter().filter(|s| s.item == SplashHealing).count(),
                         31
                     );
+                }
+                Kit::BuildUhc => {
+                    assert_eq!(inv.slots[38].power, 3);
+                    assert_eq!(inv.slots[44].custom_name(), Some("Golden Head"));
+                    assert_eq!(inv.slots[39], Stack::new(Cobblestone, 64));
                 }
                 Kit::Combo => {
                     assert_eq!(inv.held(0).sharpness, 5);

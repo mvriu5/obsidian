@@ -25,7 +25,7 @@ const FACES: [Cell; 6] = [
 
 type Column = [i32; 2];
 type Snapshot = Vec<(Cell, i32)>;
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Edits {
     hoppers: BTreeSet<Cell>,
     active: BTreeSet<(u64, Cell)>,
@@ -44,6 +44,7 @@ struct Mining {
 pub struct Blocks {
     clock: u64,
     maps: BTreeMap<String, Edits>,
+    arenas: BTreeMap<String, (usize, Edits)>,
     void: BTreeSet<String>,
     digging: BTreeMap<i32, Mining>,
     revision: u64,
@@ -584,7 +585,24 @@ impl Blocks {
     pub fn cancel(&mut self, actor: i32) {
         self.digging.remove(&actor);
     }
+    pub fn protect_arena(&mut self, world: &str, index: usize) {
+        self.arenas
+            .insert(world.into(), (index, self.maps[world].clone()));
+    }
+    pub fn reset_arena(&mut self, world: &str) {
+        if let Some((_, base)) = self.arenas.get(world)
+            && self.maps[world].revision != base.revision
+        {
+            self.revision += 1;
+            let mut clean = base.clone();
+            clean.revision = self.revision;
+            self.maps.insert(world.into(), clean);
+            self.digging.retain(|_, m| m.world != world);
+            self.arenas.get_mut(world).unwrap().1.revision = self.revision;
+        }
+    }
     pub fn remove(&mut self, world: &str) {
+        self.arenas.remove(world);
         self.void.remove(world);
         self.maps.remove(world);
         self.digging.retain(|_, m| m.world != world);
@@ -640,6 +658,16 @@ impl Blocks {
     }
     fn edit(&mut self, world: &str, p: Cell, state: i32) -> bool {
         if !(64..320).contains(&p[1]) {
+            return false;
+        }
+        if let Some((index, base)) = self.arenas.get(world)
+            && (!(65..=69).contains(&p[1])
+                || !obsidian_practice::maps::interior(*index, p[0], p[2])
+                || base
+                    .columns
+                    .get(&column(p))
+                    .is_some_and(|c| c.contains_key(&p)))
+        {
             return false;
         }
         let old = self.state(world, p);
@@ -953,6 +981,32 @@ mod tests {
         }
         d.extend([0, 0, 129, 1]);
         (USE_ON, d)
+    }
+    #[test]
+    fn practice_reset_discards_structures_liquids_and_pending_flow() {
+        let mut b = Blocks::default();
+        for index in 0..3 {
+            let base = obsidian_practice::maps::build(index)
+                .into_iter()
+                .map(|(p, name)| (p, state_id(name).unwrap()))
+                .collect::<Vec<_>>();
+            b.restore("w", &base).unwrap();
+            b.protect_arena("w", index);
+            let original = b.snapshot("w");
+            assert!(!b.edit("w", [0, 64, 0], 0));
+            assert!(!b.edit("w", [0, 70, 0], 14));
+            assert!(!b.edit("w", [25, 65, 0], 14));
+            assert!(b.edit("w", [0, 65, 0], 14));
+            assert!(b.edit("w", [1, 65, 0], 89));
+            assert!(b.edit("w", [2, 65, 0], 105));
+            for _ in 0..12 {
+                b.next_tick();
+                b.advance("w", &[], 32);
+            }
+            b.reset_arena("w");
+            assert_eq!(original, b.snapshot("w"));
+            assert!(b.maps["w"].active.is_empty());
+        }
     }
     #[test]
     fn placement_and_break() {
