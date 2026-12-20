@@ -102,6 +102,16 @@ export class Session {
         }
         break;
       }
+      case 86: {
+        const peer=this.peers.get(r.int());
+        if(peer) peer.yaw=r.bytes(1)[0]*360/256;
+        break;
+      }
+      case 124: {
+        const peer=this.peers.get(r.int());
+        if(peer) peer.actionAt=Date.now();
+        break;
+      }
       case 79:
         for(let n=r.int();n>0;n--) this.peers.delete(r.int());
         break;

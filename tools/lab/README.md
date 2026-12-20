@@ -2,6 +2,24 @@
 
 Ein separates lokales Werkzeug für Obsidian 0.16 und Java 26.4.1 (Protokoll 779). Es verwendet die normalen Netzwerkpakete und Practice-Befehle. Server-Core und Plugins bleiben unverändert.
 
+## Live-Übersicht
+
+Unter **Karte** zeigen die Miniaturen die Lobby und alle sechs Arenen. Jede Karte lässt sich vergrößern, verschieben und von oben betrachten. Die Zahl auf der Miniatur steht für parallele Matches. Über die Matchauswahl unten links lässt sich bei gleicher Karte zwischen den Instanzen wechseln. **Matches** zeigt die laufenden Partien in einem Raster. Ein Klick öffnet die 3D-Kamera der gewünschten Arena.
+
+### Kampf aus der Nähe
+
+**Matches** öffnen und die gewünschte Begegnung anklicken. Alternativ im Kartenmodus eine belegte Arena und dann **Kamera** wählen. Mit gedrückter Maustaste drehen, per Mausrad oder Plus und Minus zoomen, über die Prozentangabe zurücksetzen. **Alle im Bild** passt die Entfernung an den Abstand der Kämpfer an. Im selben Menü lässt sich eine einzelne Person verfolgen. **Karte** kehrt zur Übersicht zurück.
+
+Die lokale WebGL-Ansicht rekonstruiert Positionen und Blickrichtung. Das Lab fragt bei geöffneter Kamera etwa alle 100 ms den aktuellen Zustand ab und glättet die Bewegung dazwischen. Die Figuren, Waffenbewegungen und Schadensanzeige sind vereinfachte Darstellungen. Projektile, Partikel, Skins und das komplette Flüssigkeitsverhalten des Java-Clients werden nicht simuliert. In BuildUHC stellt die Kamera bis zu 512 beobachtete Einzelblockänderungen pro Arena dar. Bei fehlendem WebGL bleibt die Karte nutzbar. Es wird kein zusätzlicher Account angemeldet.
+
+### Spieler und Kartendaten
+
+Die Köpfe sind lokal erzeugte Pixelporträts, die vom Namen abhängen. Die Offline-Testspieler besitzen keine hinterlegten Account-Skins. Bei überlappenden Figuren weist eine Linie zum jeweiligen Standort. Die Darstellung basiert auf den ursprünglichen Blocklayouts. Nachträglich gebaute Blöcke und Flüssigkeiten verändern die statischen Kartenminiaturen nicht. Die Positionsdaten stammen aus der Sicht der virtuellen Clients und deren Bewegungsvorhersage. Sichtbare Java-Gäste werden ohne geschätzte Lebenspunkte angezeigt. Die Matchkennung dient der Zuordnung innerhalb des Labs.
+
+Wähle einen Kopf oder eine Zeile in der Spielerliste. Die Detailansicht folgt dem Spieler bei einem Kartenwechsel. Bei manuellen Spielern öffnet **Spieler steuern** nur die passenden Aktionen. Angriffe zählen gesendete Angriffsversuche. Die Angabe neben dem Herz ist der HP-Wert bis 20. Bei laufenden Matches aktualisiert sich die Ansicht rund alle 400 ms. Ab fünf Einträgen erscheinen Suche und Statusfilter.
+
+**Beispiel mit 24 Spielern ansehen** zeigt fiktive Daten ohne API-Anfragen oder Spielaktionen. Das Beispiel lässt sich auch direkt als lokale Datei über public/index.html und den Beispiel-Link öffnen. Bei einem bereits laufenden Test geht dieser unabhängig von der Anzeige weiter.
+
 ## Einen Gegner hinzufügen
 
 1. Im Projektordner **Start-Lab.cmd** öffnen. Dafür brauchst du Node.js 22 oder neuer und die mitgelieferte `obsidian-0.16.exe`. Der Starter öffnet das [Dashboard](http://127.0.0.1:8765) und eine leere lokale Testinstanz. Falls sich der Browser nicht öffnet, die Adresse manuell aufrufen.
@@ -35,5 +53,15 @@ Jeder Start nutzt einen neuen Ordner unter `%TEMP%\obsidian-lab-…`. Dort liege
 Alternativ aus dem Projektordner ohne automatisches Öffnen des Browsers starten mit `node tools/lab/main.mjs --launch`. Nur die folgenden Offline-Prüfungen arbeiten ohne Server und ohne Spielverbindungen.
 
 ```powershell
-node --test tools/lab/client.test.mjs tools/lab/fight.test.mjs tools/lab/rules.test.mjs
+node --test tools/lab/monitor.test.mjs tools/lab/client.test.mjs tools/lab/fight.test.mjs tools/lab/rules.test.mjs
+```
+
+## Kartendaten neu erzeugen
+
+Die gerenderten Ansichten sind enthalten. Nach Änderungen an den Layouts im Projektordner unter PowerShell 7.4+ ausführen. Dafür werden Rust und Node.js 22.2 oder neuer benötigt.
+
+```powershell
+rustc --edition 2024 tools/lab/export-layouts.rs -o "$env:TEMP/obsidian-atlas.exe"
+& "$env:TEMP/obsidian-atlas.exe" > "$env:TEMP/obsidian-layouts.txt"
+node tools/lab/render-maps.mjs "$env:TEMP/obsidian-layouts.txt"
 ```

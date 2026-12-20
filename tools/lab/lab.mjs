@@ -1,3 +1,4 @@
+import {snapshot,observeAction,blockChange} from './monitor.mjs';
 import {connect} from './client.mjs';
 import {createFighter} from './fight.mjs';
 import {check,config,plan,command,update} from './rules.mjs';
@@ -14,12 +15,9 @@ export class Lab {
     if(this.events.length>180) this.events.shift();
   }
   state() {
-    const players=Array.from(this.players.values(),p=>({
-      name:p.name,status:p.status,kit:p.kit,mode:p.mode,hp:p.client?.hp??20,
-      autoAccept:p.autoAccept,target:p.target
-    }));
+    const {players,guests}=snapshot(this.players.values());
     return {port:this.server.port,serverReady:this.server.ready,metrics:this.server.metrics,
-      players,connected:players.filter(p=>p.status!=='Verbindet').length,events:this.events,run:this.run};
+      players,guests,connected:players.filter(p=>p.status!=='Verbindet').length,events:this.events,run:this.run};
   }
   receive(p,e) {
     if(this.players.get(p.key)!==p) return;
@@ -31,7 +29,9 @@ export class Lab {
     }
     const before=p.status;
     const reply=update(p,e);
+    if(before!==p.status && p.status==='Countdown') Object.assign(p,{started:Date.now(),arena:null,attacks:0,slot:0,until:0,yaw:null,actionAt:null,edits:null});
     if(before!==p.status && ['Countdown','Lobby','Zuschauer'].includes(p.status)) p.fighter?.reset();
+    blockChange(p,e);
     p.fighter?.event(e);
     if(e.type==='chat') {
       p.messages.push(e.text);
@@ -50,6 +50,11 @@ export class Lab {
       p.client=await connect({name:p.name,port:this.server.port,
         signal:AbortSignal.any([signal,p.cancel.signal]),onEvent:e=>this.receive(p,e)});
       check(!p.client.closed && this.players.get(key)===p,'Anmeldung abgebrochen.');
+      const send=p.client.send.bind(p.client);
+      p.client.send=(kind,...fields)=>{
+        observeAction(p,kind,fields);
+        return send(kind,...fields);
+      };
       p.fighter=createFighter(p.client);
       if(p.status==='Verbindet') p.status='Lobby';
       this.log(p.name+' · verbunden');

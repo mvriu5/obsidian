@@ -1,0 +1,67 @@
+// Snapshots use only local clients' observations. No additional queries to the game.
+export function observeAction(p,kind,fields,now=Date.now()) {
+  if(kind===31 && fields[1]?.length>=8) p.yaw=fields[1].readFloatBE();
+  if (kind===54) p.slot=fields[0]?.[1];
+  const held=p.client?.slots[36+(p.slot||0)];
+  const action=kind===1?'Angriff':kind===66?'Baut':kind===67?
+    (held?.potion?'Trank':held?.item===1123?'Goldapfel':held?.item===1289?'Enderperle':'Item'):null;
+  if(action) {p.action=action;p.actionAt=now;p.until=now+(kind===1?650:1500);}
+  if(kind===1) p.attacks=(p.attacks||0)+1;
+}
+export function blockChange(p,e){
+  if(e.type!=='block'||p.status!=='Kampf'||p.kit!=='builduhc') return;
+  const [x,y,z]=e.pos;
+  if(y<65||y>=70||Math.abs(x)>32||Math.abs(z)>32)return;
+  p.edits??=new Map();
+  const key=e.pos.join(',');
+  if(e.state===0)p.edits.delete(key);
+  else if((e.state===14||e.state===15||(e.state>=89&&e.state<=120)) && (p.edits.has(key)||p.edits.size<512))
+    p.edits.set(key,[x,y-65,z,e.state]);
+}
+const active=p=>['Kampf','Countdown'].includes(p.status);
+const coords=pos=>pos?.map(n=>Math.round(n*100)/100);
+export function snapshot(players,now=Date.now()){
+  const all=[...players], byId=new Map(all.filter(p=>p.client).map(p=>[p.client.id,p]));
+  const external=new Map();
+  for(const p of all) {
+    if(!p.client) continue;
+    if(!active(p)) {
+      if(['Lobby','Warteschlange'].includes(p.status)){
+        for(const q of p.client.peers.values()) if(!byId.has(q.id) && !external.has(q.id)){
+          external.set(q.id,{name:q.name,external:true,activity:'Java-Client',status:'Lobby',
+            map:'Astral Court',pos:coords([q.x,q.y,q.z]),hp:null});
+        }
+      }
+      continue;
+    }
+    // Keep an arena's ID stable after a party member leaves or is eliminated.
+    const peers=[...p.client.peers.values()];
+    const group=peers.map(q=>byId.get(q.id)).filter(q=>q && active(q) && q.map===p.map);
+    p.arena=p.arena || group.find(q=>q.arena)?.arena || 'A'+Math.min(p.client.id,...peers.map(q=>q.id));
+    for(const q of group) q.arena=p.arena;
+    for(const q of peers) if(!byId.has(q.id)) external.set(q.id,{
+      name:q.name,status:p.status,arena:p.arena,map:p.map,kit:p.kit,external:true,yaw:q.yaw,actionAt:q.actionAt,
+      pos:coords([q.x,q.y,q.z]),hp:null,activity:'Java-Client',started:p.started
+    });
+  }
+  const included=new Set();
+  const rows=all.map(p=>{
+    const c=p.client, battle=active(p);
+    if(!battle && p.status!=='Zuschauer') p.arena=null;
+    const pos=coords(c?.pos);
+    let activity=p.status;
+    if(p.status==='Kampf') {
+      activity=p.until>now?p.action:p.mode==='passive'?'Passiv':p.mode==='approach'?'Annäherung':'Verfolgt Gegner';
+    } else if(p.status==='Lobby' && p.result) activity='Lobby · '+({win:'Sieg',loss:'Niederlage',draw:'Remis'})[p.result];
+    let blocks;
+    if(battle&&p.edits?.size&&!included.has(p.arena)){
+      blocks=Array.from(p.edits.values());
+      included.add(p.arena);
+    }
+    return {blocks,name:p.name,kit:p.kit,mode:p.mode,status:p.status,hp:c?.hp??20,
+      autoAccept:p.autoAccept,target:p.target,activity,pos,team:p.team||0,opponent:p.opponent,
+      map:battle||p.arena?p.map:'Astral Court',arena:p.arena,started:p.started,
+      attacks:p.attacks||0,yaw:p.yaw,actionAt:p.actionAt,result:p.result,delta:p.delta};
+  });
+  return {players:rows,guests:[...external.values()]};
+}

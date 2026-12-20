@@ -9,11 +9,18 @@ import {Sandbox} from './sandbox.mjs';
 const host='127.0.0.1', port=8765, origin='http://'+host+':'+port;
 const files=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/style.css',['style.css','text/css']]]);
 
+files.set('/atlas.js',['atlas.js','text/javascript']);
+for(const file of ['geometry.js','camera.js']) files.set('/'+file,[file,'text/javascript']);
+files.set('/art.js',['art.js','text/javascript']);
+for(let i=0;i<7;i++) for(const suffix of ['','-top']) {
+  const file='map-'+i+suffix+'.png';
+  files.set('/'+file,[file,'image/png']);
+}
 export function handler(lab) {
   return async (req,res)=>{
     const send=(status,value,type='application/json')=>{
       res.writeHead(status,{
-        'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store',
+        'Content-Type':type==='image/png'?type:type+'; charset=utf-8','Cache-Control':type==='image/png'?'private, max-age=3600':'no-store',
         'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
         'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'
       });
