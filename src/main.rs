@@ -153,6 +153,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(listener);
     STOP.store(true, Relaxed);
     game.join().map_err(|_| "server runtime failed")?;
+    if arena::restart_requested() {
+        std::process::exit(75);
+    }
     let until = Instant::now() + Duration::from_secs(2);
     while Arc::strong_count(&active) > 1 && Instant::now() < until {
         thread::sleep(Duration::from_millis(10))
@@ -266,14 +269,10 @@ fn session(
         .transpose()?;
     let (uuid, properties) = if let Some(proxy) = proxy {
         proxy.forward(&mut s, &name)?
+    } else if let Some(session) = secret.as_mut() {
+        (claimed, std::mem::take(&mut session.properties))
     } else {
-        (
-            claimed,
-            secret
-                .as_mut()
-                .map(|session| std::mem::take(&mut session.properties))
-                .unwrap_or_default(),
-        )
+        (claimed, auth::offline_textures(&name))
     };
     let threshold = usize::try_from(n.compression).ok();
     if threshold.is_some() {

@@ -28,9 +28,9 @@ impl Default for Config {
             damage_scale: 1.0,
             critical_multiplier: 1.5,
             sharpness_per_level: 1.25,
-            horizontal: 0.34,
-            vertical: 0.34,
-            vertical_limit: 0.34,
+            horizontal: 0.4,
+            vertical: 0.4,
+            vertical_limit: 0.4,
             friction: 2.0,
             friction_horizontal: None,
             friction_vertical: None,
@@ -38,27 +38,11 @@ impl Default for Config {
             air_vertical: None,
             attacker_slowdown: 0.6,
             sprint_reset: true,
-            sprint_horizontal: 0.20,
-            sprint_vertical: 0.02,
+            sprint_horizontal: 0.5,
+            sprint_vertical: 0.1,
             hurt_resistance_ticks: 10,
         }
     }
-}
-
-/// Practice presets layered over the world configuration. Classic and
-/// BuildUHC deliberately use the world's legacy values. NoDebuff's small
-/// air-only reduction is a tuning choice, not a measured vanilla constant.
-pub fn profile(kit: &str, mut base: Config) -> Config {
-    let name = kit.trim();
-    if name.eq_ignore_ascii_case("combo") {
-        base.hurt_resistance_ticks = 5;
-        base.horizontal = 0.32;
-        base.vertical = 0.30;
-        base.vertical_limit = 0.30;
-    } else if name.eq_ignore_ascii_case("nodebuff") && base.vertical == Config::default().vertical {
-        base.air_vertical.get_or_insert(0.30);
-    }
-    base
 }
 
 impl Config {
@@ -212,44 +196,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kit_presets_preserve_world_overrides() {
-        let c = Config {
-            horizontal: 0.31,
-            vertical: 0.38,
-            air_vertical: Some(0.28),
-            sprint_reset: false,
-            hurt_resistance_ticks: 8,
-            ..Config::default()
-        };
-        for name in ["classic", "BuildUHC", "NoDebuff", "unknown"] {
-            let tuned = profile(name, c);
-            assert_eq!(tuned.horizontal, 0.31);
-            assert_eq!(tuned.vertical, 0.38);
-            assert_eq!(tuned.for_target(false).vertical, 0.28);
-            assert_eq!(tuned.hurt_resistance_ticks, 8);
-        }
-        let tuned = profile("Combo", c);
-        assert_eq!(
-            (tuned.horizontal, tuned.vertical, tuned.vertical_limit),
-            (0.32, 0.3, 0.3)
-        );
-        assert_eq!(tuned.hurt_resistance_ticks, 5);
-        assert!(!tuned.sprint_reset);
-        assert_eq!(tuned.air_vertical, Some(0.28));
-        let pots = profile("nodebuff", Config::default());
-        assert_eq!(pots.for_target(true).vertical, 0.34);
-        assert_eq!(pots.for_target(false).vertical, 0.30);
-    }
-
-    #[test]
     fn latency_offset_does_not_change_hit_windows() {
-        for (name, window) in [
-            ("classic", 500),
-            ("combo", 250),
-            ("nodebuff", 500),
-            ("builduhc", 500),
-        ] {
-            let c = profile(name, Config::default());
+        {
+            let c = Config::default();
+            let window = 500;
             for ping in [10, 30, 60, 100, 150] {
                 let mut h = HurtResistance::default();
                 let start = 1000 + ping;
@@ -264,7 +214,7 @@ mod tests {
     fn angled_sprint_adds_facing_push() {
         let c = Config::default();
         let v = c.directed_knockback([0.; 3], [3., 4.], [0., 2.], true, 0);
-        for (got, expected) in v.into_iter().zip([0.204, 0.36, 0.472]) {
+        for (got, expected) in v.into_iter().zip([0.24, 0.5, 0.82]) {
             assert!((got - expected).abs() < 1e-9);
         }
     }
@@ -281,7 +231,7 @@ mod tests {
             .for_target(false)
             .knockback([1., 0.2, 0.], [1., 0.], false, 0);
         assert_eq!(v, [0.5, 0.25, 0.]);
-        assert_eq!(c.for_target(true).horizontal, 0.34);
+        assert_eq!(c.for_target(true).horizontal, 0.4);
     }
     #[test]
     fn tiers_and_fallback() {
@@ -309,7 +259,7 @@ mod tests {
     fn velocity_damped_then_capped() {
         let c = Config::default();
         let result = c.knockback([0.2, 0.6, -0.5], [4.0, 0.0], false, 0);
-        assert_eq!(result, [0.1 + 0.34, 0.34, -0.25]);
+        assert_eq!(result, [0.1 + 0.4, 0.4, -0.25]);
     }
 
     #[test]
@@ -317,7 +267,7 @@ mod tests {
         let c = Config::default();
         assert_eq!(
             c.knockback([0.0; 3], [0.0, -2.0], true, 1),
-            [0.0, 0.34 + 0.02, -(0.34 + 0.4)]
+            [0.0, 0.4 + 0.1, -(0.4 + 1.0)]
         );
         assert_eq!(c.knockback([0.0; 3], [0.0; 2], true, 1), [0.0; 3]);
     }
@@ -336,7 +286,10 @@ mod tests {
     #[test]
     fn in_flight_window_survives_tuning_and_stale_replacements() {
         let legacy = Config::default();
-        let combo = profile("combo", legacy);
+        let combo = Config {
+            hurt_resistance_ticks: 5,
+            ..legacy
+        };
         let mut h = HurtResistance::default();
         assert_eq!(h.hit_ms(&legacy, 100, 4.), Some((4., true)));
         assert_eq!(h.hit_ms(&combo, 400, 6.), Some((2., false)));

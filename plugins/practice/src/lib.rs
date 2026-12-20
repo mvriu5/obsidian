@@ -88,6 +88,11 @@ impl Kit {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Message(i32, String),
+    Invitation {
+        to: i32,
+        from: String,
+        kit: Kit,
+    },
     Countdown(i32, u8),
 
     Start {
@@ -399,6 +404,11 @@ impl Practice {
         self.names.extend(players.iter().cloned());
         let normalized = line.to_ascii_lowercase();
         let mut words: Vec<_> = normalized.split_whitespace().collect();
+        // All spellings resolve the same pending challenge and perform the same
+        // recipient, expiry, roster and arena checks below.
+        if matches!(words.as_slice(), ["duel", "accept" | "deny", ..]) {
+            words.remove(0);
+        }
         let reply = |msg: &str| Message(actor, msg.into());
         let ranked = words.contains(&"ranked");
         if let Some(first @ ("ranked" | "unranked" | "queue")) = words.first().copied() {
@@ -421,14 +431,17 @@ impl Practice {
         }
         match words.as_slice() {
             ["practice"] | ["practice", "help"] => {
-                out.push(reply("/obsidian queue status | /obsidian queue ping <ms> | /obsidian queue region <Name|any>"));
-                out.push(reply("/obsidian ranked [kit] | /obsidian party | /obsidian vote <Karte> | /obsidian rematch"));
                 out.push(reply(
-                    "/obsidian queue [kit] | /obsidian duel <Name> [kit] | /obsidian kits",
+                    "Training · /queue [Kit] | /ranked [Kit] | /kits | /editor",
                 ));
                 out.push(reply(
-                    "/obsidian accept [Name] | /obsidian deny [Name] | /obsidian leave",
+                    "Duell · /duel <Name> [Kit] | /accept <Name> | /deny <Name>",
                 ));
+                out.push(reply("Match · /vote <Karte> | /party | /rematch | /leave"));
+                out.push(reply(
+                    "Suche · /queue status | /queue ping <ms> | /queue region <Name|any>",
+                ));
+                out.push(reply("Auswertung · /result | /history | /replay list"));
             }
             ["kits"] => out.push(reply(KITS)),
             ["leave"] => {
@@ -451,7 +464,7 @@ impl Practice {
                 }
             }
             _ if self.arena(actor).is_some() => {
-                out.push(reply("Du spielst bereits. /obsidian leave zum Aufgeben."))
+                out.push(reply("Du spielst bereits. Mit /leave gibst du auf."))
             }
             ["vote", name] => {
                 if let Some(i) = MAPS.iter().position(|m| m.eq_ignore_ascii_case(name)) {
@@ -470,6 +483,9 @@ impl Practice {
                     self.pair(now, &mut out)
                 }
             }
+            ["duel"] => out.push(reply(
+                "/duel <Name> [Kit] | /duel accept <Name> | /duel deny <Name>",
+            )),
             ["queue"] | ["queue", _] | ["duel", _] | ["duel", _, _] => {
                 let queue = words[0] == "queue";
                 let Some(kit) = Kit::parse(
@@ -482,7 +498,9 @@ impl Practice {
                     return out;
                 };
                 if self.queued(actor) {
-                    out.push(reply("Du wartest bereits. /obsidian leave zum Verlassen."));
+                    out.push(reply(
+                        "Du wartest bereits. Mit /leave verlässt du die Warteschlange.",
+                    ));
                 } else if queue {
                     self.clear(actor, &mut out);
                     self.waiting.push_back(Entry {
@@ -518,10 +536,13 @@ impl Practice {
                         });
                         out.push(Message(
                             actor,
-                            format!("Herausforderung an {name} ({}, 30s).", kit.name()),
+                            format!("Herausforderung an {name} · {} | 30 s gültig", kit.name()),
                         ));
-                        let from = &self.names[&actor];
-                        out.push(Message(*to,format!("{from} fordert dich heraus ({}). /obsidian accept {from} oder /obsidian deny {from} (30s)",kit.name())));
+                        out.push(Action::Invitation {
+                            to: *to,
+                            from: self.names[&actor].clone(),
+                            kit,
+                        });
                     }
                 } else {
                     out.push(reply("Spieler nicht gefunden."))
@@ -537,7 +558,7 @@ impl Practice {
                 if let Some((index, c)) = matching.next() {
                     if matching.next().is_some() {
                         out.push(reply(
-                            "Mehrere Herausforderungen. Bitte gib einen Spielernamen an.",
+                            "Mehrere Herausforderungen · /accept <Name> | /deny <Name>",
                         ))
                     } else if words[0] == "deny" {
                         for id in [actor, c.from] {
@@ -546,7 +567,7 @@ impl Practice {
                         self.invites.remove(index);
                     } else if !players.iter().any(|p| p.0 == c.from) {
                         self.invites.remove(index);
-                        out.push(reply("Spieler nicht mehr verfuegbar."));
+                        out.push(reply("Spieler nicht mehr verfügbar."));
                     } else if let Some(arena) = self.free() {
                         let c = self.invites.remove(index);
                         self.start(
@@ -568,7 +589,7 @@ impl Practice {
                     out.push(reply("Keine passende Herausforderung."))
                 }
             }
-            _ => out.push(reply("Hilfe mit /obsidian practice")),
+            _ => out.push(reply("Alle Practice-Befehle · /practice")),
         }
         out
     }
@@ -839,6 +860,38 @@ mod tests {
         assert_eq!(p.reset().len(), 32);
         assert!(p.tick(100).is_empty());
     }
+    #[test]
+    fn duel_aliases_select_only_the_named_active_invitation() {
+        let mut p = Practice::default();
+        let invite = cmd(&mut p, 1, "duel p2 builduhc");
+        assert!(invite.contains(&Action::Invitation {
+            to: 2,
+            from: "P1".into(),
+            kit: Kit::BuildUhc,
+        }));
+        cmd(&mut p, 3, "duel P2");
+        cmd(&mut p, 4, "duel accept P1");
+        cmd(&mut p, 2, "duel accept");
+        assert_eq!(p.invites.len(), 2);
+        cmd(&mut p, 2, "duel deny p3");
+        assert_eq!(p.challenge_from(2), Some(1));
+        assert!(matches!(
+            cmd(&mut p, 2, "duel ACCEPT p1").first(),
+            Some(Start {
+                kit: Kit::BuildUhc,
+                ranked: false,
+                ..
+            })
+        ));
+        cmd(&mut p, 2, "leave");
+        cmd(&mut p, 2, "accept p1");
+        assert!(p.arena(2).is_none());
+        cmd(&mut p, 1, "duel P2");
+        p.tick(INVITE);
+        cmd(&mut p, 2, "duel accept P1");
+        assert!(p.arena(2).is_none());
+    }
+
     #[test]
     fn challenge_is_targeted_and_single_use() {
         let mut p = Practice::default();

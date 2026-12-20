@@ -2,8 +2,19 @@
 //! permissions and numeric ranges when it receives a command.
 use crate::wire::{Packet, string, var};
 
-const PUBLIC: &[&str] = &["stats", "ping", "help", "version"];
+const PUBLIC: &[&str] = &[
+    "stats",
+    "ping",
+    "help",
+    "version",
+    "report",
+    "report <args>",
+];
 const ADMIN: &[&str] = &[
+    "staff",
+    "staff <args>",
+    "reports",
+    "reports <args>",
     "performance",
     "worlds",
     "entities",
@@ -16,7 +27,6 @@ const ADMIN: &[&str] = &[
     "combat",
     "combat profile legacy",
     "combat profile default",
-    "combat profile combo",
     "combat knockback horizontal <value>",
     "combat knockback vertical <value>",
     "combat knockback sprint <value>",
@@ -41,19 +51,32 @@ struct Node<'a> {
     children: Vec<usize>,
 }
 
+pub(crate) fn direct(name: &str, practice: bool) -> bool {
+    PUBLIC.contains(&name) || (practice && crate::arena::practice::COMMANDS.contains(&name))
+}
 pub fn tree(admin: bool, plugin: &[String]) -> Packet {
     let mut nodes = vec![Node::default()];
     let extra = if admin { ADMIN } else { &[] };
     let args: Vec<_> = plugin.iter().map(|name| format!("{name} <args>")).collect();
-    for path in PUBLIC
+    for (prefix, path) in PUBLIC
         .iter()
         .chain(extra)
         .copied()
         .chain(plugin.iter().map(String::as_str))
         .chain(args.iter().map(String::as_str))
+        .map(|path| (Some("obsidian"), path))
+        .chain(
+            PUBLIC
+                .iter()
+                .copied()
+                .chain(plugin.iter().map(String::as_str))
+                .chain(args.iter().map(String::as_str))
+                .filter(|path| direct(path.split_ascii_whitespace().next().unwrap_or(""), true))
+                .map(|path| (None, path)),
+        )
     {
         let mut current = 0;
-        for name in std::iter::once("obsidian").chain(path.split_ascii_whitespace()) {
+        for name in prefix.into_iter().chain(path.split_ascii_whitespace()) {
             current = match nodes[current]
                 .children
                 .iter()
@@ -109,7 +132,7 @@ mod tests {
     #[test]
     fn advertised_paths_respect_permissions_and_optional_arguments() {
         for admin in [false, true] {
-            let (id, packet) = tree(admin, &["welcome".into()]);
+            let (id, packet) = tree(admin, &["welcome".into(), "duel".into()]);
             assert_eq!(id, 17);
             let mut r = packet.as_slice();
             let count = int(&mut r).unwrap() as usize;
@@ -121,7 +144,8 @@ mod tests {
                     .map(|_| int(&mut r).unwrap() as usize)
                     .collect();
                 if i == 0 {
-                    assert_eq!((flags, &children[..]), (0, &[1][..]));
+                    assert_eq!(flags, 0);
+                    assert!(children.contains(&1));
                 } else {
                     let mut name = text(&mut r, 64).unwrap();
                     if flags & 3 == 2 {
@@ -154,6 +178,16 @@ mod tests {
                 "obsidian welcome".to_owned(),
                 "obsidian welcome <args>".to_owned(),
             ]);
+            expected.extend(PUBLIC.iter().map(|n| n.to_string()));
+            expected.extend(
+                [
+                    "duel",
+                    "duel <args>",
+                    "obsidian duel",
+                    "obsidian duel <args>",
+                ]
+                .map(str::to_string),
+            );
             expected.sort();
             executable.sort();
             assert_eq!(executable, expected);

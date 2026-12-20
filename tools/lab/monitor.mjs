@@ -5,7 +5,7 @@ const height=sneak=>sneak?1.5:1.8;
 const telemetry=(p,now)=>({
   hitbox:[.6,height(p.sneak)],eyeHeight:eyeHeight(p.sneak),
   velocity:p.velocity && now-p.motionAt<200 ? p.velocity.map(v=>Math.round(v*1000)/1000):[0,0,0],
-  pitch:p.pitch??0,impulse:p.impulse,impulseAt:p.impulseAt,ping:p.ping,
+  pitch:p.pitch??0,impulse:p.impulse,impulseAt:p.impulseAt,ping:p.ping,jitter:p.jitter,loss:p.loss,
   reach:p.reach,attackAt:p.attackAt,attackTarget:p.attackTarget
 });
 

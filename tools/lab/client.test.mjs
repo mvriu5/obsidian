@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Session, identity, Link } from './client.mjs';
 import { vi, str, Frames, Reader } from './codec.mjs';
+import { update } from './rules.mjs';
 
 const join=(...fields)=>Buffer.concat(fields);
 const xyz=(...values)=>{
@@ -42,6 +43,10 @@ test('position, command framing, velocity and signed block coordinates',()=>{
   assert.deepEqual(writes.shift(),[0,vi(256),pos,Buffer.alloc(8)]);
   c.command('/obsidian queue classic');
   assert.deepEqual(writes.shift(),[7,str('obsidian queue classic')]);
+  for(const line of ['duel Test classic','duel accept Test','accept','deny Test','obsidian accept Test']){
+    c.command('/'+line);
+    assert.deepEqual(writes.shift(),[7,str(line)]);
+  }
   c.send(31,xyz(0,65,2));
   assert.deepEqual(c.pos,[0,65,2]);
   c.receive(104,Buffer.from([1,0]));
@@ -90,6 +95,28 @@ test('inventory revisions, item components and Java modified UTF-8',()=>{
   assert.throws(()=>new Reader(Buffer.from([8,0,9])).component());
 });
 
+test('compound invitation reads only visible text, preserves both buttons and ignores click metadata',()=>{
+  const utf=s=>join(Buffer.from([0,Buffer.byteLength(s)]),Buffer.from(s));
+  const field=(k,v)=>join(vi(8),utf(k),utf(v));
+  const button=(caption,verb)=>join(field('text','  ['+caption+']'),field('color','green'),
+    vi(10),utf('click_event'),field('action','run_command'),field('command','/duel '+verb+' WrongName'),vi(0),vi(0));
+  const data=join(vi(10),field('text','§d§l◆ §8┃ §fSteve fordert dich heraus (classic) · 30 s'),
+    vi(9),utf('extra'),Buffer.from([10,0,0,0,2]),button('Annehmen','accept'),button('Ablehnen','deny'),vi(0),vi(0));
+  const events=[],c=new Session('Lab_A',null,e=>events.push(e));
+  const p={autoAccept:true,status:'Lobby'};
+  c.receive(125,data);
+  assert.equal(events[0].text,'Steve fordert dich heraus (classic) · 30 s  [Annehmen]  [Ablehnen]');
+  assert.equal(update(p,events[0]),'accept Steve');
+  c.receive(125,join(data.subarray(0,-1),vi(1)));
+  assert.equal(update(p,events[1]),undefined);
+  assert.throws(()=>c.receive(125,data.subarray(0,-1)));
+  assert.throws(()=>new Reader(Buffer.from([9,10,127,255,255,255])).component());
+  const stats='§d§l◆ §8┃ §f8 Treffer §8┃ §f20.0 Schaden §8┃ §a+16 Elo';
+  c.receive(125,join(vi(8),utf(stats),vi(0)));
+  update(p,events.at(-1));
+  assert.equal(p.delta,16);
+});
+
 test('FIFO link keeps order while simulated latency drops',()=>{
   const received=[];
   const link=new Link(data=>received.push(data[0]),assert.fail);
@@ -105,4 +132,12 @@ test('FIFO link keeps order while simulated latency drops',()=>{
   link.clear();
   assert.equal(link.bytes,0);
   assert.equal(link.timer,null);
+});
+
+test('network simulation applies jitter and ordered retransmission delays',async()=>{
+ const {networkDelay}=await import('./client.mjs');
+ assert.equal(networkDelay({ping:100}),50);
+ assert.equal(networkDelay({ping:30,jitter:30},()=>0),0);
+ assert.equal(networkDelay({ping:120,jitter:15,loss:10},()=>0),165);
+ assert.equal(networkDelay({ping:120,jitter:15,loss:10},()=>.5),60);
 });

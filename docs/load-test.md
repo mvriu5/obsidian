@@ -25,6 +25,20 @@ Der Prozess schreibt Fortschritt und Serverwerte nach stderr, ein JSON-Ergebnis 
 
 Der nächste Login beginnt frühestens nach dem vorherigen Weltbeitritt. Bei 500 Clients kann allein der Aufbau mehrere Minuten dauern. Der Server meldet seine ersten TPS nach fünf Sekunden. Deshalb dauert der Vorlauf mindestens rund 5,2 Sekunden. Die Sichtweite ist auf drei Chunks und die Kompressionsschwelle auf 256 Bytes festgelegt.
 
+## Mehrstündiger Dauertest
+
+`node tools/soak.mjs --self-test` prüft die Messwertauswahl, Eingabegrenzen und Bewegungsdaten offline. Erst `--run` startet einen eigenen Server und lokale Clients. Ein Beispiel für zwei Stunden in der Lobby ist
+
+```powershell
+node tools/soak.mjs --run .\target\release\obsidian.exe --minutes 120 --clients 10 --hz 2 --lobby
+```
+
+Der Test erlaubt 1 bis 1.440 Minuten, 2 bis 128 Clients und 1 bis 10 Drehungen je Sekunde. Ohne `--lobby` startet er in der normalen Welt. Anlauf, Login und Aufräumen kommen zur Messzeit hinzu. Spiel und Dashboard verwenden eigene Ports auf 127.0.0.1. Die temporäre Testwelt wird nach dem Stopp entfernt. Der Prozess übernimmt keine OBSIDIAN-Umgebungsvariablen.
+
+Die Datei `soak-<Zeit>-<PID>.jsonl` im Arbeitsordner enthält die Konfiguration, etwa alle zehn Sekunden einen Messpunkt und zum Schluss den Status. `lines` und `warnings` zählen Konsolenzeilen und Zeilen mit Warnungs- oder Fehlerbegriffen kumulativ. Auch die Bewegungszähler sind kumulativ. Bedeutung der übrigen Werte siehe [Profiler](profiler.md). CPU ist hier auf die verfügbaren logischen Kerne normiert. Eine Speicherwarnung allein beendet den Lauf nicht.
+
+Der Test meldet einen Fehler bei getrennten Clients, ausbleibenden Bewegungen, veralteten Messdaten und Zeitüberschreitungen. Die Grenzen betragen 30 Sekunden für den Start, 10 Sekunden je Login, 5 Sekunden je Dashboard-Abfrage und 15 Sekunden für das Herunterfahren. Strg+C bricht den Test kontrolliert ab. Fehlt der abschließende Datensatz mit `done: true`, gilt der Lauf als unvollständig.
+
 ## Stufenweise messen
 
 Größere Stufen nur auf einem geeigneten Testrechner ausführen. Die Anzahl zugestellter Bewegungen wächst in einer gemeinsamen Welt annähernd quadratisch. Vor jeder Erhöhung die Werte des vorherigen Laufs prüfen. Die folgende PowerShell-Funktion nimmt die gewünschte Stufe explizit entgegen und schreibt pro Lauf eine eigene Datei.
@@ -67,3 +81,5 @@ Windows, Debug-Build, 16 logische Kerne, Lobby, Sichtweite 3 und zwei Drehungen 
 | 500 | – | – | – |
 
 Alle 500 Logins gelangen. Die Konsolenstatistik kam beim größten Durchlauf nicht innerhalb des Testzeitlimits an. Dieser Durchlauf ist fehlgeschlagen. Für die Kapazitätsplanung längere Messungen im Release-Build mit realistischen Bewegungsraten und parallelen Duellen durchführen.
+
+Im Dashboard unter Spieler → Testspieler → Netzwerksimulation kannst du pro Client Jitter bis ±100 ms und bis zu 20 Prozent simulierten Verlust einstellen. Ein Verlust verzögert die Zustellung um mindestens 100 ms. Die FIFO-Reihenfolge bleibt erhalten. Das modelliert die Wartezeit einer erneuten TCP-Übertragung, keine physische Paketaufzeichnung.

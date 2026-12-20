@@ -129,9 +129,42 @@ fn cancel(v: &Value, players: &mut [Player], rt: &mut Runtime) -> ResultText {
     Ok("Match ohne Wertung beendet.".into())
 }
 
-pub(super) fn run(v: &Value, players: &mut [Player], rt: &mut Runtime, _m: &Metrics) -> ResultText {
+fn live_console(v: &Value, players: &mut [Player], rt: &mut Runtime, m: &Metrics) -> ResultText {
+    let raw = field(v, "text")?.trim().trim_start_matches('/');
+    let text = raw.strip_prefix("obsidian ").unwrap_or(raw).trim();
+    if text.len() > 1024 {
+        return Err("Befehl zu lang.".into());
+    }
+    let args = text.split_whitespace().collect::<Vec<_>>();
+    let result=match args.as_slice(){
+["help"]=>Ok("list · stats · performance · plugins · worlds · version · save · backup · reload · say TEXT · kick NAME".into()),
+["stats"]=>Ok(format!("{} Spieler | {:.2} TPS | {:.3} ms/tick",players.len(),m.tps,m.mspt)),
+["performance"]=>Ok(m.report()),
+["version"]=>Ok(format!("Obsidian {}",env!("CARGO_PKG_VERSION"))),
+["plugins"]=>Ok(rt.plugin_names().join(" · ")),
+["worlds"]=>Ok(rt.worlds.names().collect::<Vec<_>>().join(" · ")),
+["list"]=>Ok(format!("{} verbunden | {}",players.len(),players.iter().map(|p|p.name.as_str()).collect::<Vec<_>>().join(", "))),
+[action @ ("save"|"backup"|"reload")]=>run(&serde_json::json!({"action":action}),players,rt,m),
+["say",..]=>run(&serde_json::json!({"action":"broadcast","text":text[3..].trim()}),players,rt,m),
+["kick",name]=>{
+let id=players.iter().find(|p|p.name.eq_ignore_ascii_case(name)).ok_or("Spieler nicht online.")?.id;
+run(&serde_json::json!({"action":"kick","id":id}),players,rt,m)
+}
+_=>Err("Unbekannter Dashboard-Befehl. Mit help die Liste anzeigen.".into())
+};
+    match &result {
+        Ok(output) => crate::console::log("CONSOLE", output),
+        Err(error) => crate::console::log("ERROR", error),
+    }
+    result
+}
+pub(super) fn run(v: &Value, players: &mut [Player], rt: &mut Runtime, m: &Metrics) -> ResultText {
+    if let Some(result) = moderation::action(v, players, rt) {
+        return result;
+    }
     let kind = field(v, "action")?;
     match kind {
+        "console" => live_console(v, players, rt, m),
         "kick" => {
             let i = player_index(v, players)?;
             let a = &mut players[i];
@@ -248,7 +281,8 @@ pub(super) fn run(v: &Value, players: &mut [Player], rt: &mut Runtime, _m: &Metr
             rt.cfg.combat.vertical_limit = vertical;
             rt.cfg.combat.sprint_horizontal = sprint;
             rt.cfg.reach = reach;
-            Ok("Standardwerte bis zum Neustart oder Neuladen übernommen. Laufende Matches bleiben unverändert.".into())
+            rt.overrides = None;
+            Ok("Standardwerte bis zum Neustart oder Neuladen übernommen. ".into())
         }
         _ => Err("Unbekannte Dashboard-Aktion.".into()),
     }

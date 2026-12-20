@@ -4,7 +4,7 @@ use crate::{
     physics, players as p,
     stack::{Item, Stack},
     ui,
-    wire::{Packet, bytes, int, invalid, var},
+    wire::{Packet, bytes, int, invalid, string, var},
 };
 use obsidian_practice::{Kit, MAPS};
 use std::{collections::HashMap, io};
@@ -152,6 +152,7 @@ fn portals(players: &mut [Player], rt: &mut Runtime) {
         }
         a.hud.portal = zone;
         if let Some(index) = zone
+            && !rt.practice.queued(a.id)
             && !practice_ui::opened(a)
             && a.menu == 0
             && a.container.is_none()
@@ -169,6 +170,28 @@ struct Row {
     uuid: [u8; 16],
     ping: i32,
     label: String,
+    badge: Option<(&'static str, String)>,
+}
+
+// Protocol 779 uses three text components, visibility, collision,
+// optional colour and friendly-fire flags. Only create carries members.
+fn team(id: i32, old: bool, badge: Option<&(&str, String)>) -> Packet {
+    let mut data = Vec::new();
+    string(&mut data, &format!("obs{id}"));
+    if let Some((prefix, name)) = badge {
+        data.push(if old { 2 } else { 0 });
+        for text in ["Obsidian", *prefix, ""] {
+            data.extend(ui::actionbar(text).1);
+        }
+        data.extend([0, 0, 0, 1]);
+        if !old {
+            data.push(1);
+            string(&mut data, name);
+        }
+    } else {
+        data.push(1);
+    }
+    (112, data)
 }
 
 /// One player-info packet updates the latency meter and name together.
@@ -208,6 +231,11 @@ fn update_board(a: &mut Player, lines: Vec<String>) {
 
 pub(super) fn clear(a: &mut Player) {
     let old = std::mem::take(&mut a.hud);
+    for (id, row) in old.rows {
+        if row.badge.is_some() {
+            a.emit(team(id, true, None));
+        }
+    }
     if !old.labels[0].is_empty() {
         let mut ids = Vec::new();
         var(
@@ -234,6 +262,25 @@ pub(super) fn clear(a: &mut Player) {
     }
 }
 
+fn kit_title(kit: Kit) -> &'static str {
+    match kit {
+        Kit::Classic => "Classic",
+        Kit::NoDebuff => "NoDebuff",
+        Kit::Combo => "Combo",
+        Kit::BuildUhc => "BuildUHC",
+        Kit::Boxing => "Boxing",
+        Kit::Sumo => "Sumo",
+        Kit::Soup => "Soup",
+        Kit::Gapple => "Gapple",
+        Kit::BedFight => "BedFight",
+        Kit::FireballFight => "FireballFight",
+        Kit::PearlFight => "PearlFight",
+        Kit::Archer => "Archer",
+        Kit::Bridge => "Bridge",
+        Kit::StickFight => "StickFight",
+    }
+}
+
 fn status(a: &Player, rt: &Runtime) -> &'static str {
     if a.spectating {
         "Zuschauer"
@@ -242,7 +289,7 @@ fn status(a: &Player, rt: &Runtime) -> &'static str {
     } else if rt.practice.arena(a.id).is_some() {
         "Countdown"
     } else if rt.practice.queued(a.id) {
-        "In Queue"
+        "Warteschlange"
     } else if a.world == "lobby" {
         "Lobby"
     } else {
@@ -252,6 +299,14 @@ fn status(a: &Player, rt: &Runtime) -> &'static str {
 
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
     if rt.practice_time.is_multiple_of(4) {
+        let waiting: std::collections::HashSet<_> =
+            rt.practice.queued_players().map(|(id, _, _)| id).collect();
+        for p in players
+            .iter_mut()
+            .filter(|p| p.ready && !p.closed && p.world == "lobby")
+        {
+            practice_ui::update_queue(p, rt, waiting.contains(&p.id));
+        }
         portals(players, rt);
     }
     if !rt.cfg.practice.enabled || !rt.practice_time.is_multiple_of(20) || players.is_empty() {
@@ -273,11 +328,12 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
             }
             let elo = a.hud.stats.map_or(1000, |v| v.2);
             let ping = a.latency.min(i32::MAX as u64) as i32;
+            let tag = super::social::tag(a.social);
             let label = format!(
-                "§f{}  §8┃  §d{}  §8•  §7{} §6{elo} Elo  §8•  {}{ping} ms",
+                "{tag}§f{}  §8┃  §d{}  §8•  §7{} §6{elo} Elo  §8•  {}{ping} ms",
                 a.name,
                 status(a, rt),
-                kit.name(),
+                kit_title(kit),
                 if ping < 65 {
                     "§a"
                 } else if ping < 125 {
@@ -289,6 +345,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
             (
                 elo,
                 Row {
+                    badge: (!tag.is_empty()).then(|| (tag, a.name.clone())),
                     uuid: a.uuid,
                     ping,
                     label,
@@ -357,7 +414,10 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
             for (index, text) in [
                 format!("§e{queue} §7warten  §8•  §b{playing} §7spielen"),
                 format!("§6§lClassic Top 3\n§f{ranking}"),
-                format!("{}  •  {elo} Elo\n{games} Ranked-Spiele", kit.name()),
+                format!(
+                    "§f{}  §8•  §6{elo} Elo\n§b{games} §7Ranglistenspiele",
+                    kit_title(kit)
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -398,7 +458,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         if header != a.hud.header {
             a.emit(ui::tab(
                 &header,
-                "\n§dProfil §f/obsidian profile  §8•  §bFreunde §f/obsidian friends\n",
+                "\n§dProfil §f/profile  §8•  §bFreunde §f/friends  §8•  §eParty §f/party\n",
             ));
             a.hud.header = header;
         }
@@ -406,11 +466,25 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
             || visible.iter().any(|(id, _)| !a.hud.rows.contains_key(id))
         {
             let ids: std::collections::HashSet<_> = visible.iter().map(|(id, _)| *id).collect();
-            a.hud.rows.retain(|id, _| ids.contains(id));
+            let mut removed = Vec::new();
+            a.hud.rows.retain(|id, row| {
+                let keep = ids.contains(id);
+                if !keep && row.badge.is_some() {
+                    removed.push(*id);
+                }
+                keep
+            });
+            for id in removed {
+                a.emit(team(id, true, None));
+            }
         }
         let mut changed = Vec::new();
         for (id, row) in visible {
             if a.hud.rows.get(&id) != Some(row) {
+                let badge = a.hud.rows.get(&id).and_then(|r| r.badge.as_ref());
+                if badge != row.badge.as_ref() {
+                    a.emit(team(id, badge.is_some(), row.badge.as_ref()));
+                }
                 changed.push(row);
                 a.hud.rows.insert(id, row.clone());
             }
@@ -427,7 +501,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         } else if lobby {
             vec![
                 a.name.clone(),
-                format!("{}   {elo} Elo", kit.name()),
+                format!("{}   {elo} Elo", kit_title(kit)),
                 format!("Ping   {} ms", a.latency),
                 String::new(),
                 if a.hidden {
@@ -436,9 +510,9 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
                     format!("{queue} warten  •  {playing} spielen")
                 },
                 if let Some(eta) = rt.practice.eta(a.id, rt.practice_time) {
-                    format!("Queue   ca. {eta} s")
+                    format!("Wartezeit   ca. {eta} s")
                 } else {
-                    "Spielen   /obsidian menu".into()
+                    "Spielen   /menu".into()
                 },
             ]
         } else if active {
@@ -454,7 +528,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
                 practice::objective_line(rt, a.id, kit)
                     .unwrap_or_else(|| format!("Leben   {:.1} HP", a.hp)),
                 format!("Ping   {} ms", a.latency),
-                format!("{}   {elo} Elo", kit.name()),
+                format!("{}   {elo} Elo", kit_title(kit)),
             ]
         } else {
             vec![]
@@ -471,7 +545,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
                         "Ping" if a.latency > 120 => "§c",
                         "Ping" => "§a",
                         "Leben" => "§c",
-                        "Queue" => "§e",
+                        "Wartezeit" => "§e",
                         _ => "§b",
                     };
                     format!("§7{key}  {color}{value}")
@@ -565,6 +639,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn badge_team_changes_keep_members() {
+        let member = ("★ ", String::from("Alex"));
+        let (packet, create) = team(7, false, Some(&member));
+        assert_eq!(packet, 112);
+        assert!(create.starts_with(b"\x04obs7\x00"));
+        assert!(create.ends_with(b"\x00\x00\x00\x01\x01\x04Alex"));
+        let update = team(7, true, Some(&member)).1;
+        assert!(update.starts_with(b"\x04obs7\x02"));
+        assert_eq!(&update[6..], &create[6..create.len() - 6]);
+        assert_eq!(team(7, true, None).1, b"\x04obs7\x01");
+    }
+    #[test]
     fn text_display_frames_cache_and_clear() {
         let (tx, rx) = std::sync::mpsc::sync_channel(10);
         let mut a = Player::new(1, [1; 16], "Alex".into(), tx, [0.; 3]);
@@ -644,6 +730,7 @@ mod tests {
         let row = Row {
             uuid: [8; 16],
             ping: 130,
+            badge: None,
             label: "Alex".into(),
         };
         let (id, body) = tab_update(&[&row]);

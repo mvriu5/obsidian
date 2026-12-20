@@ -1,6 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Film,Activity,ChartNoAxesCombined,Check,ChevronRight,Clock3,Copy,Cpu,Database,Globe2,LayoutDashboard,MemoryStick,Menu,Radio,Server as Machine,ShieldCheck,SlidersHorizontal,Swords,Terminal,Users,X,ArrowRight,ArrowUpRight,TriangleAlert,Layers} from 'lucide-react'
+import {Console,Roles,AntiCheat,Storage,Tasks,Comparisons,Profiler} from './Operations'
+import CombatLab from './CombatLab'
+import {Crosshair,UserCog,CalendarClock,ChartSpline,ScrollText,Film,Activity,ChartNoAxesCombined,Check,ChevronRight,Clock3,Copy,Cpu,Database,Globe2,LayoutDashboard,MemoryStick,Menu,Radio,Server as Machine,ShieldCheck,SlidersHorizontal,Swords,Terminal,Users,X,ArrowRight,ArrowUpRight,TriangleAlert,Layers} from 'lucide-react'
 import './app.css'
 import {Skyline,Mark} from './Identity'
 import {Spotlight} from './Spotlight'
@@ -15,7 +17,8 @@ import {Head} from './Head'
 const pages={
  home:['Übersicht',LayoutDashboard,Overview],matches:['Matches',Swords,Matches],players:['Spieler',Users,Players],replays:['Replays',Film,Replays],
  practice:['Practice',SlidersHorizontal,Practice],worlds:['Welten',Globe2,Worlds],server:['Server',Machine,Server],
- performance:['Performance',ChartNoAxesCombined,Performance],events:['Ereignisse',Terminal,Events]
+ performance:['Performance',ChartNoAxesCombined,Performance],profiler:['Profiler',Cpu,Profiler],comparisons:['Vergleiche',ChartSpline,Comparisons],combat:['Combat',Crosshair,CombatLab],
+ console:['Live-Konsole',Terminal,Console],anticheat:['Anti-Cheat',ShieldCheck,AntiCheat],roles:['Rollen',UserCog,Roles],storage:['Speicher',Database,Storage],tasks:['Aufgaben',CalendarClock,Tasks],events:['Ereignisse',ScrollText,Events]
 }
 const series={
  tps:['TPS','',Activity,'#6be4b7',20],mspt:['Tickdauer','ms',Clock3,'#bb9bff',1],cpu:['CPU','%',Cpu,'#89beff',1],ram:['RAM','MiB',MemoryStick,'#f3b2cc',1],players:['Spieler','',Users,'#b397fa',1],packets:['Pakete','/s',Radio,'#ff92ab',1]
@@ -99,7 +102,7 @@ function Overview({data,go}){
 }
 function route(){
  const [key,id]=location.hash.slice(1).split('/')
- return [Object.hasOwn(pages,key)?key:'home',id==='test'&&key==='players'?'test':id?Number(id):undefined]
+ return [Object.hasOwn(pages,key)?key:'home',key==='replays'?id:id==='test'&&key==='players'?'test':id?Number(id):undefined]
 }
 function App(){
  const [[key,focusId],setPage]=useState(route),[data,setData]=useState(null),[offline,setOffline]=useState(false),[toast,setToast]=useState(null),[menu,setMenu]=useState(false)
@@ -114,7 +117,7 @@ function App(){
  async function refresh(){
  const ticket=++generation.current
  try{
- const res=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)})
+ const res=await fetch('/api/state',{cache:'no-store',headers:{'X-Obsidian-Session':sessionStorage.getItem('obsidian-session')||''},signal:AbortSignal.timeout(5000)})
  if(!res.ok)throw Error()
  const state=await res.json()
  if(ticket===generation.current){setData(state);setOffline(false)}
@@ -130,9 +133,9 @@ function App(){
  if(busy.current||offline)return false
  busy.current=true;lock(true)
  try{
- const res=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Obsidian-Token':data.token},body:JSON.stringify({...params,action}),signal:AbortSignal.timeout(9000)})
+ const res=await fetch('/api/action',{method:'POST',headers:{'X-Obsidian-Session':sessionStorage.getItem('obsidian-session')||'','Content-Type':'application/json','X-Obsidian-Token':data.token},body:JSON.stringify({...params,action}),signal:AbortSignal.timeout(9000)})
  const r=await res.json();if(!r.ok)throw Error(r.error||'Aktion fehlgeschlagen.')
- notify(r.message);await refresh();return true
+ if(typeof r.session==='string')sessionStorage.setItem('obsidian-session',r.session);if(action==='logout')sessionStorage.removeItem('obsidian-session');notify(r.message);await refresh();return true
  }catch(e){notify(e.message,true);return false}finally{busy.current=false;lock(false)}
  }
  const studio=useStudio(data,key==='replays'||(key==='players'&&focusId==='test'),notify,offline)
@@ -143,7 +146,7 @@ function App(){
  <aside className="rail">
  <div className="logo"><Mark/><span>Obsidian<small>{data.standaloneLab?"Practice Lab":"Server Console"}</small></span></div>
  <nav>{Object.entries(pages).map(([k,[label,Icon]])=><React.Fragment key={k}>
- {['home','practice','performance'].includes(k)&&<small>{{home:'Monitor',practice:'Verwaltung',performance:'System'}[k]}</small>}
+ {['home','practice','performance','console'].includes(k)&&<small>{{home:'Monitor',practice:'Verwaltung',performance:'Analyse',console:'System'}[k]}</small>}
  <button aria-current={key===k?'page':undefined} onClick={()=>go(k)}><Icon size={18}/>{label}{k==='matches'&&<span>{data.matches.length}</span>}{k==='players'&&<span>{data.players.length}</span>}</button>
  </React.Fragment>)}</nav>
  <Skyline/><div className="railfoot"><ShieldCheck size={16}/> {data.standaloneLab?'Testserver · lokal':'Nur lokal'} <small>v{data.version}</small></div>

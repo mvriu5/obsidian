@@ -1,6 +1,12 @@
 use super::*;
 
 impl Practice {
+    pub fn party_members(&self, id: i32) -> &[i32] {
+        self.leader(id)
+            .and_then(|leader| self.parties.get(&leader))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
     fn leader(&self, id: i32) -> Option<i32> {
         self.parties
             .iter()
@@ -68,7 +74,7 @@ impl Practice {
                 out.push(Message(
                     to,
                     format!(
-                        "{} lädt dich in die Party ein. /obsidian party accept (30s)",
+                        "{} lädt dich in die Party ein. /party accept | 30 s gültig",
                         self.names[&id]
                     ),
                 ));
@@ -119,9 +125,7 @@ impl Practice {
                 let team = &self.parties[&id];
                 let mode = args[0];
                 if mode == "ffa" && kit.objective() {
-                    out.push(reply(
-                        "Dieses Kit braucht zwei Teams. Nutze /obsidian party split.",
-                    ));
+                    out.push(reply("Dieses Kit braucht zwei Teams. Nutze /party split."));
                     return;
                 }
                 if team.len() < 2
@@ -161,9 +165,14 @@ impl Practice {
                         .map(|p| self.names[p].as_str())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    out.push(Message(id, format!("Party: {list}")));
+                    out.push(Message(id, format!("Party · {list}")));
                 }
-                out.push(reply("/obsidian party invite <Name> | accept | leave | split [kit] | ffa [kit] | 2v2 [kit]"));
+                out.push(reply(
+                    "Party · /party invite <Name> | /party accept | /party leave",
+                ));
+                out.push(reply(
+                    "Spielen · /party split [Kit] | /party ffa [Kit] | /party 2v2 [Kit]",
+                ));
             }
         }
     }

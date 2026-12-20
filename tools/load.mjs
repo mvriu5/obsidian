@@ -1,6 +1,7 @@
 // node tools/load.mjs PORT THRESHOLD CLIENTS SECONDS
 // For an otherwise empty, private, offline loopback instance only.
 import assert from 'node:assert/strict';
+import { messageText } from './lab/codec.mjs';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { clients, join, until } from './core.mjs';
@@ -24,8 +25,8 @@ try {
     c.onPacket = (id, data) => {
       if ([36,55,56,58].includes(id)) c.motion++;
       if (id === 124) c.swings++;
-      if (id === 125 && i === 0 && data[0] === 8) {
-        const text = data.toString('utf8', 3, 3 + data.readUInt16BE(1));
+      if (id === 125 && i === 0) {
+        const text = messageText(id, data);
         if (/TPS/i.test(text)) samples.push(text);
       }
     };

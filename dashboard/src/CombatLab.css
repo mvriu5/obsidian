@@ -1,0 +1,11 @@
+.trajectories{display:grid;gap:18px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.trajectories section{padding:24px;min-width:0}
+.trajectories svg{display:block;width:100%;max-height:300px;fill:#9d9ba9;font-size:12px}
+.trajectories .trajectoryInputs,.trajectories .flex{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+.trajectories .trajectoryInputs{margin:18px 0;font-size:13px}
+.trajectories input{accent-color:#ba9aff;vertical-align:middle}
+.trajectories input.push{background:#ffffff08;color:inherit;padding:10px;border:1px solid #ffffff20;border-radius:10px}
+.trajectories p{font-size:13px;color:#acabbc;line-height:1.55}
+.trajectories table{width:100%;font-size:12px;white-space:nowrap;margin-top:12px}
+.trajectories td,.trajectories th{padding:10px 12px;text-align:left;border-bottom:1px solid #ffffff12}
+.rail nav{min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#514665 transparent}

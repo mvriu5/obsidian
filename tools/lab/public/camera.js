@@ -4,7 +4,7 @@ const FightCamera=(()=>{
   let gl,program,terrain,movers,staticSize,frame=0,model,roster=[],id='',tracking='';
   let spin=0,tilt=.32,radius=1,center,previous=0,heading=0,dist=0;
   let live=false,points=new Map();
-  let analysing=false,lastTime;
+  let analysing=false,lastTime,firstPerson=false;
   function analysisControl(){
     if($('analysis'))return;
     const toggle=document.createElement('button');
@@ -267,21 +267,26 @@ const FightCamera=(()=>{
     const target=[0,1.08,0];
     for(const q of focus)q.xyz.forEach((v,j)=>target[j]+=v/focus.length);
     const spread=Math.max(...focus.map(q=>Math.hypot(q.xyz[0]-target[0],q.xyz[2]-target[2])));
-    const aspect=w/h, f=2.04;
+    const pov=firstPerson&&lead&&fighters.includes(lead)?roster[fighters.indexOf(lead)]:null;
+    const aspect=w/h, f=pov?1.43/radius:2.04;
     const desired=Math.max(lead?4.7:5.7,spread*(1.15+f/aspect)+2.45)*radius;
     const k=1-Math.exp(-dt*7);
     if(!center){center=target;dist=desired;heading=lead?lead.rot:0;}
     center=center.map((v,i)=>mix(v,target[i],k));
     dist=mix(dist,desired,k);
     heading+=delta((lead?lead.rot:0)-heading)*k;
-    const yaw=heading+spin,cs=cos(yaw),sn=sin(yaw),ct=cos(tilt),st=sin(tilt);
+    const yaw=pov?lead.rot:heading+spin;
+    const pitch=pov?Math.max(-90,Math.min(90,pov.pitch??0))*pi/180:tilt;
+    const cs=cos(yaw),sn=sin(yaw),ct=cos(pitch),st=sin(pitch);
     const forward=[-sn*ct,-st,cs*ct],right=[cs,0,sn],up=[-sn*st,ct,cs*st];
-    const eye=center.map((v,j)=>v-dist*forward[j]);
+    // At yaw zero the player faces south, with west on their right.
+    if(pov){right[0]=-cs;right[2]=-sn;}
+    const eye=pov?[lead.xyz[0],lead.xyz[1]+(pov.eyeHeight??(pov.sneak?1.27:1.62)),lead.xyz[2]]:center.map((v,j)=>v-dist*forward[j]);
     gl.viewport(0,0,gl.canvas.width,gl.canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     for(const [name,v] of [['eye',eye],['rightDir',right],['upDir',up],['forward',forward]]) gl.uniform3fv(gl.getUniformLocation(program,name),v);
     gl.uniform2f(gl.getUniformLocation(program,'focal'),f/aspect,f);
-    draw(terrain,staticSize,dist*.88);
+    draw(terrain,staticSize,pov?0:dist*.88);
     const vertices=[];
     if(roster[0]?.kit==='bridge')for(const side of [-1,1]){
       cube(vertices,(a,b,c)=>[16*side-1+a*3,.004+b*.004,-1+c*3],
@@ -293,12 +298,15 @@ const FightCamera=(()=>{
       const col=hex(block===14?'807d92':block===15?'cf9055':block<105?'499cfa':'ff6118');
       cube(vertices,(a,b,c)=>[x+a,y+b*(fluid?.82:1),z+c],col);
     }
-    fighters.forEach((q,i)=>figure(vertices,q,roster[i],time));
+    fighters.forEach((q,i)=>{if(roster[i]!==pov)figure(vertices,q,roster[i],time);});
     gl.bindBuffer(gl.ARRAY_BUFFER,movers);
     gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.DYNAMIC_DRAW);
     draw(movers,vertices.length/6,0);
     const g=surface.getContext('2d');
     g.setTransform(ratio,0,0,ratio,0,0);g.clearRect(0,0,w,h);
+    if(pov){
+      g.fillStyle='#fff';g.fillRect(w/2-7,h/2-1,14,2);g.fillRect(w/2-1,h/2-7,2,14);
+    }
     if(analysing)drawAnalysis(g,fighters,time,w,h,xyz=>{
       const dot=dir=>dir.reduce((v,n,j)=>v+n*(xyz[j]-eye[j]),0);
       const depth=dot(forward);
@@ -309,6 +317,7 @@ const FightCamera=(()=>{
     g.font='bold 12px Consolas, monospace';g.textAlign='center';
     hits=[];
     fighters.forEach((q,i)=>{
+      if(roster[i]===pov)return;
       const p=roster[i],dot=v=>v.reduce((sum,n,j)=>sum+n*(q.xyz[j]+(j===1?2.08:0)-eye[j]),0);
       if(dot(forward)<.15)return;
       const scale=h*.5*f/dot(forward);
@@ -342,19 +351,19 @@ const FightCamera=(()=>{
     }
     roster=rows.filter(p=>p.pos&&p.status!=='Zuschauer');
     if(!roster.length)return false;
-    if(!live||key!==id){points.clear();center=null;tracking='';spin=0;tilt=.32;radius=1;id=key;}
+    if(!live||key!==id){points.clear();center=null;tracking='';firstPerson=false;spin=0;tilt=.32;radius=1;id=key;}
     const select=$('tracking'),keys=roster.map(p=>p.name);
-    if(!keys.includes(tracking))tracking='';
+    if(!keys.includes(tracking)){tracking='';firstPerson=false;}
     if(select.dataset.list!==keys.join(',')){
       select.dataset.list=keys.join(',');
-      select.replaceChildren(new Option('Alle im Bild',''),...keys.map(n=>new Option('Folge '+n,n)));
+      select.replaceChildren(new Option('Alle im Bild',''),...keys.map(n=>new Option('Ego · '+n,'pov:'+n)),...keys.map(n=>new Option('Folge '+n,n)));
     }
-    select.value=tracking;
+    select.value=(firstPerson?'pov:':'')+tracking;
     if(!live){live=true;frame=requestAnimationFrame(frameStep);}
     return true;
   }
-  function turn(dx,dy){spin-=dx*.009;tilt=Math.min(1.47,Math.max(.05,tilt+dy*.007));}
-  function follow(name){tracking=name;spin=0;center=null;$('tracking').value=name;}
+  function turn(dx,dy){if(firstPerson)return;spin-=dx*.009;tilt=Math.min(1.47,Math.max(.05,tilt+dy*.007));}
+  function follow(name){firstPerson=name.startsWith('pov:');tracking=firstPerson?name.slice(4):name;spin=0;center=null;radius=1;$('tracking').value=name;}
   function zoomBy(n){radius=n?Math.min(2.4,Math.max(.42,radius*n)):1;if(!n){spin=0;tilt=.32;}}
   return {start,stop,turn,follow,zoomBy,percent:()=>Math.round(100/radius)+'%',active:()=>live};
 })();

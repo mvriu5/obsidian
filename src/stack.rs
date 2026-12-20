@@ -459,7 +459,8 @@ impl SavedStack {
         if self.sharpness > 5
             || self.knockback > 2
             || self.protection > 4
-            || (!item.is_sword() && (self.sharpness != 0 || self.knockback != 0))
+            || (!item.is_sword()
+                && (self.sharpness != 0 || (self.knockback != 0 && item != Item::Stick)))
             || (item.armor_slot().is_none() && self.protection != 0)
         {
             return Err("invalid inventory enchantments".into());
@@ -576,7 +577,9 @@ impl Stack {
         let item = self.item;
         let field = match kind.strip_prefix("minecraft:").unwrap_or(kind) {
             "sharpness" if item.is_sword() && level <= 5 => &mut self.sharpness,
-            "knockback" if item.is_sword() && level <= 2 => &mut self.knockback,
+            "knockback" if (item.is_sword() || item == Item::Stick) && level <= 2 => {
+                &mut self.knockback
+            }
             "fire_aspect" if item.is_sword() && level <= 2 => &mut self.fire_aspect,
             "power" if item == Item::Bow && level <= 5 => &mut self.power,
             "punch" if item == Item::Bow && level <= 2 => &mut self.punch,

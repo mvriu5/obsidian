@@ -1,5 +1,6 @@
 // node tools/practice-test.mjs [exe] — disposable Java 779 server and three clients.
 import assert from 'node:assert/strict';
+import { messageText } from './lab/codec.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
@@ -27,7 +28,7 @@ function login(name, identity) {
     c.messages = [];
     c.onPacket = (id, data) => {
       inventory(id, data);
-      if ([90, 117, 125].includes(id)) c.messages.push(data.toString('utf8').replaceAll(' §8┃ §f',' | ').replaceAll(' §8• §b',' · ').replace(/§[0-9a-fklmnor]/gi,''));
+      if ([90, 117, 125].includes(id)) c.messages.push(messageText(id, data));
       if (id === 74) {
         let start = 0;
         while (data[start++] & 128) {}
@@ -35,7 +36,7 @@ function login(name, identity) {
       }
     };
     c.command = line => {
-      const bytes = Buffer.from('obsidian ' + line);
+      const bytes = Buffer.from(line.startsWith('/') ? line.slice(1) : 'obsidian ' + line);
       c.socket.write(c.packet(7, vi(bytes.length), bytes));
     };
     c.expect = text => until(() => c.messages.some(m => m.includes(text)), name + ' ' + text);
@@ -173,16 +174,17 @@ try {
 
   async function challenge() {
     clear(a,b);
-    a.command('duel CoreBravo nodebuff');
+    a.command('/duel CoreBravo nodebuff');
     await Promise.all([a.expect('Herausforderung an CoreBravo'), b.expect('CoreAster fordert dich heraus')]);
+    assert(b.messages.some(s => s.includes('[Annehmen]') && s.includes('[Ablehnen]')));
     assert(!lobby.messages.some(s => s.includes('CoreAster fordert dich heraus')));
   }
   await challenge();
-  b.command('deny');
+  b.command('/duel deny CoreAster');
   await Promise.all([a.expect('abgelehnt'), b.expect('abgelehnt')]);
   assert(!sword(a) && !sword(b));
   await challenge();
-  b.command('accept');
+  b.command('/accept CoreAster');
   await isolated();
   for (const c of [a,b]) {
     assert.equal(c.slots[36].item, 1073, 'NoDebuff diamond sword');

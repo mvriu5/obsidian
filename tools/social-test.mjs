@@ -1,5 +1,6 @@
 // node tools/social-test.mjs [exe] — Practice menus, parties and ranked matches on a temporary server.
 import assert from 'node:assert/strict';
+import { messageText } from './lab/codec.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
@@ -37,7 +38,7 @@ function login(name, identity) {
     let sequence = 0;
     c.onPacket = (id, data) => {
       inventory(id,data);
-      if ([90, 117, 125].includes(id)) c.messages.push(data.toString('utf8').replaceAll(' §8┃ §f',' | ').replaceAll(' §8• §b',' · ').replace(/§[0-9a-fklmnor]/gi,''));
+      if ([90, 117, 125].includes(id)) c.messages.push(messageText(id, data));
       if (id === 74) {
         const [,start] = readInt(data);
         c.at = [0,8,16].map(i => data.readDoubleBE(start+i));

@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS games (
     id INTEGER PRIMARY KEY, played_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     kit TEXT NOT NULL, ranked INTEGER NOT NULL, ticks INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS game_replays(game INTEGER PRIMARY KEY REFERENCES games, replay TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS results (
     game INTEGER NOT NULL REFERENCES games, profile TEXT NOT NULL REFERENCES players,
     name TEXT NOT NULL, outcome INTEGER NOT NULL CHECK(outcome BETWEEN -1 AND 1),
@@ -197,7 +198,15 @@ impl Ratings {
             self.top(Kit::Classic)
                 .into_iter()
                 .take(3)
-                .map(|s| s.replace(" | classic | ", " • "))
+                .enumerate()
+                .map(|(index, line)| {
+                    let Some((name, stats)) = line.split_once(" | classic | ") else {
+                        return line;
+                    };
+                    let elo = stats.split(" | ").next().unwrap_or_default();
+                    let color = ["§6", "§f", "§c"][index];
+                    format!("{color}{name} §8• §b{elo}")
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -327,9 +336,24 @@ impl Ratings {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
+        kit: Kit,
+        ranked: bool,
+        players: [(&str, &str); 2],
+        winner: Option<usize>,
+        ticks: u64,
+        hits: [u32; 2],
+        damage: [f32; 2],
+    ) -> Result<[i32; 2], String> {
+        self.record_with_replay(None, kit, ranked, players, winner, ticks, hits, damage)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_replay(
+        &mut self,
+        replay: Option<&str>,
         kit: Kit,
         ranked: bool,
         players: [(&str, &str); 2],
@@ -372,6 +396,13 @@ impl Ratings {
         )
         .map_err(error)?;
         let game = tx.last_insert_rowid();
+        if let Some(id) = replay {
+            tx.execute(
+                "INSERT INTO game_replays(game,replay) VALUES(?,?)",
+                params![game, id],
+            )
+            .map_err(error)?;
+        }
         let deltas = [delta, -delta];
         for (i, (key, name)) in players.into_iter().enumerate() {
             let result = [outcome, -outcome][i];
@@ -429,7 +460,7 @@ impl Ratings {
                     kit,elo,wins,losses,draws,streak,best,hits,damage),elo,ranked_games,ranked_streak,ranked_best
                     FROM stats WHERE profile=? ORDER BY kit",[key],|r|{
                         let games:u32=r.get(2)?;
-                        Ok(format!("{} | {} | {} Ranked | Ranked-Serie {} (Bestwert {})",r.get::<_,String>(0)?,
+                        Ok(format!("{}\n{} · {} Ranglistenspiele · Ranked-Serie {} (Bestwert {})",r.get::<_,String>(0)?,
                             standing(r.get(1)?,games), games,r.get::<_,u32>(3)?,r.get::<_,u32>(4)?))
                     },"Noch keine Duelle in dieser Saison.");
         if let Some(title) = self.title(key) {
@@ -438,11 +469,28 @@ impl Ratings {
         lines
     }
 
+    pub fn trend(&self, key: &str, kit: Option<Kit>) -> Vec<String> {
+        let filter = kit.map(Kit::name);
+        let mut lines = vec![format!(
+            "Entwicklung · {} · Bis zu 10 Spieltage der letzten 30 Tage (UTC)",
+            filter.unwrap_or("Alle Kits")
+        )];
+        lines.extend(self.lines(
+            "SELECT printf('%s | %d Siege, %d Niederlagen, %d Remis | %d Treffer, %.1f Schaden | %+d Elo',
+             strftime('%d.%m.',g.played_at),sum(r.outcome=1),sum(r.outcome=-1),sum(r.outcome=0),
+             sum(r.hits),sum(r.damage),sum(r.delta))
+             FROM results r JOIN games g ON g.id=r.game
+             WHERE r.profile=?1 AND (?2 IS NULL OR g.kit=?2) AND g.played_at>=datetime('now','start of day','-29 days')
+             GROUP BY date(g.played_at) ORDER BY date(g.played_at) DESC LIMIT 10",
+             params![key,filter],|r|r.get(0),"Keine Duelle in den letzten 30 Tagen."));
+        lines
+    }
+
     pub fn history(&self, key: &str) -> Vec<String> {
         self.lines("SELECT printf('%s UTC | %s %s gegen %s | %s (%+d Elo) | %d s, %d Treffer, %.1f Schaden | Saison %d | %d Elo',
                     substr(g.played_at,1,16),g.kit,CASE g.ranked WHEN 1 THEN 'Ranked' ELSE 'Unranked' END,
                     enemy.name,CASE me.outcome WHEN 1 THEN 'Sieg' WHEN -1 THEN 'Niederlage' ELSE 'Remis' END,
-                    me.delta,g.ticks/20,me.hits,me.damage,g.season,me.elo_after)
+                    me.delta,g.ticks/20,me.hits,me.damage,g.season,me.elo_after) || COALESCE((SELECT ' · /replay ' || replay FROM game_replays WHERE game=g.id),'')
                     FROM results me JOIN games g ON g.id=me.game
                     JOIN results enemy ON enemy.game=me.game AND enemy.profile<>me.profile
                     WHERE me.profile=? ORDER BY me.game DESC LIMIT 5",[key],|r|r.get(0),"Noch keine Duelle gespielt.")
@@ -516,6 +564,27 @@ mod tests {
     }
 
     #[test]
+    fn trend_groups_recent_days_and_filters_by_player_and_kit() {
+        let mut r = db();
+        let k = Kit::Classic;
+        play(&mut r, k, false, Some(0));
+        r.0.execute("UPDATE games SET played_at=datetime('now','-30 days')", [])
+            .unwrap();
+        play(&mut r, k, false, None);
+        r.0.execute(
+            "UPDATE games SET played_at=datetime('now','-1 day') WHERE id=2",
+            [],
+        )
+        .unwrap();
+        play(&mut r, k, false, Some(0));
+        play(&mut r, Kit::Combo, false, Some(1));
+        let lines = r.trend("a", None);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].contains("1 Siege, 1 Niederlagen, 0 Remis | 4 Treffer, 10.0 Schaden"));
+        assert!(lines[2].contains("1 Remis"));
+        assert!(r.trend("b", Some(k))[1].contains("0 Siege, 1 Niederlagen"));
+    }
+    #[test]
     fn hud_follows_committed_results_and_season_change() {
         let mut r = db();
         let k = Kit::Classic;
@@ -581,6 +650,22 @@ mod tests {
         assert!(ladder[2].contains("Platzierung 1/5"));
     }
 
+    #[test]
+    fn replay_link_is_bound_to_the_recorded_game() {
+        let mut r = db();
+        r.record_with_replay(
+            Some("0123456789abcdef"),
+            Kit::Classic,
+            false,
+            DUO,
+            None,
+            40,
+            [0; 2],
+            [0.; 2],
+        )
+        .unwrap();
+        assert!(r.history("a")[0].contains("/replay 0123456789abcdef"));
+    }
     #[test]
     fn rotation_archives_best_kit_only_and_preserves_history_and_layouts() {
         let mut r = db();

@@ -59,7 +59,7 @@ export class Lab {
     const p={...opts,ping:resolvePing(opts.ping,this.players.size),key,messages:[],kit:'',status:'Verbindet',cancel:new AbortController()};
     this.players.set(key,p);
     try {
-      p.client=await connect({name:p.name,port:this.server.port,ping:p.ping,
+      p.client=await connect({name:p.name,port:this.server.port,ping:p.ping,jitter:p.jitter,loss:p.loss,
         signal:AbortSignal.any([signal,p.cancel.signal]),onEvent:e=>this.receive(p,e)});
       check(!p.client.closed && this.players.get(key)===p,'Anmeldung abgebrochen.');
       const send=p.client.send.bind(p.client);
@@ -122,7 +122,7 @@ export class Lab {
     if(input.action==='configure') {
       Object.assign(p,config({...p,...input,name:p.name}));
       p.ping=resolvePing(p.ping,[...this.players.values()].indexOf(p));
-      if(p.client) p.client.ping=p.ping;
+      if(p.client) Object.assign(p.client,{ping:p.ping,jitter:p.jitter,loss:p.loss});
       this.log(p.name+' · Verhalten aktualisiert');
       return;
     }

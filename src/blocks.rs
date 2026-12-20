@@ -409,6 +409,9 @@ fn overlaps([px, py, pz]: Point, cell: Cell) -> bool {
 }
 
 impl Blocks {
+    pub fn dashboard_cells(&self, world: &str) -> usize {
+        self.maps.get(world).map_or(0, |m| m.count)
+    }
     pub fn is_void(&self, world: &str) -> bool {
         self.void.contains(world)
     }

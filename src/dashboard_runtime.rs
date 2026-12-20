@@ -3,7 +3,8 @@ use crate::{console, dashboard, dashboard_lab::Lab};
 use serde_json::json;
 
 pub(super) struct Admin {
-    http: dashboard::Dashboard,
+    http: Option<dashboard::Dashboard>,
+    tasks: operations::Operations,
     standalone_lab: bool,
     history: dashboard_state::History,
     lab: Lab,
@@ -12,12 +13,17 @@ pub(super) struct Admin {
 }
 impl Admin {
     pub(super) fn open(port: u16) -> Option<Self> {
-        if std::env::var_os("OBSIDIAN_NO_DASHBOARD").is_some() {
-            return None;
+        let http = if std::env::var_os("OBSIDIAN_NO_DASHBOARD").is_some() {
+            None
+        } else {
+            dashboard::start(port)
+        };
+        if http.is_some() {
+            profiler::start();
+            console::log("DASH", "Lokale Verwaltung gestartet");
         }
-        let http = dashboard::start(port)?;
-        console::log("DASH", "Lokale Verwaltung gestartet");
         Some(Self {
+            tasks: operations::Operations::open(),
             http,
             standalone_lab: std::env::var_os("OBSIDIAN_STANDALONE_LAB").is_some(),
             history: Default::default(),
@@ -27,11 +33,15 @@ impl Admin {
         })
     }
     pub(super) fn tick(&mut self, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
+        self.tasks.tick(players, rt, m);
+        let Some(http) = &self.http else { return };
         let now = Instant::now();
         let mut changed = false;
-        if let Some((v, reply)) = self.http.poll() {
+        if let Some((v, reply)) = http.poll() {
             let kind = v["action"].as_str().unwrap_or("");
             let result = match kind {
+                "task" => self.tasks.configure(&v),
+                "restart" => self.tasks.restart(players, rt),
                 "labStart" | "labStop" if self.standalone_lab => {
                     Err("Dieses Lab wird über Start-Lab.cmd verwaltet.".into())
                 }
@@ -56,7 +66,7 @@ impl Admin {
             self.history.sample(players, rt, m);
             self.sample = now + Duration::from_secs(1);
         }
-        if (changed || now >= self.refresh) && self.http.wanted() {
+        if (changed || now >= self.refresh) && http.wanted() {
             let mut state = self.history.snapshot(players, rt, m);
             state["standaloneLab"] = json!(self.standalone_lab);
             state["labRunning"] = json!(self.standalone_lab || self.lab.running());
@@ -66,7 +76,8 @@ impl Admin {
                 self.lab.status()
             });
             state["log"] = console::recent();
-            self.http.publish(state);
+            state["operations"] = self.tasks.snapshot();
+            http.publish(state);
             self.refresh =
                 now + Duration::from_millis(if rt.matches.is_empty() { 750 } else { 300 });
         }

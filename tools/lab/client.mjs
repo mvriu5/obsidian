@@ -1,7 +1,7 @@
 // A single loopback-only Obsidian Practice session. Importing opens no sockets.
 import { createHash } from 'node:crypto';
 import { Socket } from 'node:net';
-import { Frames, Reader, vi, str } from './codec.mjs';
+import { Frames, Reader, vi, str, messageText } from './codec.mjs';
 export { vi, floats } from './codec.mjs';
 
 const host='127.0.0.1';
@@ -40,6 +40,13 @@ export class Link {
     this.queue.length=0;
   }
 }
+// Model a retransmission stall, never discard bytes from the framed TCP stream.
+export function networkDelay(client,random=Math.random) {
+ const base=client.ping/2,jitter=client.jitter||0,loss=client.loss||0;
+ const noise=jitter?(random()*2-1)*jitter:0;
+ const stall=loss&&random()*100<loss?Math.max(client.ping,100):0;
+ return Math.max(0,base+noise)+stall;
+}
 const vanilla=Buffer.concat([vi(1),str('minecraft'),str('core'),str('26.4.1')]);
 
 export function identity(name) {
@@ -71,9 +78,9 @@ export class Session {
     return !this.closed;
   }
   command(line) {
-    const cmd=line.trim().replace(/^\/?obsidian\s+/i,'');
-    if (!cmd || /[\r\n\0]/.test(cmd) || Buffer.byteLength(cmd)>1015) throw Error('Invalid command');
-    return this.send(7,str('obsidian '+cmd));
+    const cmd=line.trim().replace(/^\//,'');
+    if (!cmd || cmd.startsWith('/') || /[\r\n\0]/.test(line) || Buffer.byteLength(cmd)>1015) throw Error('Invalid command');
+    return this.send(7,str(/^(?:obsidian|duel|accept|deny)(?: |$)/i.test(cmd)?cmd:'obsidian '+cmd));
   }
   receive(id,data) {
     const r=new Reader(data);
@@ -82,11 +89,8 @@ export class Session {
       case 46: this.send(28,data); break;
       case 33: throw Error(r.component());
       case 90: case 115: case 117: case 125:
-        {
-const raw=r.component();
-const text=id===125 && raw.startsWith('§d§l◆ §8┃ ')?raw.slice('§d§l◆ §8┃ '.length).replaceAll(' §8┃ §f',' | ').replaceAll(' §8• §b',' · ').replace(/§[0-9a-fklmnor]/gi,''):raw;
-this.emit({type:'chat',text}); break;
-}
+        this.emit({type:'chat',text:messageText(id,data),system:id===125&&data.at(-1)===0});
+        break;
       case 74: {
         const ticket=r.int(), start=r.i;
         if(data.length!==start+60 || data.readInt32BE(start+56)) throw Error('Unsupported teleport');
@@ -175,7 +179,7 @@ this.emit({type:'chat',text}); break;
   }
 }
 
-export async function connect({name,port=25566,signal,onEvent=()=>{},ping=0}) {
+export async function connect({name,port=25566,signal,onEvent=()=>{},ping=0,jitter=0,loss=0}) {
   if(typeof name!=='string' || !/^[a-zA-Z0-9_]{3,16}$/.test(name)) throw Error('Invalid player name');
   if(port!==25566) throw Error('Invalid local port');
   signal?.throwIfAborted();
@@ -185,7 +189,7 @@ export async function connect({name,port=25566,signal,onEvent=()=>{},ping=0}) {
   let phase='login',threshold,packs=false,teleported=false,ready=false;
   return new Promise((resolve,reject)=>{
     const client=new Session(name,write,onEvent,()=>finish('Disconnected'));
-    client.ping=ping;
+    Object.assign(client,{ping,jitter,loss});
     const incoming=new Link(chunk=>{
       try { frames.feed(chunk,receive); }
       catch(e) { finish(e.message); }
@@ -208,7 +212,7 @@ export async function connect({name,port=25566,signal,onEvent=()=>{},ping=0}) {
       try { onEvent({type:'close',reason}); } catch { /* Already closed. */ }
     }
     function write(id,...fields) {
-      outgoing.push(frames.encode(id,...fields),ready?client.ping/2:0);
+      outgoing.push(frames.encode(id,...fields),ready?networkDelay(client):0);
     }
     function receive(id,data) {
       if(client.closed) return;
@@ -252,7 +256,7 @@ export async function connect({name,port=25566,signal,onEvent=()=>{},ping=0}) {
     signal?.addEventListener('abort',abort,{once:true});
     socket.on('error',e=>finish(e.message));
     socket.on('close',()=>finish('Connection closed during '+phase));
-    socket.on('data',chunk=>incoming.push(chunk,ready?client.ping/2:0));
+    socket.on('data',chunk=>incoming.push(chunk,ready?networkDelay(client):0));
     socket.setTimeout(45000,()=>finish('Server timeout'));
     socket.setNoDelay();
     socket.connect({port,host},()=>{

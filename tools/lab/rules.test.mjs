@@ -10,6 +10,10 @@ import {Lab} from './lab.mjs';
 
 test('practice-only command grammar and name limits',()=>{
   assert.equal(command('/obsidian duel Marius classic'),'duel Marius classic');
+  for(const s of ['duel Alex','duel accept Steve','duel deny Steve','accept','accept Alex','deny Alex'])
+    assert.equal(command('/'+s),s);
+  for(const s of ['//accept','/duel accept a','/duel deny Steve classic','/duel Max accept','/stop'])
+    assert.throws(()=>command(s));
   for(const s of ['party 2v2 nodebuff','accept Steve','party accept Alex','ranked combo','vote Ember','rematch'])
     assert.equal(command(s),s);
   for(const s of ['stop','give Alex stone','queue classic\nstop','queue bot','party invite a','duel','whitelist on'])

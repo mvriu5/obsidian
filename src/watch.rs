@@ -130,8 +130,20 @@ struct Response {
     samples: u32,
 }
 
+#[derive(serde::Serialize)]
+struct Frame {
+    t: u64,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    hp: f32,
+}
+
 #[derive(Default)]
 pub struct Watch {
+    frames: std::collections::VecDeque<Frame>,
     alerts: bool,
     next_alert: u64,
     pending: Vec<Evidence>,
@@ -148,9 +160,18 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn toggle(&mut self) -> String {
-        self.alerts = !self.alerts;
+    pub(super) fn frames(&self) -> serde_json::Value {
+        serde_json::json!(&self.frames)
+    }
+    pub(super) fn subscribed(&self) -> bool {
+        self.alerts
+    }
+    pub(super) fn set_alerts(&mut self, enabled: bool) {
+        self.alerts = enabled;
         self.next_alert = 0;
+    }
+    pub fn toggle(&mut self) -> String {
+        self.set_alerts(!self.alerts);
         (if self.alerts {
             "Watch alerts enabled (review only)"
         } else {
@@ -252,6 +273,8 @@ impl Watch {
     }
 
     pub fn reset_motion(&mut self) {
+        self.pending.retain(|e| e.check == Check::Spam);
+        self.frames.clear();
         self.clicks = Cadence::default();
         self.rotated = false;
         self.pitch = Runs::default();
@@ -390,15 +413,52 @@ impl Watch {
     }
 }
 
-pub(super) fn tick(players: &mut [Player], now: u64) {
+#[cfg(test)]
+fn tick(players: &mut [Player], now: u64) {
+    drain(players, now, None, |_| None)
+}
+
+pub(super) fn review(
+    players: &mut [Player],
+    now: u64,
+    moderation: &mut super::moderation::Moderation,
+    replay: impl Fn(i32) -> Option<String>,
+) {
+    moderation.refresh_staff(players);
+    drain(players, now, Some(moderation), replay)
+}
+
+fn drain(
+    players: &mut [Player],
+    now: u64,
+    moderation: Option<&super::moderation::Moderation>,
+    replay: impl Fn(i32) -> Option<String>,
+) {
     use std::io::Write;
     let mut first = None;
     let mut count = 0usize;
     for p in players.iter_mut() {
-        if p.pending || p.dead || !p.ready {
+        let interrupted = p.pending || p.dead || !p.ready || p.spectating || p.celebrating;
+        if interrupted {
+            p.watch.frames.clear();
             p.watch.rotated = false;
         } else {
             p.watch.rotation(p.pitch, now);
+            let frames = &mut p.watch.frames;
+            if frames.back().is_none_or(|f| now.saturating_sub(f.t) >= 200) {
+                if frames.len() >= 12 {
+                    frames.pop_front();
+                }
+                frames.push_back(Frame {
+                    t: now,
+                    x: p.pos[0],
+                    y: p.pos[1],
+                    z: p.pos[2],
+                    yaw: p.yaw,
+                    pitch: p.pitch,
+                    hp: p.hp,
+                });
+            }
         }
         if p.watch.pending.is_empty() {
             continue;
@@ -409,7 +469,13 @@ pub(super) fn tick(players: &mut [Player], now: u64) {
             .filter(|c| !c.is_control())
             .take(48)
             .collect();
-        for e in p.watch.pending.drain(..) {
+        for e in std::mem::take(&mut p.watch.pending) {
+            if e.check != Check::Spam && (interrupted || p.latency >= LAG_MS) {
+                continue;
+            }
+            if let Some(store) = moderation {
+                store.flag(p, &format!("{:?}", e.check), &e.detail, replay(p.id));
+            }
             let summary = format!("{} #{} {:?} | {}", p.name, p.id, e.check, e.detail);
             // Context is sampled when the simulation drains the report.
             let _ = writeln!(
@@ -568,6 +634,28 @@ mod tests {
         }
         assert!(!raised(&w, Check::Impulse));
     }
+    #[test]
+    fn movement_evidence_is_bounded_and_resets_on_transfer() {
+        let mut p = Player::new(
+            1,
+            [0; 16],
+            "test".into(),
+            std::sync::mpsc::sync_channel(1).0,
+            [0.; 3],
+        );
+        p.ready = true;
+        p.pending = false;
+        for n in 0..80 {
+            tick(std::slice::from_mut(&mut p), n * 50);
+        }
+        assert_eq!(p.watch.frames.len(), 12);
+        assert_eq!(p.watch.frames.front().unwrap().t, 1600);
+        p.watch.report(Check::Reach, 4000, String::new);
+        p.watch.reset_motion();
+        assert!(p.watch.frames.is_empty());
+        assert!(p.watch.pending.is_empty());
+    }
+
     #[test]
     fn spam_is_bounded_and_only_subscribed_admins_get_alerts() {
         use std::sync::mpsc::sync_channel;

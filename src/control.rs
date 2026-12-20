@@ -53,7 +53,7 @@ pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), Str
     rt.plugins = plugins;
     let actions = rt.practice.reset();
     practice::apply(players, rt, actions);
-    rt.overrides.clear();
+    rt.overrides = None;
     for a in players.iter_mut() {
         a.admin = admin(&rt.cfg, &a.name, a.local_owner);
         if !rt.access.allowed(&a.name) {
@@ -83,22 +83,16 @@ pub(super) fn admin(cfg: &Settings, name: &str, local_owner: bool) -> bool {
 
 fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
     let (_, reach, c) = rt.cfg.rules(world);
-    let (mut reach, mut rules) = rt.overrides.get(world).copied().unwrap_or((reach, *c));
+    let (mut reach, mut rules) = rt.overrides.unwrap_or((reach, *c));
     let msg = match args {
         ["profile", "default"] => {
-            rt.overrides.remove(world);
-            return format!("{world}: default (config)");
+            rt.overrides = None;
+            return "Global: default (config)".to_owned();
         }
-        ["profile", profile @ ("legacy" | "combo")] => {
+        ["profile", "legacy"] => {
             rules = obsidian_combat::Config::default();
             reach = 3.;
-            if *profile == "combo" {
-                rules.hurt_resistance_ticks = 5;
-                rules.horizontal = 0.32;
-                rules.vertical = 0.30;
-                rules.vertical_limit = 0.30;
-            }
-            format!("{world}: {profile}")
+            "Global: legacy".to_owned()
         }
         ["reach", v] => {
             let Ok(value) = v.parse() else {
@@ -108,14 +102,14 @@ fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
                 return "Reach: 1..6".into();
             }
             reach = value;
-            format!("{world}: reach {value}")
+            format!("Global: reach {value}")
         }
         ["knockback", "sprint_reset", v] => {
             let Ok(value) = v.parse::<bool>() else {
                 return "sprint_reset true | false".into();
             };
             rules.sprint_reset = value;
-            format!("{world}: sprint reset {value}")
+            format!("Global: sprint reset {value}")
         }
         ["knockback", axis, v] => {
             let Ok(value) = v.parse() else {
@@ -145,11 +139,11 @@ fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
                 "sprint" => rules.sprint_horizontal = value,
                 _ => return "horizontal | vertical | sprint".into(),
             }
-            format!("{world}: knockback {axis} {value}")
+            format!("Global: knockback {axis} {value}")
         }
         _ => {
             return format!(
-                "{world}: reach {reach}, horizontal {}, vertical {}, sprint {}, immunity {} ms, air {}/{}, friction {}/{}, slowdown {}, reset {}",
+                "Global: reach {reach}, horizontal {}, vertical {}, sprint {}, immunity {} ms, air {}/{}, friction {}/{}, slowdown {}, reset {}",
                 rules.horizontal,
                 rules.vertical,
                 rules.sprint_horizontal,
@@ -163,10 +157,10 @@ fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
             );
         }
     };
-    rt.overrides.insert(world.to_owned(), (reach, rules));
+    rt.overrides = Some((reach, rules));
     msg
 }
-const HELP: &str = "/obsidian stats | ping | version | performance | worlds | entities | plugins | debug movement/damage/packets | reload | combat profile legacy/ combo/ default | combat knockback horizontal/vertical/sprint <n> | combat reach <n> | combat debug | hitbox debug";
+const HELP: &str = "/obsidian stats | ping | version | performance | worlds | entities | plugins | debug movement/damage/packets | reload | combat profile legacy/ default | combat knockback horizontal/vertical/sprint <n> | combat reach <n> | combat debug | hitbox debug";
 pub(super) fn console_item(rt: &Runtime, players: &mut [Player], name: &str, parts: &[&str]) {
     let Some(i) = players
         .iter()
@@ -222,12 +216,23 @@ pub(super) fn handle(
     else {
         return;
     };
-    let mut parts = command.trim_start_matches('/').split_ascii_whitespace();
-    if parts.next() != Some("obsidian") {
-        players[i].chat("Use /obsidian help");
+    let mut raw = command.trim_start_matches('/').split_ascii_whitespace();
+    let mut root = raw.next().unwrap_or("").to_ascii_lowercase();
+    if root == "obsidian" {
+        root = raw.next().unwrap_or("").to_ascii_lowercase();
+    } else if !crate::commands::direct(&root, rt.cfg.practice.enabled) {
+        players[i].chat("Unbekannter Befehl · /help");
         return;
     }
-    let parts = parts.collect::<Vec<_>>();
+    let parts = (!root.is_empty())
+        .then_some(root.as_str())
+        .into_iter()
+        .chain(raw)
+        .collect::<Vec<_>>();
+
+    if moderation::command(players, actor, &parts, rt) {
+        return;
+    }
     if rt.cfg.practice.enabled {
         if parts
             .first()
@@ -237,7 +242,7 @@ pub(super) fn handle(
             return;
         }
         if parts.is_empty() || parts == ["help"] {
-            players[i].chat("/obsidian menu | editor | queue | ranked | duel | accept | deny | party | spectate | profile | leave");
+            players[i].chat("§bPractice §8· §f/duel <Name> §8· §f/duel accept <Name> §8· §f/queue §8· §f/editor §8· §f/party §8· §f/profile §8· §f/friends §8· §f/leave");
         }
     }
     let admin = players[i].admin;
@@ -264,7 +269,7 @@ pub(super) fn handle(
     }
     let msg = match parts.as_slice() {
         [] | ["help"] if admin => HELP.into(),
-        [] | ["help"] => "/obsidian stats | ping | version".into(),
+        [] | ["help"] => "/stats · /ping · /version".into(),
         ["version"] => format!(
             "Obsidian {} | Java {} | protocol {}",
             env!("CARGO_PKG_VERSION"),

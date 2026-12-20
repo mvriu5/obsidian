@@ -913,6 +913,55 @@ mod tests {
     }
 
     #[test]
+    fn jitter_and_lost_motion_updates_never_extend_reach() {
+        let blocks = Blocks::default();
+        for ping in [10_u64, 50, 100, 150, 200, 300] {
+            for gap in [0_u64, 1, 2, 3] {
+                let mut m = Motion::default();
+                for (i, t) in [746, 792, 854, 897, 952].into_iter().enumerate() {
+                    if i as u64 + gap < 5 {
+                        m.record(t, [0., 64., 4.], false);
+                    }
+                }
+                for now in [1000, 1019, 1041] {
+                    assert!(
+                        m.hit(
+                            &blocks,
+                            "world",
+                            [0., 64., 4.],
+                            false,
+                            ORIGIN,
+                            0.,
+                            0.,
+                            false,
+                            3.,
+                            now,
+                            ping
+                        )
+                        .is_err()
+                    );
+                    let (d, rewind) = m
+                        .hit(
+                            &blocks,
+                            "world",
+                            [0., 64., 2.8],
+                            false,
+                            ORIGIN,
+                            0.,
+                            0.,
+                            false,
+                            3.,
+                            now,
+                            ping,
+                        )
+                        .unwrap();
+                    assert!(d <= 3. && rewind <= 200);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hit_registration_at_six_latencies_uses_interpolated_crossing() {
         let blocks = Blocks::default();
         for latency in [0_u64, 10, 30, 60, 100, 150] {

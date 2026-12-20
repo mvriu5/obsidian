@@ -311,6 +311,7 @@ impl Runtime {
         if let Err(e) = self.writer.wait() {
             eprintln!("Previous save failed: {e}")
         }
+        recover(Path::new(".")).map_err(|e| e.to_string())?;
         store_profiles(profiles(std::slice::from_ref(a), &self.cfg)?)
     }
 }
@@ -354,6 +355,9 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
 impl Runtime {
     pub(super) fn restore(&mut self) -> Result<(), String> {
         fs::create_dir_all("worlds/players").map_err(|e| e.to_string())?;
+        if recover(Path::new(".")).map_err(|e| e.to_string())? {
+            crate::console::log("SAVE", "Interrupted checkpoint completed");
+        }
         self.containers = containers::Store::load().map_err(|e| e.to_string())?;
         let path = Path::new(FILE);
         if !path.try_exists().map_err(|e| e.to_string())? {
@@ -439,12 +443,12 @@ impl Runtime {
         if let Err(e) = self.writer.wait() {
             eprintln!("Previous save failed: {e}")
         };
-        let accounts = profiles(players, &self.cfg).and_then(store_profiles);
-        store(&self.snapshot())?;
-        self.persistent_containers()
-            .save()
-            .map_err(|e| e.to_string())?;
-        accounts.and(plugins)
+        checkpoint(
+            &self.snapshot(),
+            self.persistent_containers(),
+            profiles(players, &self.cfg)?,
+        )?;
+        plugins
     }
     pub(super) fn autosave(&mut self, players: &[Player]) {
         if self.writer.0.as_ref().is_some_and(|t| !t.is_finished()) {
@@ -457,9 +461,7 @@ impl Runtime {
         let containers = self.persistent_containers();
         let accounts = profiles(players, &self.cfg);
         self.writer.0 = Some(std::thread::spawn(move || {
-            store(&save)?;
-            containers.save().map_err(|e| e.to_string())?;
-            accounts.and_then(store_profiles)
+            checkpoint(&save, containers, accounts?)
         }));
     }
     pub(super) fn spawn_point(&self, w: &str, default: [f64; 3]) -> [f64; 3] {
@@ -473,12 +475,91 @@ impl Runtime {
         p
     }
 }
-fn store(save: &Save) -> Result<(), String> {
+// Fsync all members before publishing a commit marker. If interrupted after
+// publication, restart finishes the remaining renames before loading any member.
+fn recover(root: &Path) -> io::Result<bool> {
+    let marker = root.join("worlds/checkpoint.commit");
+    if !marker.try_exists()? {
+        return Ok(false);
+    }
+    let entries: Vec<PathBuf> = serde_json::from_slice(&fs::read(&marker)?)?;
+    for rel in &entries {
+        let valid = rel == Path::new(FILE)
+            || rel == Path::new("worlds/containers.json")
+            || (rel.parent() == Some(Path::new("worlds/players"))
+                && rel.file_name().and_then(|n| n.to_str()).is_some_and(|s| {
+                    s.strip_suffix(".json").is_some_and(|t| {
+                        !t.is_empty()
+                            && t.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    })
+                }));
+        if !valid {
+            return Err(io::Error::other("invalid checkpoint member"));
+        }
+    }
+    for rel in entries {
+        let path = root.join(rel);
+        let stage = path.with_extension("pending");
+        if stage.try_exists()? {
+            fs::rename(stage, path)?;
+        } else if !path.is_file() {
+            return Err(io::Error::other("missing checkpoint member"));
+        }
+    }
+    fs::remove_file(marker)?;
+    Ok(true)
+}
+fn commit(root: &Path, entries: Profiles) -> io::Result<()> {
+    recover(root)?;
+    let mut list = Vec::new();
+    for (path, data) in entries {
+        let stage = root.join(&path).with_extension("pending");
+        atomic(&stage, &data)?;
+        list.push(path);
+    }
+    atomic(
+        &root.join("worlds/checkpoint.commit"),
+        &serde_json::to_vec(&list)?,
+    )?;
+    recover(root)?;
+    Ok(())
+}
+#[test]
+fn interrupted_save_rolls_forward_only_published_members() {
+    let dir = std::env::temp_dir().join(format!("obs-check-{}", rand::random::<u64>()));
+    fs::create_dir_all(dir.join("worlds")).unwrap();
+    let p = dir.join(FILE);
+    fs::write(&p, b"old").unwrap();
+    fs::write(p.with_extension("pending"), b"new").unwrap();
+    assert!(!recover(&dir).unwrap());
+    assert_eq!(fs::read(&p).unwrap(), b"old");
+    fs::write(
+        dir.join("worlds/checkpoint.commit"),
+        br#"["worlds/obsidian.json","worlds/containers.json"]"#,
+    )
+    .unwrap();
+    fs::write(dir.join("worlds/containers.json"), b"done").unwrap();
+    assert!(recover(&dir).unwrap());
+    assert!(!recover(&dir).unwrap());
+    assert_eq!(fs::read(&p).unwrap(), b"new");
+    fs::remove_dir_all(dir).unwrap();
+}
+fn checkpoint(
+    save: &Save,
+    containers: containers::Store,
+    mut accounts: Profiles,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec(save).map_err(|e| e.to_string())?;
     if bytes.len() > 128 * 1024 * 1024 {
         return Err("Snapshot exceeds 128 MiB".into());
     }
-    atomic(Path::new(FILE), &bytes).map_err(|e| e.to_string())
+    accounts.push((FILE.into(), bytes));
+    accounts.push((
+        "worlds/containers.json".into(),
+        containers.encode().map_err(|e| e.to_string())?,
+    ));
+    commit(Path::new("."), accounts).map_err(|e| e.to_string())
 }
 #[derive(Default)]
 pub(super) struct Writer(Option<std::thread::JoinHandle<Result<(), String>>>);

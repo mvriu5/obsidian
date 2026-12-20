@@ -24,12 +24,12 @@ packets_per_second = 300
 motd = "Obsidian Practice"
 
 [combat]
-horizontal = 0.34
-vertical = 0.34
-vertical_limit = 0.34
+horizontal = 0.4
+vertical = 0.4
+vertical_limit = 0.4
 friction = 2.0
-sprint_horizontal = 0.20
-sprint_vertical = 0.02
+sprint_horizontal = 0.5
+sprint_vertical = 0.1
 critical_multiplier = 1.5
 damage_scale = 1.0
 hurt_resistance_ticks = 10

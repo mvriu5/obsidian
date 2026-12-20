@@ -3,7 +3,12 @@ use super::*;
 use crate::settings::PRACTICE_WORLDS as WORLDS;
 use obsidian_practice::{Action, Kit};
 
-pub(super) const COMMANDS: [&str; 27] = [
+pub(crate) const COMMANDS: [&str; 32] = [
+    "msg",
+    "reply",
+    "tag",
+    "trend",
+    "replay",
     "practice",
     "kits",
     "queue",
@@ -71,6 +76,7 @@ pub(super) fn setup(rt: &mut Runtime) -> Result<(), String> {
         println!("Astral Court | {} blocks", data.len());
     }
     rt.ratings = Some(ratings::Ratings::open()?);
+    rt.replays.start();
     Ok(())
 }
 pub(super) struct Round {
@@ -136,6 +142,7 @@ fn round(rt: &mut Runtime, id: i32) -> Option<&mut Round> {
     rt.matches.get_mut(&n)
 }
 pub(super) fn departing(a: &Player, rt: &mut Runtime) {
+    replays::disconnect(rt, a.id);
     if let Some(r) = round(rt, a.id) {
         r.departed = Some((a.id, a.inventory.clone(), a.hp));
     }
@@ -158,7 +165,10 @@ pub(super) fn points_only(kit: Option<Kit>) -> bool {
 pub(super) fn hit(rt: &mut Runtime, id: i32, target: i32, damage: f32) -> u32 {
     let now = rt.practice_time;
     let Some(r) = round(rt, id) else { return 0 };
-    score_hit(r, id, target, damage, now)
+    let total = score_hit(r, id, target, damage, now);
+    let combo = r.scores[&id].combo;
+    rt.replays.hit(now, id, target, total, combo);
+    total
 }
 pub(super) fn objective_line(rt: &Runtime, id: i32, kit: Kit) -> Option<String> {
     if kit == Kit::Bridge {
@@ -235,18 +245,25 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
     let Some(i) = players.iter().position(|a| a.id == actor) else {
         return;
     };
+    if practice_ui::editing(&players[i]) {
+        players[i].chat("Bewege dich zuerst, um das Kit zu speichern.");
+        return;
+    }
     if players[i].celebrating {
         if line == "leave" {
             transfer(players, rt, actor, None);
         } else {
-            players[i].chat("Rundenende • Gleich zurück in der Lobby");
+            players[i].chat("Rundenende · Gleich zurück in der Lobby | /leave");
         }
+        return;
+    }
+    if replays::command(players, rt, i, line) {
         return;
     }
     let mut parts = line.split_whitespace();
     let cmd = parts.next().unwrap_or("");
     let arg = parts.next().unwrap_or("");
-    if social::command(players, actor, line) {
+    if social::command(players, actor, line, rt) {
         return;
     }
     let a = &mut players[i];
@@ -290,7 +307,14 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
                 "history" => ("Verlauf", db.history(&key)),
                 _ => ("Rangliste", db.top(Kit::parse(arg).unwrap_or(Kit::Classic))),
             };
-            a.chat(title);
+            a.chat(&format!(
+                "{title} · {}",
+                if cmd == "top" {
+                    Kit::parse(arg).unwrap_or(Kit::Classic).name()
+                } else {
+                    &a.name
+                }
+            ));
             if cmd == "profile"
                 && let Some(title) = db.title(&key)
             {
@@ -330,12 +354,28 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
         _ => {}
     }
     if a.spectating {
-        a.chat("/obsidian leave");
+        a.chat("Zuschauer | /leave");
         return;
     }
     if !rt.cfg.pvp {
         a.chat("Practice erfordert aktiviertes PvP.");
         return;
+    }
+    if cmd == "duel"
+        && parts.next().is_none()
+        && !arg.eq_ignore_ascii_case("accept")
+        && !arg.eq_ignore_ascii_case("deny")
+        && rt.cfg.lobby()
+        && a.world == "lobby"
+        && a.before_match.is_none()
+        && !rt.practice.queued(actor)
+    {
+        return practice_ui::open(
+            players,
+            i,
+            rt,
+            if arg.is_empty() { "challenge" } else { line },
+        );
     }
     if cmd == "spectate" && a.before_match.is_none() && rt.practice.arena(actor).is_none() {
         let target = players
@@ -349,7 +389,7 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
             apply(players, rt, actions);
             transfer(players, rt, actor, Some((WORLDS[n], None, 0)));
             rt.plugins.event(20, actor, id, n as i32);
-            players[i].chat("Zuschauer | /obsidian leave");
+            players[i].chat("Zuschauer | /leave");
         } else {
             players[i].chat("Kein aktives Match gefunden.");
         }
@@ -357,7 +397,14 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
     }
     let names = players
         .iter()
-        .filter(|a| !a.closed && a.ready && !a.dead && !a.spectating && !a.celebrating)
+        .filter(|a| {
+            !a.closed
+                && a.ready
+                && !a.dead
+                && !a.spectating
+                && !a.celebrating
+                && !practice_ui::editing(a)
+        })
         .map(|a| (a.id, a.name.clone()))
         .collect::<Vec<_>>();
     let actions = rt.practice.command(actor, line, &names, rt.practice_time);
@@ -369,6 +416,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         return;
     }
     rt.practice_time += 1;
+    replays::tick(players, rt);
     finish_tick(players, rt);
     for i in 0..players.len() {
         if players[i].celebrating {
@@ -400,6 +448,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
                 && now.saturating_sub(t) <= 200
             {
                 r.scores.entry(killer).or_default().kills += 1;
+                rt.replays.kill(now, killer, id);
                 social::kill(players, killer, id);
             }
             let actions = rt.practice.death(players[i].id);
@@ -435,12 +484,18 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                     a.chat(&text);
                 }
             }
+            Action::Invitation { to, from, kit } => {
+                if let Some(a) = players.iter_mut().find(|a| a.id == to && !a.closed) {
+                    let text = format!("{from} fordert dich heraus ({}) · 30 s", kit.name());
+                    a.emit(ui::invitation(&text, &from));
+                }
+            }
             Action::Start {
                 players: ids,
                 arena,
                 kit,
                 map,
-                ranked: _,
+                ranked,
             } => {
                 let world = WORLDS[arena];
                 let people = ids
@@ -474,15 +529,19 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                         map,
                     },
                 );
-                let (_, reach, base) = rt.rules(world);
-                rt.overrides.insert(
-                    world.into(),
-                    (reach, obsidian_combat::profile(kit.name(), base)),
+                rt.replays.begin(
+                    arena,
+                    rt.practice_time,
+                    kit,
+                    map,
+                    ranked,
+                    &rt.matches[&arena].people,
                 );
                 for (side, id) in ids.into_iter().enumerate() {
                     transfer(players, rt, id, Some((world, Some(kit), side)));
                     rt.plugins.event(18, id, arena as i32, kit as i32);
                 }
+                rt.replays.capture(arena, rt.practice_time, players);
             }
             Action::Respawn(id) => {
                 if let Some(i) = players
@@ -564,12 +623,19 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                         .is_some_and(|r| rt.practice_time >= r.start + 60)
                 });
                 let finished = rt.matches.remove(&arena);
+                let replay = rt.replays.finish(arena, rt.practice_time, winner, players);
+                if let Some(code) = replay.as_deref() {
+                    for a in players.iter_mut().filter(|a| a.world == world && !a.closed) {
+                        a.chat(&format!("Replay · /replay {code}"));
+                    }
+                }
                 if let Some(r) = finished.as_ref()
                     && let [a, b] = r.people.as_slice()
                     && let Some(db) = rt.ratings.as_mut()
                 {
                     let win = winner.and_then(|id| r.people.iter().position(|p| p.0 == id));
-                    match db.record(
+                    match db.record_with_replay(
+                        replay.as_deref(),
                         kit,
                         ranked,
                         [(&a.1, &a.2), (&b.1, &b.2)],
@@ -603,7 +669,7 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                                             r.hits[n], delta[n]
                                         ),
                                     ));
-                                    a.chat("/obsidian result | Statistik & Inventare");
+                                    a.chat("/result | Statistik & Inventare");
                                     a.chat(&format!(
                                         "{} Treffer | {:.1} Schaden | {:+} Elo",
                                         r.hits[n], r.damage[n], delta[n]
@@ -680,7 +746,6 @@ fn release(players: &mut [Player], rt: &mut Runtime, arena: usize) {
     rt.blocks.remove(world);
     rt.containers.remove(world);
     rt.spawns.remove(world);
-    rt.overrides.remove(world);
     rt.worlds.remove(world);
     rt.practice.release_podium(arena);
 }
@@ -760,7 +825,7 @@ fn observer(rt: &Runtime, world: &str) -> [f64; 3] {
         .any(|(i, r)| WORLDS[*i] == world && r.map == 6);
     [0.5, if ring { 73. } else { 65. }, -12.5]
 }
-fn transfer(
+pub(super) fn transfer(
     players: &mut [Player],
     rt: &mut Runtime,
     id: i32,

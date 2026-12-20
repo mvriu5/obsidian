@@ -1,15 +1,13 @@
 // Run via verify-server.mjs with a fresh test-only access list.
 import assert from 'node:assert/strict';
+import { messageText } from './lab/codec.mjs';
 import { clients, join, until } from './core.mjs';
 
 function watch(c) {
   const lines = [];
   c.onPacket = (id, data) => {
     if (id !== 125) return;
-    assert.equal(data[0], 8);
-    const end = 3 + data.readUInt16BE(1);
-    assert.equal(end + 1, data.length);
-    lines.push(data.toString('utf8', 3, end).replace(/^§d§l◆ §8┃ /,'').replaceAll(' §8┃ §f',' | ').replace(/§[0-9a-fklmnor]/gi,''));
+    lines.push(messageText(id, data).replace(/§[0-9a-fklmnor]/gi,''));
   };
   return {
     lines,
@@ -59,7 +57,7 @@ try {
   const tail = Buffer.alloc(22);
   tail.writeBigInt64BE(BigInt(Date.now()));
   a.socket.write(a.packet(9, Buffer.from([message.length]), message, tail));
-  await until(() => [admin, peer].every(view => view.lines.includes('<CoreAlpha> ' + text)),
+  await until(() => [admin, peer].every(view => view.lines.some(line => line.endsWith('CoreAlpha › ' + text))),
     'chat echo with server-assigned sender');
   await rejected('CoreDenied');
   await rejected('CoreOutside');

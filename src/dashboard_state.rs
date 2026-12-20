@@ -144,6 +144,7 @@ impl History {
             packets: (packets.saturating_sub(self.packets) as f64 / elapsed.max(0.001)).round()
                 as usize,
         });
+        profiler::sample(players, rt, m, usage.cpu, usage.ram);
         self.last = now;
         self.packets = packets;
         if let Some(db) = rt.ratings.as_ref()
@@ -253,16 +254,20 @@ impl History {
             "void":rt.worlds.is_void(world),"arena":PRACTICE_WORLDS.contains(&world)
         })).collect();
         let access = serde_json::to_value(&rt.access).unwrap_or(Value::Null);
-        let combat = &rt.cfg.combat;
+        let (_, reach, combat) = rt.rules("world");
         let mut data = json!({
             "version":env!("CARGO_PKG_VERSION"),"uptime":self.start.elapsed().as_secs(),"port":rt.cfg.port,
             "maxPlayers":rt.cfg.network.max_players,"onlineMode":rt.cfg.network.online_mode,"practiceEnabled":rt.cfg.practice.enabled,
             "history":self.points,"plugins":rt.plugin_names(),
             "access":{"whitelist":access["enabled"],"allowed":access["whitelist"],"banned":access["banned"]},
             "season":self.season.as_ref().map_or("",|(_,s)|s.as_str()),
-            "combat":{"horizontal":combat.horizontal,"vertical":combat.vertical,"sprint":combat.sprint_horizontal,"reach":rt.cfg.reach},
+            "combat":{"horizontal":combat.horizontal,"vertical":combat.vertical,"sprint":combat.sprint_horizontal,"reach":reach,"verticalLimit":combat.vertical_limit,"sprintVertical":combat.sprint_vertical,"friction":combat.friction_horizontal.unwrap_or(combat.friction),"frictionY":combat.friction_vertical.unwrap_or(combat.friction),"airHorizontal":combat.air_horizontal,"airVertical":combat.air_vertical},
             "pvp":rt.cfg.pvp,"viewDistance":rt.cfg.view_distance,"peakMspt":round(m.peak),"queueMs":round(m.queue_ms),"lateMs":round(m.tick_late_ms)
         });
+        data["profiler"] = profiler::snapshot();
+        data["moderation"] = rt.moderation.snapshot();
+        data["replays"] = rt.replays.catalog();
+        data["strikes"] = diagnostics::snapshot();
         data["players"] = Value::Array(roster);
         data["matches"] = Value::Array(matches);
         data["queues"] = Value::Array(queues);

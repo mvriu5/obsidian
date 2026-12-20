@@ -1,3 +1,16 @@
+#[path = "diagnostics.rs"]
+mod diagnostics;
+#[path = "moderation.rs"]
+pub(crate) mod moderation;
+#[path = "operations.rs"]
+mod operations;
+#[path = "profiler.rs"]
+mod profiler;
+#[path = "replays.rs"]
+pub(crate) mod replays;
+pub fn restart_requested() -> bool {
+    operations::RESTART.load(Relaxed)
+}
 #[path = "backups.rs"]
 mod backups;
 #[path = "containers.rs"]
@@ -15,7 +28,7 @@ mod features;
 #[path = "hud.rs"]
 mod hud;
 #[path = "practice.rs"]
-mod practice;
+pub(crate) mod practice;
 #[path = "practice_ui.rs"]
 mod practice_ui;
 #[path = "ratings.rs"]
@@ -209,6 +222,7 @@ impl Player {
     }
 
     fn emit(&mut self, packet: Packet) {
+        profiler::outbound(self.id, packet.1.len());
         if self.out.try_send(packet).is_err() {
             self.closed = true
         }
@@ -267,6 +281,10 @@ impl Player {
         if features::npc_click(self, target, rt) {
             return;
         }
+        if self.blocking() {
+            self.cancel_use();
+        }
+        let mut strike = diagnostics::Attempt::new(self, target, now);
         let (pvp, reach, c) = rt.rules(&self.world);
         if (self.before_match.is_some() && !rt.practice.can_hit(self.id, target))
             || !pvp
@@ -276,6 +294,7 @@ impl Player {
             || self.inventory.is_open()
             || self.menu != 0
         {
+            strike.result("PvP gesperrt oder beschäftigt");
             if self.debug {
                 self.chat("Miss | PvP disabled, busy or waiting for teleport");
             }
@@ -308,6 +327,7 @@ impl Player {
         ) {
             Ok(hit) => hit,
             Err(reason) => {
+                strike.result(&reason.to_string());
                 if matches!(reason, physics::Miss::Reach | physics::Miss::Aim) {
                     let gap = (self.pos[0] - b.pos[0]).hypot(self.pos[2] - b.pos[2]);
                     self.watch.hit(
@@ -343,16 +363,19 @@ impl Player {
             c.damage(self.inventory.weapon(), crit, weapon.sharpness)
         };
         let blocked = b.blocking();
+        strike.ray(distance, rewind, blocked);
         if blocked {
             raw = (raw + 1.) * 0.5
         }
         if rt.plugins.event(3, self.id, target, (raw * 100.) as i32) & 1 != 0 {
+            strike.result("Plugin");
             if self.debug {
                 self.chat("Hit blocked | plugin veto");
             }
             return;
         }
         let Some((applied, fresh)) = b.immunity.hit_ms(&c, now, raw) else {
+            strike.result("Trefferpause");
             if self.debug {
                 self.chat("Hit blocked | hurt resistance");
             }
@@ -364,6 +387,7 @@ impl Player {
             b.mitigate(applied);
             b.items.ignite(now, weapon.fire_aspect);
         }
+        strike.accepted(before - b.hp, fresh);
         let total = practice::hit(rt, self.id, target, before - b.hp);
         if kit == Some(obsidian_practice::Kit::Boxing) {
             let label = format!("{} • {total}/100", self.name);
@@ -451,11 +475,7 @@ impl Player {
                     direction,
                     facing,
                     self.sprint,
-                    if kit == Some(obsidian_practice::Kit::StickFight) {
-                        2
-                    } else {
-                        weapon.knockback
-                    },
+                    weapon.knockback,
                 );
                 if self.debug {
                     self.chat(&format!(
@@ -463,6 +483,7 @@ impl Player {
                         v[0], v[1], v[2]
                     ));
                 }
+                strike.impulse(v);
                 b.impulse(v, now);
             }
         }
@@ -642,6 +663,9 @@ impl Player {
                     self.items.travel(step.velocity, self.sprint, self.ground);
                     self.velocity = step.velocity;
                     self.ground = step.ground;
+                    if step.pos != self.pos && practice_ui::editing(self) {
+                        practice_ui::moved(self, rt);
+                    }
                     self.pos = step.pos;
                     self.last_move = now;
                     self.physics.record(now, self.pos, self.sneak);
@@ -700,11 +724,13 @@ impl Player {
 impl Runtime {
     fn rules(&self, world: &str) -> (bool, f64, obsidian_combat::Config) {
         let (pvp, reach, c) = self.cfg.rules(world);
-        let (r, v) = self.overrides.get(world).copied().unwrap_or((reach, *c));
+        let (r, v) = self.overrides.unwrap_or((reach, *c));
         (pvp, r, v)
     }
 }
 struct Runtime {
+    moderation: moderation::Moderation,
+    replays: replays::Replays,
     ratings: Option<ratings::Ratings>,
     finishes: std::collections::BTreeMap<usize, practice::Finale>,
     matches: std::collections::BTreeMap<usize, practice::Round>,
@@ -718,7 +744,7 @@ struct Runtime {
     blocks: Blocks,
     projectiles: projectiles::Projectiles,
     events: Vec<projectiles::Event>,
-    overrides: std::collections::BTreeMap<String, (f64, obsidian_combat::Config)>,
+    overrides: Option<(f64, obsidian_combat::Config)>,
     cfg: Settings,
     plugins: Plugins,
     worlds: Worlds,
@@ -756,6 +782,10 @@ fn add(
 ) {
     let n = &rt.cfg.network;
     let count = players.len();
+    if let Some(reason) = rt.moderation.ban(&name, uuid, storage::verified(&rt.cfg)) {
+        let _ = out.try_send(message(33, &reason));
+        return;
+    }
     if !rt.access.allowed(&name) {
         let _ = out.try_send(message(33, "Access denied"));
         return;
@@ -832,7 +862,7 @@ fn add(
         a.batch(ui::title("§d§lAstral Court", "§fObsidian §8• §bPractice"));
     }
     if rt.cfg.practice.enabled {
-        a.chat("Practice · /obsidian queue classic · /obsidian duel <Name> · /obsidian kits");
+        a.chat("§bPractice §8· §f/duel <Name> §8· §f/profile §8· §f/friends");
     }
     a.emit(ui::border(rt.worlds.radius(&a.world)));
 
@@ -957,7 +987,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
                     rt.blocks.remove(name);
                     rt.containers.remove(name);
                     rt.spawns.remove(*name);
-                    rt.overrides.remove(*name);
+
                     rt.projectiles.remove_world(name);
                     true
                 }
@@ -1033,6 +1063,14 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
 pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     world::set_view(cfg.view_distance);
     let mut rt = Runtime {
+        moderation: match moderation::Moderation::open() {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("Moderation: {e}");
+                return;
+            }
+        },
+        replays: Default::default(),
         ratings: None,
         finishes: Default::default(),
         matches: Default::default(),
@@ -1080,6 +1118,8 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     let mut keep = start + Duration::from_secs(10);
     let mut m = Metrics::default();
     let step = Duration::from_millis(50);
+    let mut terrain = 12usize;
+    let mut pressure = Instant::now();
     let mut incoming = Vec::with_capacity(128);
     while !STOP.load(Relaxed) {
         let first = match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -1098,6 +1138,11 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
             });
         }
         for event in incoming.drain(..) {
+            let _input = if let Event::Input(id, (_, body), _) = &event {
+                Some(profiler::input(*id, body.len()))
+            } else {
+                None
+            };
             match event {
                 Event::Command(cmd) => command(&cmd, &mut players, &mut rt, &m),
                 Event::Join {
@@ -1116,21 +1161,24 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
                     if let Some(i) = players.iter().position(|a| a.id == id && !a.closed) {
                         players[i].watch.packet(packet.0, now);
                         if rt.cfg.lobby() && players[i].ready && players[i].world == "lobby" {
-                            let result =
+                            let result = (if practice_ui::editing(&players[i]) {
+                                Ok(false)
+                            } else {
                                 hud::interact(&mut players, i, &mut rt, packet.0, &packet.1)
-                                    .and_then(|handled| {
-                                        if handled {
-                                            Ok(true)
-                                        } else {
-                                            practice_ui::input(
-                                                &mut players,
-                                                i,
-                                                &mut rt,
-                                                packet.0,
-                                                &packet.1,
-                                            )
-                                        }
-                                    });
+                            })
+                            .and_then(|handled| {
+                                if handled {
+                                    Ok(true)
+                                } else {
+                                    practice_ui::input(
+                                        &mut players,
+                                        i,
+                                        &mut rt,
+                                        packet.0,
+                                        &packet.1,
+                                    )
+                                }
+                            });
                             match result {
                                 Ok(true) => continue,
                                 Err(_) => {
@@ -1199,26 +1247,49 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
         if time >= next {
             m.tick_late_ms = m.tick_late_ms.max((time - next).as_secs_f64() * 1000.);
             m.ticks += 1;
+            let mut trace = profiler::tick();
             if let Some(admin) = dashboard.as_mut() {
                 admin.tick(&mut players, &mut rt, &m);
             }
+            trace.mark("Dashboard");
             simulation::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
+            trace.mark("Simulation");
             practice::tick(&mut players, &mut rt);
+            trace.mark("Practice");
             rt.plugins
                 .event(5, 0, 0, (start.elapsed().as_millis() / 50) as i32);
+            trace.mark("Plugins");
             features::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
+            trace.mark("Features");
             if rt.cfg.practice.enabled {
                 hud::tick(&mut players, &mut rt);
             }
-            watch::tick(&mut players, start.elapsed().as_millis() as u64);
+            trace.mark("HUD");
+            watch::review(
+                &mut players,
+                start.elapsed().as_millis() as u64,
+                &mut rt.moderation,
+                |id| rt.replays.id_for(id),
+            );
+            trace.mark("Anti-Cheat");
+            // Back off bulk terrain quickly, grow slowly once the loop catches up.
+            if begin.elapsed().as_millis() > 32 || time.duration_since(next).as_millis() > 10 {
+                terrain = (terrain / 2).max(1);
+                pressure = time;
+            } else if time.duration_since(pressure) >= Duration::from_secs(1) {
+                terrain = (terrain + 1).min(12);
+                pressure = time;
+            }
             // Queue combat, corrections and UI before the tick's bulk terrain.
             // Connections waiting for initial terrain have not sent ready yet.
             for a in players.iter_mut().filter(|a| !a.closed) {
-                let frames = a
-                    .chunks
-                    .poll(&rt.blocks, &a.world, a.pos, &mut rt.chunk_cache);
+                let _cost = profiler::player(a.id);
+                let frames =
+                    a.chunks
+                        .poll_budget(&rt.blocks, &a.world, a.pos, &mut rt.chunk_cache, terrain);
                 a.batch(frames);
             }
+            trace.mark("Chunks");
             next += step;
             if next <= time {
                 next = time + step

@@ -63,6 +63,7 @@ export default function Camera({match,roster,sandbox,replayAt}){
   </div>
   <div className="cameraTools">
    <select id="tracking" aria-label="Kamerafokus" onChange={e=>camera.current?.follow(e.target.value)}/>
+   {replayAt!=null&&roster.length<=2&&roster.map(p=>p&&<button key={p.name} onClick={()=>camera.current?.follow('pov:'+p.name)}>Ego · {p.name}</button>)}
    <div id="camBar"/>
    <button aria-label="Vergrößern" onClick={()=>camera.current?.zoomBy(.8)}><Plus size={16}/></button>
    <button aria-label="Verkleinern" onClick={()=>camera.current?.zoomBy(1.25)}><Minus size={16}/></button>

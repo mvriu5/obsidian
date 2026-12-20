@@ -923,6 +923,7 @@ impl Inventory {
                 9..=12 if kit == obsidian_practice::Kit::Gapple => {
                     stack.protection = gear.protection
                 }
+                MAIN if kit == obsidian_practice::Kit::StickFight => stack.knockback = 2,
                 MAIN if kit == obsidian_practice::Kit::Archer => stack.power = 2,
                 MAIN => stack.sharpness = gear.sharpness,
                 38 if kit == obsidian_practice::Kit::BuildUhc => stack.power = 3,

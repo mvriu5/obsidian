@@ -18,6 +18,7 @@ pub(super) fn profile(a: &Player, rt: &Runtime) -> Screen {
     } else {
         s.button(13, "paper", "Wertungen nicht verfügbar", Idle);
     }
+    s.button(31, "paper", "Entwicklung • 30 Tage", Run("trend".into()));
     s.button(30, "book", "Alle Statistiken", Run("profile".into()));
     s.button(32, "clock", "Verlauf", Run("history".into()));
     s.button(38, "player_head", "Freunde", Go(Page::Friends(false, 0)));
@@ -34,6 +35,7 @@ pub(super) fn settings(a: &Player) -> Screen {
         ("scoreboard", "Scoreboard", prefs.scoreboard),
         ("requests", "Anfragen", prefs.requests),
         ("portals", "Portale", prefs.portals),
+        ("messages", "Privatnachrichten", prefs.messages),
         ("hide", "Spieler sichtbar", !a.hidden),
     ]
     .into_iter()
@@ -50,7 +52,7 @@ pub(super) fn settings(a: &Player) -> Screen {
             format!("settings {field} {next}")
         };
         s.button(
-            11 + i,
+            10 + i,
             icon,
             &format!("{title} • {state}"),
             Action::Update(line, Page::Settings),
@@ -76,6 +78,28 @@ pub(super) fn settings(a: &Player) -> Screen {
             icon,
             &format!("Effekt • {title}{status}"),
             Action::Update(format!("effect {name}"), Page::Settings),
+        );
+    }
+    for (i, (name, label, item)) in [
+        ("none", "Ohne", "barrier"),
+        ("star", "Stern", "nether_star"),
+        ("moon", "Mond", "clock"),
+        ("gem", "Kristall", "amethyst_shard"),
+        ("heart", "Herz", "apple"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let state = if name == prefs.badge {
+            " • aktiv"
+        } else {
+            ""
+        };
+        s.button(
+            20 + i,
+            item,
+            &format!("Namensschild • {label}{state}"),
+            Action::Update(format!("tag {name}"), Page::Settings),
         );
     }
     s.button(40, "book", "Mein Profil", Go(Page::Profile));

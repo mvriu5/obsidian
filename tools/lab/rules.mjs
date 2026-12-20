@@ -18,7 +18,9 @@ export function config(input) {
   check(modes.includes(mode) && typeof autoAccept === 'boolean', 'Ungültiges Verhalten.');
   check(target === '' || validName(target) && target.toLowerCase() !== name.toLowerCase(), 'Ungültiger Gegner.');
   resolvePing(input.ping);
-  return {name, mode, autoAccept, target, ping:input.ping??0};
+  const {jitter=0,loss=0}=input;
+  check(Number.isInteger(jitter)&&jitter>=0&&jitter<=100&&Number.isInteger(loss)&&loss>=0&&loss<=20,'Ungültiges Netzwerkprofil.');
+  return {name, mode, autoAccept, target, ping:input.ping??0,...(input.jitter!==undefined?{jitter}:{}),...(input.loss!==undefined?{loss}:{})};
 }
 export function plan({scenario, count, limit, kit, ping}) {
   check(scenarios.includes(scenario) && kits.includes(kit), 'Unbekanntes Szenario oder Kit.');
@@ -30,14 +32,14 @@ export function plan({scenario, count, limit, kit, ping}) {
 }
 export function command(raw) {
   check(typeof raw === 'string' && /^[A-Za-z0-9_ /-]{1,80}$/.test(raw),'Ungültiger Befehl.');
-  const line=raw.trim().replace(/^\/?obsidian +/i,'').replace(/ +/g,' ');
+  const line=raw.trim().replace(/^\//,'').replace(/^obsidian +/i,'').replace(/ +/g,' ');
   const [cmd,arg,kit,...rest]=line.split(' ');
   check(!rest.length && (
     ['queue','ranked','unranked','top'].includes(cmd) && (!arg || kits.includes(arg)) && !kit ||
     cmd==='queue' && (
       arg==='status' && !kit || arg==='ping' && /^\d{1,4}$/.test(kit) && +kit<=1000 ||
       arg==='region' && kit && /^[a-zA-Z0-9-]{1,16}$/.test(kit)) ||
-    cmd==='duel' && validName(arg) && (!kit || kits.includes(kit)) ||
+    cmd==='duel' && (['accept','deny'].includes(arg)?(!kit||validName(kit)):validName(arg)&&(!kit||kits.includes(kit))) ||
     ['accept','deny'].includes(cmd) && (!arg || validName(arg)) && !kit ||
     cmd==='spectate' && validName(arg) && !kit ||
     cmd==='party' && (
@@ -73,7 +75,7 @@ export function update(p,e) {
     if(p.status==='Kampf') p.status='Rundenende';
   } else if ((m=/^\d+ Treffer \| [\d.]+ Schaden \| ([+-]\d+) Elo$/.exec(s))) p.delta=Number(m[1]);
   else if (s==='Zeitlimit erreicht. Unentschieden.') p.result='draw';
-  else if (p.autoAccept && p.status==='Lobby') {
+  else if (e.system!==false && p.autoAccept && p.status==='Lobby') {
     if ((m=/^(\w+) fordert dich heraus \(/.exec(s)) && validName(m[1])) return 'accept '+m[1];
     if ((m=/^(\w+) lädt dich in die Party ein\./.exec(s)) && validName(m[1])) return 'party accept '+m[1];
   }

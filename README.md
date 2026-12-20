@@ -21,7 +21,7 @@ cargo run --locked
 On Windows, `Start.cmd` also works. It uses the matching prebuilt executable when available and falls back to Cargo. The repository contains source code.
 
 1. Open **Multiplayer → Direct Connection** in Java Edition and enter `127.0.0.1:25565`.
-2. Explore Astral Court. Right-click a lobby item or run `/obsidian menu` to choose a kit and queue.
+2. Explore Astral Court. Right-click a lobby item or run `/menu` to choose a kit and queue.
 3. Use `/obsidian help` in chat to see your commands. Type `obsidian stop` in the server console to save and shut down.
 
 ## Server dashboard
@@ -35,6 +35,8 @@ Start Obsidian and open [the local dashboard](http://127.0.0.1:8766/). The Rust 
 The dashboard binds to IPv4 loopback only. Local users and processes can administer the server without a password. Do not expose it through a proxy or tunnel. Set `dashboard_port = 0` under `[network]` in obsidian.toml to disable it on restart.
 
 For UI changes, run `npm ci` and `npm run build` in `dashboard/`, commit the updated dist files, then rebuild the Rust binary from the repository root. Frontend license notices are available at /NOTICE.txt.
+
+See [roles, commands and scheduled tasks](docs/operations.md), [moderation](docs/moderation.md), [performance history](docs/profiler.md), [automatic match archives](docs/replays.md) and [skin lookup](docs/skins.md). Start.cmd enables public skin lookups by default. Set OBSIDIAN_OFFLINE_SKINS=0 to disable them. The 24-hour performance history is separate from the live charts.
 
 ## Practice Lab
 
@@ -52,26 +54,26 @@ Record a clip with the dashboard tab visible. Replay shows sampled positions, me
 
 ![Citadel, Oasis and Glacier rendered from their block layouts](docs/images/practice.svg)
 
-Join with two Java clients. Both players can type `/obsidian queue classic` to play their first match. For a private duel, challenge a player by name.
+Join with two Java clients. Both players can type `/queue classic` to play their first match. For a private duel, challenge a player by name.
 
 | Command | What it does |
 | --- | --- |
-| `/obsidian practice` | Show help |
-| `/obsidian kits` | List the kit names |
-| `/obsidian queue [kit]` | Wait for the next player in the same kit queue |
-| `/obsidian duel Alex nodebuff` | Send Alex a challenge valid for 30 seconds |
-| `/obsidian accept [name]` or `/obsidian deny [name]` | Respond to a challenge |
-| `/obsidian leave` | Leave the queue, cancel a challenge or forfeit a match |
+| `/practice` | Show help |
+| `/kits` | List the kit names |
+| `/queue [kit]` | Wait for the next player in the same kit queue |
+| `/duel Alex nodebuff` | Send Alex a challenge valid for 30 seconds |
+| `/accept [name]` or `/deny [name]` | Respond to a challenge |
+| `/leave` | Leave the queue, cancel a challenge or forfeit a match |
 
-Sakura, Reef and Eclipse are available through the map ballot. A win holds the arena for 50 ticks with three cosmetic rocket bursts around the winner. Use `/obsidian leave` to skip the celebration.
+Sakura, Reef and Eclipse are available through the map ballot. A win holds the arena for 50 ticks with three cosmetic rocket bursts around the winner. Use `/leave` to skip the celebration.
 
-Fishing rods push away on impact only (0.37 horizontal, 0.29 vertical). Reeling in removes the hook without moving the opponent. The 0.30 default sprint impulse from rest is 0.54 horizontal and 0.36 vertical.
+Fishing rods push away on impact only (0.37 horizontal, 0.29 vertical). Reeling in removes the hook without moving the opponent. From rest a straight sprint hit adds 0.90 horizontal and 0.50 vertical velocity with the global defaults.
 
-**Classic** gives both players iron gear, a rod, a bow and three golden apples. **NoDebuff** uses enchanted diamond gear, healing and speed potions and pearls. **Combo** shortens the damage immunity window to five ticks and includes 32 golden apples.
+**Classic** gives both players iron gear, a rod, a bow and three golden apples. **NoDebuff** uses enchanted diamond gear, healing and speed potions and pearls. **Combo** includes 32 golden apples. All kits use the same ten-tick base damage immunity window.
 
 ### Choosing a kit
 
-Use the lowercase kit name in a queue or challenge. For example, `/obsidian duel Alex bridge` starts a private invitation.
+Use the lowercase kit name in a queue or challenge. For example, `/duel Alex bridge` starts a private invitation.
 
 | Kit | What to play for |
 | --- | --- |
@@ -82,7 +84,7 @@ Use the lowercase kit name in a queue or challenge. For example, `/obsidian duel
 | `bedfight` · `fireballfight` | Break the opposing pink wool marker to disable respawns, then defeat the other team. FireballFight adds four fire charges. |
 | `bridge` | Step onto the other team's three-by-three goal pad. Each point resets the players. First to five wins. |
 
-**BuildUHC** enables building after the countdown. Use `/obsidian queue builduhc` or `/obsidian duel Alex builduhc`. Both players get Protection II diamond armor, a Sharpness III sword, a Power III bow, a rod, tools, 64 cobblestone, 64 planks, two water buckets and two lava buckets. Natural healing is disabled. The six golden apples heal four HP each. Three named golden apples act as Golden Heads and heal eight HP each over ten seconds. Building is limited to five layers above the arena floor. The original floor and walls are protected. The server discards all builds, liquid sources and pending flow on exit.
+**BuildUHC** enables building after the countdown. Use `/queue builduhc` or `/duel Alex builduhc`. Both players get Protection II diamond armor, a Sharpness III sword, a Power III bow, a rod, tools, 64 cobblestone, 64 planks, two water buckets and two lava buckets. Natural healing is disabled. The six golden apples heal four HP each. Three named golden apples act as Golden Heads and heal eight HP each over ten seconds. Building is limited to five layers above the arena floor. The original floor and walls are protected. The server discards all builds, liquid sources and pending flow on exit.
 
 ![Highlands, Zenith and Ember](docs/images/extra-maps.svg)
 
@@ -102,24 +104,33 @@ The lobby uses the reserved name `lobby` and leaves the original `world` terrain
 
 ## Practice commands in 0.30
 
-In Astral Court, right-click a hotbar item or a lobby guide. The menu uses empty slots only. Your own items stay in place.
+In Astral Court, right-click a hotbar item or a lobby guide. The lobby hotbar shows Unranked, Ranked, Spectate, Kit Editor and Profile. Joining a queue replaces them with a single exit button. Personal inventory data stays separate. The older `/obsidian` prefix is still accepted.
 
 | Command | Action |
 | --- | --- |
-| /obsidian menu | Open the Practice menu |
-| /obsidian editor classic | Swap two kit slots and save the layout |
-| /obsidian ranked classic | Join a rated 1v1 queue |
-| /obsidian unranked combo | Join a casual queue |
-| /obsidian vote Ember | Vote on the next map |
-| /obsidian rematch | Invite the last opponent to a casual duel |
-| /obsidian party invite Alex | Invite a party member |
-| /obsidian party accept | Join the party |
-| /obsidian party split classic | Split an even party into teams |
-| /obsidian party ffa combo | Play a free-for-all |
-| /obsidian party 2v2 nodebuff | Queue a pair or split four players |
-| /obsidian spectate Alex | Watch a match until it ends or use /obsidian leave |
-| /obsidian hide | Toggle other lobby players |
-| /obsidian profile, /obsidian history, /obsidian top classic | Inspect your record and the kit leaderboard |
+| /menu | Open the Practice menu |
+| /duel Alex | Pick a kit and send Alex an invitation |
+| /duel accept Alex | Accept by name or click the invitation |
+| /msg Alex Hello · /reply Hi | Send a private message or reply |
+| /party chat Hello | Message your party |
+| /tag star | Pick none, star, moon, gem or heart |
+| /trend classic | View up to ten active days from the last 30 UTC days |
+| /friends · /profile | View friends or personal statistics |
+| /report Alex Reason | Send a report to staff |
+| /replay last | Play your previous match |
+| /editor classic | Press E, rearrange whole stacks, then move to save |
+| /ranked classic | Join a rated 1v1 queue |
+| /unranked combo | Join a casual queue |
+| /vote Ember | Vote on the next map |
+| /rematch | Invite the last opponent to a casual duel |
+| /party invite Alex | Invite a party member |
+| /party accept | Join the party |
+| /party split classic | Split an even party into teams |
+| /party ffa combo | Play a free-for-all |
+| /party 2v2 nodebuff | Queue a pair or split four players |
+| /spectate Alex | Watch a match until it ends or use /leave |
+| /hide | Toggle other lobby players |
+| /profile, /history, /top classic | Inspect your record and the kit leaderboard |
 | /obsidian alerts | Toggle staff movement and combat alerts as an operator |
 
 ### Ranked queues and seasons
@@ -128,11 +139,11 @@ Each kit starts at 1,000 Elo. Only rated 1v1s change Elo. The first five rated m
 
 | Command | What it changes |
 | --- | --- |
-| `/obsidian queue ping 120` | Limit the opposing player's ping to 120 ms in ranked queues. Use 0 to disable the cap. |
-| `/obsidian queue region eu` | Prefer a shared queue label. Different explicit labels cannot match. Use `any` to match either. Labels do not change the server location. |
-| `/obsidian queue status` | Show elapsed time and a wait estimate. |
-| `/obsidian result` | Inspect the last result. |
-| `/obsidian season` · `/obsidian rewards` | Check the current season and titles from completed seasons. |
+| `/queue ping 120` | Limit the opposing player's ping to 120 ms in ranked queues. Use 0 to disable the cap. |
+| `/queue region eu` | Prefer a shared queue label. Different explicit labels cannot match. Use `any` to match either. Labels do not change the server location. |
+| `/queue status` | Show elapsed time and a wait estimate. |
+| `/result` | Inspect the last result. |
+| `/season` · `/rewards` | Check the current season and titles from completed seasons. |
 
 Players who complete placements earn one title for their highest-rated eligible kit when the season closes. Two-player results and kit layouts live in `worlds/practice.sqlite3`. Games with more than two participants stay out of individual history.
 
@@ -140,9 +151,9 @@ To close a season, wait for all queues and arenas to empty, create a backup, the
 
 ### Friends and preferences
 
-Send `/obsidian friend add Alex` while Alex is online. Alex can use `/obsidian friend accept <name>` or `/obsidian friend deny <name>`. Use `/obsidian friends` to review requests and friends, and `/obsidian friend remove Alex` to remove a connection.
+Send `/friend add Alex` while Alex is online. Alex can use `/friend accept <name>` or `/friend deny <name>`. Use `/friends` to review requests and friends, and `/friend remove Alex` to remove a connection.
 
-Use `/obsidian settings particles off` to hide particle effects. The same syntax supports `scoreboard`, `requests` and `portals`, with `on` or `off`. Pick a kill effect with `/obsidian effect hearts`. Other choices are `spark`, `portal`, `cloud` and `none`.
+Use `/settings particles off` to hide particle effects. The same syntax supports `scoreboard`, `requests` and `portals`, with `on` or `off`. Pick a kill effect with `/effect hearts`. Other choices are `spark`, `portal`, `cloud` and `none`.
 
 ### Preparing a private test
 
@@ -167,7 +178,7 @@ A sprint hit adds a push in the attacker's facing direction. The base impulse fo
 | --- | --- |
 | `/obsidian combat debug` | Show hit distance, rewind time, damage and knockback |
 | `/obsidian hitbox debug` | Outline nearby players with particles |
-| `/obsidian combat profile legacy` | Apply the classic combat preset in this world |
+| `/obsidian combat profile legacy` | Apply the global legacy preset |
 | `/obsidian combat knockback horizontal 0.4` | Tune horizontal impulse until reload |
 | `/obsidian combat reach 3.0` | Set melee range in blocks |
 | `/obsidian debug movement` | Inspect movement corrections |
@@ -175,37 +186,15 @@ A sprint hit adds a push in the attacker's facing direction. The base impulse fo
 
 These controls require operator access. The first player joining an empty local offline server gets that access when `local_admin = true` and `operators` is empty. Set explicit operators for authenticated play. Store permanent tuning in [obsidian.toml](obsidian.toml).
 
-### Tune one world
+### Global combat
 
-The example below adds a world named `training`. Put it at the end of `obsidian.toml`, reload, then run `obsidian move Alex training` in the console. A world with its own combat table uses built-in defaults for unspecified combat values. The numbers below are starting points for playtesting.
+Every world and kit uses the same combat and reach settings. Existing per-world combat sections are validated but ignored. Worlds can still disable PvP. Equipment, enchantments and victory conditions remain kit specific. Use the Combat dashboard to inspect the last 64 attempts and compare estimated free-flight paths. Tuning affects all fights immediately. Target rewind is limited to 200 ms.
 
-```toml
-[instances.training]
-radius = 128
-reach = 3.0
-
-[instances.training.combat]
-hurt_resistance_ticks = 10
-
-[instances.training.combat.knockback]
-horizontal = 0.34
-vertical = 0.34
-vertical_limit = 0.34
-sprint_horizontal = 0.20
-sprint_vertical = 0.02
-friction_horizontal = 2.0
-friction_vertical = 2.0
-air_horizontal = 0.34
-air_vertical = 0.30
-attacker_slowdown = 0.60
-sprint_reset = true
-```
-
-For the global profile, the same fields work in `[combat.knockback]`. Move existing flat fields there before using the same keys. Duplicates are rejected. Air values inherit the ground settings when omitted.
-
-Try `/obsidian combat knockback air_vertical 0.35` while a second player jumps. Toggle `/obsidian combat debug` to see whether a miss came from aim, range or a blocked line of sight. The server caps target rewind at 200 ms.
+The defaults use a 0.4 base impulse, 0.4 vertical cap, velocity divisor 2, sprint bonuses of 0.5 horizontally and 0.1 vertically and 0.6 attacker slowdown. These values were checked against the local Java 1.7.10 client constants. Protocol 779 animations, collision handling and network timing still require live playtesting.
 
 ## Worlds and player data
+
+Full saves stage worlds, containers and player profiles before publishing a checkpoint. An interrupted published checkpoint finishes on the next launch. An incomplete staging pass leaves the prior save in place. Unfinished matches are not resumed.
 
 Use the console to create a separate island. Replace `Alex` with a connected player's name.
 

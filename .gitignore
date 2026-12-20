@@ -18,3 +18,8 @@
 /online-test/backups/
 
 /dashboard/node_modules/
+
+/dashboard-metrics.sqlite3*
+/replays/
+
+soak-*.jsonl

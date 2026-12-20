@@ -11,6 +11,7 @@ pub(super) use report::{Report, Side};
 
 #[derive(Default)]
 pub(super) struct Panel {
+    queued: bool,
     window: i32,
     state: i32,
     screen: Option<Screen>,
@@ -22,6 +23,7 @@ struct Draft {
     kit: Kit,
     order: Vec<usize>,
     selected: Option<usize>,
+    state: i32,
 }
 
 impl Draft {
@@ -38,15 +40,66 @@ impl Draft {
             kit,
             order,
             selected: None,
+            state: 0,
         }
     }
 
-    fn pick(&mut self, slot: usize) {
-        if let Some(first) = self.selected.take() {
-            self.order.swap(first, slot);
-        } else {
-            self.selected = Some(slot);
+    // The cursor is a view onto a single vacant source. Every completed
+    // click leaves a permutation, even if movement interrupts a swap.
+    fn inventory(&self) -> Inventory {
+        let mut inv = Inventory::practice_kit(self.kit);
+        inv.apply_layout(&self.order);
+        if let Some(slot) = self.selected {
+            let stack = std::mem::take(&mut inv.player_slots_mut()[slot]);
+            *inv.cursor_mut() = stack;
         }
+        inv
+    }
+    fn sync(&self) -> Vec<Packet> {
+        let mut inv = self.inventory();
+        inv.after_swap(self.state.wrapping_sub(1));
+        inv.resync()
+    }
+    fn click(&mut self, mut data: &[u8]) -> io::Result<()> {
+        let state = int(&mut data)?;
+        let slot = i16::from_be_bytes(bytes(&mut data)?);
+        let [button] = bytes(&mut data)?;
+        let mode = int(&mut data)?;
+        crate::inventory::validate_predictions(data, 46)?;
+        if state != self.state || !(9..45).contains(&slot) {
+            return Ok(());
+        }
+        let slot = slot as usize - 9;
+        let inv = self.inventory();
+        let storage = inv.player_slots();
+        let empty = storage[slot].is_empty();
+        match mode {
+            0 if button <= 1 => {
+                if let Some(from) = self.selected {
+                    self.order.swap(from, slot);
+                    if empty {
+                        self.selected = None;
+                    }
+                } else if !empty {
+                    self.selected = Some(slot)
+                } else {
+                    return Ok(());
+                }
+            }
+            1 if button <= 1 && self.selected.is_none() && !empty => {
+                let mut range = if slot < 27 { 27..36 } else { 0..27 };
+                let Some(to) = range.find(|&to| storage[to].is_empty()) else {
+                    return Ok(());
+                };
+                self.order.swap(slot, to);
+            }
+            2 if button < 9 && self.selected.is_none() => {
+                self.order.swap(slot, 27 + button as usize)
+            }
+            _ => return Ok(()),
+        }
+        self.state = (self.state + 1) & 0x7fff;
+        Ok(())
     }
 }
 
@@ -69,7 +122,6 @@ enum Page {
     Party(&'static str),
     People(Picker, usize),
     Duel(i32),
-    Requests,
     Vote,
     Top,
     Kits,
@@ -83,9 +135,6 @@ enum Action {
     Go(Page),
     Run(String),
     Target(i32, String),
-    Swap(usize),
-    Reset,
-    Save,
 }
 use Action::{Go, Idle, Run, Target};
 
@@ -150,41 +199,53 @@ fn lobby(a: &Player, rt: &Runtime) -> bool {
         && a.menu == 0
 }
 
-fn buttons(a: &Player, rt: &Runtime) -> [(&'static str, &'static str, Action); 9] {
-    [
-        ("iron_sword", "Unranked", Go(Page::Queue(false))),
-        ("diamond_sword", "Ranked", Go(Page::Queue(true))),
-        ("bow", "Duell", Go(Page::People(Picker::Duel, 0))),
-        ("paper", "Anfragen", Go(Page::Requests)),
-        ("nether_star", "Practice • Menü", Go(Page::Home)),
-        ("compass", "Zuschauen", Go(Page::People(Picker::Watch, 0))),
-        ("chest", "Kit-Editor", Go(Page::Kits)),
-        ("book", "Mein Profil", Go(Page::Profile)),
-        if rt.practice.queued(a.id) {
-            ("red_dye", "Warteschlange verlassen", Run("leave".into()))
-        } else if a.hidden {
-            ("lime_dye", "Spieler anzeigen", Run("hide".into()))
-        } else {
-            ("gray_dye", "Spieler ausblenden", Run("hide".into()))
-        },
-    ]
+fn buttons(queued: bool) -> [(&'static str, &'static str, Action); 9] {
+    let mut slots = std::array::from_fn(|_| ("", "", Idle));
+    if queued {
+        slots[4] = ("red_dye", "Warteschlange verlassen", Run("leave".into()));
+    } else {
+        slots[0] = ("iron_sword", "Unranked", Go(Page::Queue(false)));
+        slots[1] = ("diamond_sword", "Ranked", Go(Page::Queue(true)));
+        slots[4] = ("compass", "Zuschauen", Go(Page::People(Picker::Watch, 0)));
+        slots[7] = ("chest", "Kit-Editor", Go(Page::Kits));
+        slots[8] = ("player_head", "Mein Profil", Go(Page::Profile));
+    }
+    slots
 }
 
 fn projection(a: &Player, rt: &Runtime) -> Inventory {
     let mut inv = a.inventory.clone();
     if lobby(a, rt) {
-        for (slot, (item, label, _)) in inv.player_slots_mut()[27..].iter_mut().zip(buttons(a, rt))
+        for (slot, (item, label, _)) in inv.player_slots_mut()[27..]
+            .iter_mut()
+            .zip(buttons(rt.practice.queued(a.id)))
         {
-            if slot.is_empty() {
-                *slot = icon(item, label)
-            }
+            *slot = if item.is_empty() {
+                Stack::default()
+            } else {
+                icon(item, label)
+            };
         }
     }
     inv
 }
 
+pub(super) fn update_queue(a: &mut Player, rt: &Runtime, queued: bool) {
+    if lobby(a, rt) && a.panel.queued != queued {
+        if queued {
+            clear(a);
+        }
+        refresh(a, rt);
+    }
+}
 pub(super) fn refresh(a: &mut Player, rt: &Runtime) {
-    if let Some(screen) = &a.panel.screen {
+    a.panel.queued = rt.practice.queued(a.id);
+    if a.panel.queued && a.panel.screen.is_some() {
+        clear(a);
+    }
+    if let Some(draft) = &a.panel.draft {
+        a.batch(draft.sync());
+    } else if let Some(screen) = &a.panel.screen {
         a.emit(screen.content(&a.panel, &projection(a, rt)));
     } else if lobby(a, rt) {
         a.batch(projection(a, rt).resync());
@@ -192,14 +253,39 @@ pub(super) fn refresh(a: &mut Player, rt: &Runtime) {
 }
 
 pub(super) fn opened(a: &Player) -> bool {
-    a.panel.screen.is_some()
+    a.panel.screen.is_some() || editing(a)
+}
+
+pub(super) fn editing(a: &Player) -> bool {
+    a.panel.draft.is_some()
+}
+
+pub(super) fn moved(a: &mut Player, rt: &mut Runtime) {
+    let Some(draft) = a.panel.draft.as_ref() else {
+        return;
+    };
+    if !a.closed && a.ready && lobby(a, rt) {
+        let saved = rt
+            .ratings
+            .as_ref()
+            .ok_or_else(|| "Keine Datenbank verfügbar.".to_owned())
+            .and_then(|db| db.save_layout(&a.key(), draft.kit, &draft.order));
+        match saved {
+            Ok(()) => a.chat(&format!("{} • Kit-Layout gespeichert.", draft.kit.name())),
+            Err(err) => a.chat(&format!("Kit-Layout nicht gespeichert • {err}")),
+        }
+    }
+    clear(a);
+    refresh(a, rt);
 }
 
 pub(super) fn clear(a: &mut Player) {
     if a.panel.screen.take().is_some() {
         a.emit(ui::close(a.panel.window));
     }
-    a.panel.draft = None;
+    if let Some(draft) = a.panel.draft.take() {
+        a.inventory.after_swap(draft.state);
+    }
 }
 
 fn person(players: &[Player], id: i32) -> Option<&Player> {
@@ -245,17 +331,9 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
         Page::Friends(incoming, page) => account::friends(a, players, incoming, page),
         Page::Home => {
             let mut s = Screen::new("Obsidian • Practice", 6);
-            let hotbar = buttons(a, rt);
+            let hotbar = buttons(false);
             // Keep matchmaking, party and account actions on separate rows.
-            for (slot, index) in [
-                (10, 0),
-                (11, 1),
-                (12, 2),
-                (14, 5),
-                (15, 6),
-                (16, 7),
-                (20, 3),
-            ] {
+            for (slot, index) in [(10, 0), (11, 1), (12, 4), (15, 7), (16, 8)] {
                 let (item, label, action) = &hotbar[index];
                 s.button(slot, item, label, action.clone());
             }
@@ -422,31 +500,6 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
             }
             s
         }
-        Page::Requests => {
-            let mut s = Screen::new("Duellanfragen", 4);
-            if let Some(p) = rt
-                .practice
-                .challenge_from(a.id)
-                .and_then(|id| person(players, id))
-            {
-                s.button(
-                    11,
-                    "lime_concrete",
-                    "Annehmen",
-                    Target(p.id, format!("accept {}", p.name)),
-                );
-                s.button(13, "player_head", &p.name, Idle);
-                s.button(
-                    15,
-                    "red_concrete",
-                    "Ablehnen",
-                    Target(p.id, format!("deny {}", p.name)),
-                );
-            } else {
-                s.button(13, "paper", "Keine offenen Anfragen", Idle)
-            }
-            s
-        }
         Page::Vote => {
             let mut s = Screen::new("Karte wählen", 4);
             for (index, name) in MAPS.iter().enumerate() {
@@ -466,52 +519,32 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
             }
             s
         }
-        Page::Editor(kit) => {
-            let draft = a.panel.draft.as_ref()?;
-            let gear = Inventory::practice_kit(kit);
-            let mut s = Screen::new(&format!("Kit-Editor • {}", kit.name()), 6);
-            for (destination, &source) in draft.order.iter().enumerate() {
-                let stack = gear.player_slots()[source];
-                let visible = if draft.selected == Some(destination) {
-                    icon("lime_stained_glass_pane", "Ausgewählt • Ziel anklicken")
-                } else if stack.is_empty() {
-                    if destination >= 27 {
-                        icon("light_blue_stained_glass_pane", "Hotbar • Frei")
-                    } else {
-                        icon("light_gray_stained_glass_pane", "Inventar • Frei")
-                    }
-                } else {
-                    stack
-                };
-                s.entries[destination] = (visible, Action::Swap(destination));
-            }
-            for slot in 36..45 {
-                s.button(slot, "purple_stained_glass_pane", " ", Idle);
-            }
-            s.button(40, "paper", "Zwei Plätze anklicken zum Tauschen", Idle);
-            s.button(45, "arrow", "Kits", Go(Page::Kits));
-            s.button(47, "red_dye", "Zurücksetzen", Action::Reset);
-            s.button(51, "lime_dye", "Speichern", Action::Save);
-            s
-        }
+        Page::Editor(_) => return None,
     };
     Some(screen)
 }
 
-// Advance revision even on a purely visual editor selection, so old clicks cannot
-// complete a different swap. Keep the same window for edits to preserve mouse position.
-fn show(players: &mut [Player], i: usize, rt: &Runtime, which: Page, edit: bool) {
+fn show(players: &mut [Player], i: usize, rt: &Runtime, which: Page) {
     let a = &mut players[i];
-    if !edit {
-        a.panel.draft = if let Page::Editor(kit) = which {
-            let order = rt
-                .ratings
-                .as_ref()
-                .and_then(|db| db.load_layout(&a.key(), kit));
-            Some(Draft::new(kit, order))
-        } else {
-            None
+    if let Page::Editor(kit) = which {
+        clear(a);
+        if !lobby(a, rt) || rt.practice.queued(a.id) || !a.inventory.cursor().is_empty() {
+            a.chat("Starte den Kit-Editor außerhalb der Warteschlange in der Lobby.");
+            return refresh(a, rt);
+        }
+        let Some(db) = rt.ratings.as_ref() else {
+            a.chat("Kit-Editor derzeit nicht verfügbar.");
+            return refresh(a, rt);
         };
+        let mut draft = Draft::new(kit, db.load_layout(&a.key(), kit));
+        draft.state = (a.inventory.state_id() + 1) & 0x7fff;
+        a.panel.draft = Some(draft);
+        a.cancel_use();
+        a.chat(&format!(
+            "{} • Öffne dein Inventar mit E und sortiere ganze Stapel. Bewege dich zum Speichern.",
+            kit.name()
+        ));
+        return refresh(a, rt);
     }
     let Some(screen) = page(players, i, rt, which) else {
         clear(&mut players[i]);
@@ -519,18 +552,16 @@ fn show(players: &mut [Player], i: usize, rt: &Runtime, which: Page, edit: bool)
         refresh(&mut players[i], rt);
         return;
     };
-    display(&mut players[i], rt, screen, edit);
+    display(&mut players[i], rt, screen);
 }
 
-fn display(a: &mut Player, rt: &Runtime, screen: Screen, edit: bool) {
-    if !edit {
-        a.panel.window = match a.panel.window {
-            80..=118 => a.panel.window + 1,
-            _ => 80,
-        };
-        let empty = vec![Stack::default(); screen.entries.len()];
-        a.emit(ui::gui(a.panel.window, &screen.title, &empty).remove(0));
-    }
+fn display(a: &mut Player, rt: &Runtime, screen: Screen) {
+    a.panel.window = match a.panel.window {
+        80..=118 => a.panel.window + 1,
+        _ => 80,
+    };
+    let empty = vec![Stack::default(); screen.entries.len()];
+    a.emit(ui::gui(a.panel.window, &screen.title, &empty).remove(0));
     a.panel.state = (a.panel.state + 1) & 0x7fff;
     a.panel.screen = Some(screen);
     refresh(a, rt);
@@ -553,6 +584,10 @@ pub(super) fn open(players: &mut [Player], i: usize, rt: &mut Runtime, line: &st
         a.chat("Schließe zuerst dein Inventar.");
         return;
     }
+    if rt.practice.queued(a.id) {
+        a.chat("Warteschlange · /leave zum Verlassen");
+        return refresh(a, rt);
+    }
     let which = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["result"] | ["menu", "result"] => Page::Result,
         ["menu", "profile"] => Page::Profile,
@@ -563,7 +598,7 @@ pub(super) fn open(players: &mut [Player], i: usize, rt: &mut Runtime, line: &st
             Some(kit) => Page::Editor(kit),
             None => Page::Kits,
         },
-        ["challenge", name] => {
+        ["challenge" | "duel", name] => {
             let id = a.id;
             let Some(p) = players.iter().find(|p| {
                 p.id != id && p.name.eq_ignore_ascii_case(name) && p.ready && !p.closed && !p.dead
@@ -576,7 +611,7 @@ pub(super) fn open(players: &mut [Player], i: usize, rt: &mut Runtime, line: &st
         ["challenge"] => Page::People(Picker::Duel, 0),
         _ => Page::Home,
     };
-    show(players, i, rt, which, false);
+    show(players, i, rt, which);
 }
 
 fn activate(players: &mut [Player], i: usize, rt: &mut Runtime, action: Action) {
@@ -584,7 +619,7 @@ fn activate(players: &mut [Player], i: usize, rt: &mut Runtime, action: Action) 
     let cmd = match action {
         Action::Contact(name, incoming) => {
             let screen = account::contact(players, &name, incoming);
-            return display(&mut players[i], rt, screen, false);
+            return display(&mut players[i], rt, screen);
         }
         Action::Update(line, next) => {
             practice::command(players, rt, actor, &line);
@@ -592,41 +627,12 @@ fn activate(players: &mut [Player], i: usize, rt: &mut Runtime, action: Action) 
                 .iter()
                 .position(|a| a.id == actor && lobby(a, rt) && !a.closed)
             {
-                show(players, idx, rt, next, false)
+                show(players, idx, rt, next)
             }
             return;
         }
-        Go(which) => return show(players, i, rt, which, false),
+        Go(which) => return show(players, i, rt, which),
         Idle => return refresh(&mut players[i], rt),
-        Action::Swap(_) | Action::Reset => {
-            let Some(draft) = players[i].panel.draft.as_mut() else {
-                return;
-            };
-            if let Action::Swap(slot) = action {
-                draft.pick(slot)
-            } else {
-                *draft = Draft::new(draft.kit, None)
-            }
-            let kit = draft.kit;
-            return show(players, i, rt, Page::Editor(kit), true);
-        }
-        Action::Save => {
-            let a = &mut players[i];
-            let Some(draft) = a.panel.draft.as_ref() else {
-                return;
-            };
-            let saved = rt
-                .ratings
-                .as_ref()
-                .ok_or_else(|| "Keine Datenbank verfügbar.".to_owned())
-                .and_then(|db| db.save_layout(&a.key(), draft.kit, &draft.order));
-            if let Err(msg) = saved {
-                a.chat(&format!("Speichern fehlgeschlagen: {msg}"));
-                return refresh(a, rt);
-            }
-            a.chat("Kit-Layout gespeichert.");
-            String::new()
-        }
         Run(cmd) => cmd,
         Target(id, cmd) => {
             if person(players, id).is_none() {
@@ -726,6 +732,51 @@ pub(super) fn input(
         return Ok(false);
     }
     let overlay = lobby(a, rt);
+    if let Some(draft) = a.panel.draft.as_mut() {
+        match kind {
+            18 | 19 => {
+                let window = int(&mut body)?;
+                if window == 0 {
+                    if kind == 18 {
+                        draft.click(body)?
+                    } else if !body.is_empty() {
+                        return Err(invalid());
+                    } else if draft.selected.take().is_some() {
+                        draft.state = (draft.state + 1) & 0x7fff;
+                    }
+                }
+                refresh(a, rt);
+            }
+            1 | 26 | 46 => (),
+            54 => {
+                let slot = i16::from_be_bytes(bytes(&mut body)?);
+                if !body.is_empty() {
+                    return Err(invalid());
+                }
+                a.inventory.select(slot)?;
+            }
+            41 | 66 | 67 => {
+                let seq = if kind == 41 {
+                    int(&mut body)?;
+                    bytes::<9>(&mut body)?;
+                    int(&mut body)?
+                } else {
+                    use_sequence(kind, body)?.1
+                };
+                if seq < 0 || (kind == 41 && !body.is_empty()) {
+                    return Err(invalid());
+                }
+                if seq > 0 {
+                    let mut ack = Vec::new();
+                    var(&mut ack, seq);
+                    a.emit((5, ack));
+                }
+                refresh(a, rt);
+            }
+            _ => return Ok(false),
+        }
+        return Ok(true);
+    }
     let opened = opened(a);
     if matches!(kind, 18 | 19) {
         let window = int(&mut body)?;
@@ -738,7 +789,7 @@ pub(super) fn input(
                     return Err(invalid());
                 }
                 a.panel.screen = None;
-                a.panel.draft = None;
+
                 if overlay {
                     refresh(a, rt)
                 } else {
@@ -812,14 +863,15 @@ pub(super) fn input(
                 .zip(p.pos)
                 .map(|(x, y)| (x - y).powi(2))
                 .sum::<f64>();
-            if visible && range <= 16.0 && primary_interaction(body)? {
-                show(players, i, rt, Page::Duel(target), false);
+            if visible && !rt.practice.queued(actor) && range <= 16.0 && primary_interaction(body)?
+            {
+                show(players, i, rt, Page::Duel(target));
             }
             return Ok(true);
         }
         return Ok(false);
     }
-    if matches!(kind, 66 | 67) && a.inventory.held(0).is_empty() {
+    if matches!(kind, 66 | 67) {
         let (hand, seq) = use_sequence(kind, body)?;
         let mut ack = Vec::new();
         var(&mut ack, seq);
@@ -828,7 +880,7 @@ pub(super) fn input(
         if hand == 0 && a.panel.last_use.is_none_or(|t| tick.saturating_sub(t) >= 3) {
             a.panel.last_use = Some(tick);
             let slot = a.inventory.selected_slot() as usize;
-            let action = buttons(a, rt)[slot].2.clone();
+            let action = buttons(rt.practice.queued(a.id))[slot].2.clone();
             activate(players, i, rt, action)
         }
         return Ok(true);
@@ -878,16 +930,61 @@ mod tests {
     fn editor_trades_indices_only() {
         let mut draft = Draft::new(Kit::Classic, Some(vec![0; 36]));
         assert_eq!(draft.order, (0..36).collect::<Vec<_>>());
-        draft.pick(27);
-        draft.pick(0);
-        draft.pick(1);
-        draft.pick(1);
+        draft.click(&[0, 0, 36, 0, 0, 0, 0]).unwrap();
+        assert!(!draft.inventory().cursor().is_empty());
+        draft.click(&[0, 0, 9, 0, 0, 0, 0]).unwrap();
+        assert_eq!(draft.selected, Some(27));
+        draft.click(&[1, 0, 9, 0, 0, 0, 0]).unwrap();
         assert_eq!((draft.order[0], draft.order[27]), (27, 0));
+        assert_eq!(draft.selected, Some(27));
+        draft.click(&[2, 0, 36, 0, 0, 0, 0]).unwrap();
         assert_eq!(draft.selected, None);
         let mut inv = Inventory::practice_kit(Kit::Classic);
         let sword = inv.player_slots()[27];
         assert!(inv.apply_layout(&draft.order));
         assert_eq!(inv.player_slots()[0], sword);
+    }
+
+    #[test]
+    fn lobby_actions_are_separated_from_queue_exit() {
+        let labels = |queued| {
+            buttons(queued)
+                .into_iter()
+                .filter(|(item, _, _)| !item.is_empty())
+                .map(|(_, label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(false),
+            [
+                "Unranked",
+                "Ranked",
+                "Zuschauen",
+                "Kit-Editor",
+                "Mein Profil"
+            ]
+        );
+        assert_eq!(labels(true), ["Warteschlange verlassen"]);
+        assert!(matches!(&buttons(true)[4].2,Run(line) if line=="leave"));
+    }
+
+    #[test]
+    fn editor_forbids_armor_crafting_offhand_drops_and_keeps_interrupted_swaps() {
+        let mut draft = Draft::new(Kit::Classic, None);
+        let original = draft.inventory();
+        for (slot, button, mode) in [(0, 0, 0), (5, 0, 0), (45, 0, 0), (37, 40, 2), (36, 0, 4)] {
+            draft.click(&[0, 0, slot, button, mode, 0, 0]).unwrap();
+        }
+        assert_eq!(draft.state, 0);
+        draft.click(&[0, 0, 36, 1, 2, 0, 0]).unwrap();
+        draft.click(&[1, 0, 36, 0, 1, 0, 0]).unwrap();
+        draft.click(&[2, 0, 37, 0, 0, 0, 0]).unwrap();
+        assert!(draft.selected.is_some());
+        let restored = Draft::new(draft.kit, Some(draft.order)).inventory();
+        assert!(restored.cursor().is_empty());
+        assert_eq!(restored.armor_slots(), original.armor_slots());
+        assert_eq!(restored.player_slots()[1], original.player_slots()[28]);
+        assert_eq!(restored.player_slots()[28], original.player_slots()[27]);
     }
 
     #[test]

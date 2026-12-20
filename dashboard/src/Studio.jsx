@@ -60,7 +60,7 @@ function Settings({player,action}){
  function submit(e){
   e.preventDefault()
   const f=new FormData(e.target)
-  action({action:player?'configure':'add',name:player?.name||f.get('name'),mode:f.get('mode'),target:f.get('target'),autoAccept:f.has('accept'),ping:+f.get('ping')})
+  action({action:player?'configure':'add',name:player?.name||f.get('name'),mode:f.get('mode'),target:f.get('target'),autoAccept:f.has('accept'),ping:+f.get('ping'),jitter:+f.get('jitter'),loss:+f.get('loss')})
  }
  return <form className="studio" onSubmit={submit}>
   {!player&&<label>Name<input name="name" pattern="[a-zA-Z0-9_]{3,16}" required placeholder="LabNova"/></label>}
@@ -68,6 +68,10 @@ function Settings({player,action}){
    <label>Verhalten<select name="mode" defaultValue={player?.mode}>{Object.entries(labels).map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></label>
    <label>Ping in ms<input name="ping" required inputMode="numeric" pattern="0|[1-9][0-9]|1[0-4][0-9]|150" title="0 oder 10 bis 150 ms" defaultValue={player?.ping??0}/></label>
   </div>
+  <details><summary>Netzwerksimulation</summary><div className="pair">
+   <label>Jitter ± ms<input type="number" min="0" max="100" step="1" name="jitter" defaultValue={player?.jitter??0}/></label>
+   <label>Verlust in %<input type="number" min="0" max="20" step="1" name="loss" defaultValue={player?.loss??0}/></label>
+  </div><small>TCP-Verlust wird durch verzögerte Zustellung simuliert.</small></details>
   <label>Zielspieler<input name="target" defaultValue={player?.target} pattern="[a-zA-Z0-9_]{3,16}" placeholder="Automatisch"/></label>
   <label className="check"><input type="checkbox" name="accept" defaultChecked={player?.autoAccept}/> Duelle und Partys automatisch annehmen</label>
   <button className="btn primary">{player?'Verhalten speichern':'Testspieler hinzufügen'}</button>

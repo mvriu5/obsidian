@@ -303,12 +303,23 @@ impl Stream {
             .sort_unstable_by_key(|[x, z]| (x - center[0]).pow(2) + (z - center[1]).pow(2));
     }
 
+    #[cfg(test)]
     pub fn poll(
         &mut self,
         blocks: &Blocks,
         world: &str,
         pos: [f64; 3],
         cache: &mut ColumnCache,
+    ) -> Vec<Packet> {
+        self.poll_budget(blocks, world, pos, cache, 12)
+    }
+    pub fn poll_budget(
+        &mut self,
+        blocks: &Blocks,
+        world: &str,
+        pos: [f64; 3],
+        cache: &mut ColumnCache,
+        limit: usize,
     ) -> Vec<Packet> {
         let center = [pos[0], pos[2]].map(|v| (v.floor() as i32).div_euclid(16));
         let mut out = Vec::new();
@@ -367,7 +378,7 @@ impl Stream {
         }
         // Lobby columns have dense decorative block overlays. Spread the
         // transfer over more ticks to reduce the peak of incoming client work.
-        let budget = if world == "lobby" { 4 } else { 12 };
+        let budget = limit.clamp(1, if world == "lobby" { 4 } else { 12 });
         let mut requests = Vec::with_capacity(budget);
         let mut scanned = 0;
         while requests.len() < budget && scanned < 64 {

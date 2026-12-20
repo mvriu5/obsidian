@@ -267,8 +267,12 @@ impl Player {
             }
             if self.last_chat.is_none_or(|t| now.saturating_sub(t) >= 300) {
                 self.last_chat = Some(now);
+                if let Some(reason) = rt.moderation.mute(self) {
+                    self.chat(&reason);
+                    return Ok(true);
+                }
                 if !rt.plugins.chat(self.id, &line) {
-                    let packet = ui::chat(&format!("§b<{}> §f{}", self.name, line));
+                    let packet = ui::player_chat(social::tag(self.social), &self.name, &line);
                     self.emit(packet.clone());
                     self.broadcast(others, vec![packet]);
                 }

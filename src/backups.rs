@@ -224,6 +224,9 @@ fn snapshot(base: &Path, backup_db: impl FnOnce(&Path) -> io::Result<()>) -> io:
             if dir {
                 fs::create_dir(stage.join(rel))
             } else {
+                if rel.extension().is_some_and(|s| s == "pending") {
+                    return Ok(());
+                }
                 if !transient(rel.file_name().and_then(|n| n.to_str()).unwrap_or_default()) {
                     copied.push(copy_file(&base.join(rel), &stage, rel)?);
                 }
@@ -240,7 +243,11 @@ fn snapshot(base: &Path, backup_db: impl FnOnce(&Path) -> io::Result<()>) -> io:
         backup_db(&base.join("backups").join(&staging_name).join(DB))?;
         let files = index(&stage)?;
         copied.sort_by(|a, b| a.path.cmp(&b.path));
-        if !files.iter().filter(|e| e.path != DB).eq(&copied) {
+        if !files
+            .iter()
+            .filter(|e| e.path != DB && e.path != "worlds/moderation.sqlite3")
+            .eq(&copied)
+        {
             return Err(io::Error::other("backup copy verification failed"));
         }
         if !files.iter().any(|f| f.path.starts_with("worlds/")) {
@@ -277,6 +284,20 @@ fn snapshot(base: &Path, backup_db: impl FnOnce(&Path) -> io::Result<()>) -> io:
 
 pub(super) fn create(db: Option<&super::ratings::Ratings>) -> Result<String, String> {
     let path = snapshot(Path::new("."), |dst| {
+        if Path::new("worlds/moderation.sqlite3").is_file() {
+            let connection = rusqlite::Connection::open("worlds/moderation.sqlite3")
+                .map_err(io::Error::other)?;
+            let target = dst.with_file_name("moderation.sqlite3");
+            connection
+                .execute(
+                    "VACUUM INTO ?1",
+                    [target
+                        .to_str()
+                        .ok_or_else(|| io::Error::other("invalid path"))?],
+                )
+                .map_err(io::Error::other)?;
+            File::options().write(true).open(target)?.sync_all()?;
+        }
         if let Some(db) = db {
             db.backup(dst).map_err(io::Error::other)?;
             if !plain(dst)?.is_file() || fs::metadata(dst)?.len() == 0 {

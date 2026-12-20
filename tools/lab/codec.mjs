@@ -46,8 +46,7 @@ export class Reader {
     return parsed[0];
   }
   xyz() { return [0,1,2].map(()=>this.bytes(8).readDoubleBE()); }
-  component() {
-    if (this.int()!==8) throw Error('Expected TAG_String');
+  utf() {
     const b=this.bytes(this.bytes(2).readUInt16BE());
     // Java modified UTF-8 represents supplementary characters as two UTF-16 units.
     let s='';
@@ -66,6 +65,41 @@ export class Reader {
       }
     }
     return s;
+  }
+  component() {
+    // Anonymous network NBT. Read only visible text, even when click/hover
+    // metadata contains its own nested components or command strings.
+    let remaining=4096;
+    const read=(type,depth,visible)=>{
+      if(depth>32 || --remaining<0) throw Error('NBT component too complex');
+      if(type===8) {
+        const value=this.utf();
+        return visible?value:'';
+      }
+      let text='',extra='';
+      if(type===10) {
+        for(let child;(child=this.bytes(1)[0])!==0;) {
+          const key=this.utf();
+          const value=read(child,depth+1,visible&&(key==='text'||key==='extra'));
+          if(key==='text') text=value;
+          if(key==='extra') extra=value;
+        }
+        return text+extra;
+      }
+      if(type===9) {
+        const child=this.bytes(1)[0],length=this.bytes(4).readInt32BE();
+        if(length<0 || length>remaining) throw Error('Invalid NBT list length');
+        for(let i=0;i<length;i++) text+=read(child,depth+1,visible);
+        return text;
+      }
+      if(type>=1&&type<=6) this.bytes([0,1,2,4,8,4,8][type]);
+      else if(type===7||type===11||type===12) this.bytes(this.bytes(4).readInt32BE()*(type===7?1:type===11?4:8));
+      else throw Error('Unsupported NBT tag '+type);
+      return '';
+    };
+    const tag=this.bytes(1)[0];
+    if(![8,9,10].includes(tag)) throw Error('Expected NBT text component');
+    return read(tag,0,true);
   }
   stack() {
     const count=this.int();
@@ -105,6 +139,19 @@ export class Reader {
     const axis=(bits,shift)=>Number(BigInt.asIntN(bits,p>>shift));
     return [axis(26,38n),axis(12,0n),axis(26,12n)];
   }
+}
+
+export function messageText(id,data) {
+  const reader=new Reader(data);
+  const raw=reader.component();
+  const notice='§d§l◆ §8┃ ';
+  if(id===125) {
+    if(reader.i+1!==data.length||data[reader.i]>1) throw Error('Invalid overlay flag');
+    // Never strip a player chat prefix when matching server invitations.
+    if(!raw.startsWith(notice)) return raw;
+  }
+  return (id===125?raw.slice(notice.length):raw)
+    .replace(/§[0-9a-fklmnor]/gi,'').replaceAll(' ┃ ',' | ').replaceAll(' • ',' · ');
 }
 
 // A frame handler may change the compression threshold between two packets

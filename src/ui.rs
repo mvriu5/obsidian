@@ -9,6 +9,10 @@ use crate::{
 /// Truncate at a scalar boundary to keep each component within its u16 length.
 fn component(out: &mut Vec<u8>, text: &str) {
     out.push(8);
+    nbt_string(out, text);
+}
+
+fn nbt_string(out: &mut Vec<u8>, text: &str) {
     let at = out.len();
     out.extend([0, 0]);
     for ch in text.chars() {
@@ -73,26 +77,168 @@ pub fn chat(text: &str) -> Packet {
     packet
 }
 
-/// Keep untrusted player chat separate from the server notice prefix.
-pub fn notice(text: &str) -> Packet {
-    let color = if text.starts_with("Du hast gewonnen") || text == "Los!" {
+/// Player text is always literal. Never feed player messages to the renderer
+/// for server notices or derive click actions from the displayed message.
+fn literal(value: &str) -> std::borrow::Cow<'_, str> {
+    let unsafe_char =
+        |c: char| c.is_control() || matches!(c,'§'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}');
+    if value.contains(unsafe_char) {
+        value.replace(unsafe_char, " ").into()
+    } else {
+        value.into()
+    }
+}
+pub fn player_chat(badge: &'static str, name: &str, text: &str) -> Packet {
+    chat(&format!(
+        "{badge}§b{} §8› §f{}",
+        literal(name),
+        literal(text)
+    ))
+}
+pub fn private_chat(name: &str, outgoing: bool, text: &str) -> Packet {
+    let name = literal(name);
+    let pair = if outgoing {
+        format!("§7Du §8→ §b{name}")
+    } else {
+        format!("§b{name} §8→ §7Du")
+    };
+    chat(&format!("§dPrivat §8┃ {pair} §8› §f{}", literal(text)))
+}
+pub fn party_chat(name: &str, text: &str) -> Packet {
+    chat(&format!(
+        "§6Party §8┃ §e{} §8› §f{}",
+        literal(name),
+        literal(text)
+    ))
+}
+
+const PREFIX: &str = "§d§l◆ §8┃ ";
+
+fn notice_color(text: &str) -> &'static str {
+    let begins = |prefixes: &[&str]| prefixes.iter().any(|&p| text.starts_with(p));
+    if begins(&["Du hast gewonnen", "Los!"]) {
         "§a§l"
-    } else if text.starts_with("Du hast verloren")
-        || text.starts_with("Kein")
-        || text.starts_with("Du wartest bereits")
+    } else if begins(&[
+        "Du hast verloren",
+        "Kein",
+        "Du wartest bereits",
+        "Fehler",
+        "Ungültig",
+        "Gesperrt",
+        "Stummgeschaltet",
+        "Verlasse zuerst",
+        "Niederlage",
+        "Spieler nicht online",
+        "Du bist in keiner",
+        "[Report",
+    ]) || text.ends_with("nicht verfügbar.")
+        || text.starts_with('-') && text.ends_with(" Elo")
     {
         "§c"
-    } else if text.starts_with("Warteschlange") || text.starts_with("Start in") {
+    } else if begins(&[
+        "Warteschlange",
+        "Start in",
+        "Unentschieden",
+        "Noch kein",
+        "Anfragen",
+        "Replay wird",
+        "#1 ",
+    ]) {
         "§e"
-    } else if text.starts_with("/obsidian") || text.contains("fordert dich heraus") {
+    } else if begins(&[
+        "Gespeichert",
+        "Anfrage gesendet",
+        "Freundschaft bestätigt",
+        "Sieg",
+    ]) || text.starts_with('+') && text.ends_with(" Elo")
+    {
+        "§a"
+    } else if begins(&[
+        "/",
+        "Freunde",
+        "Profil",
+        "Replay",
+        "Einstellungen",
+        "Entwicklung",
+        "Statistik",
+        "Party",
+        "Duell",
+    ]) {
         "§b"
-    } else if text.contains(" Treffer | ") {
+    } else if begins(&["Ankündigung", "Practice", "Titel"]) {
+        "§d§l"
+    } else if text.contains(" Treffer") || text.ends_with(" Elo") || text.starts_with('#') {
         "§f"
     } else {
         "§7"
-    };
-    let body = text.replace(" | ", " §8┃ §f").replace(" · ", " §8• §b");
-    chat(&format!("§d§l◆ §8┃ {color}{body}"))
+    }
+}
+
+/// Keep one stable server marker. Only style spans delimited by spaced
+/// separators so that syntax such as /friend add|accept remains intact.
+pub fn notice(text: &str) -> Packet {
+    let mut out = String::with_capacity(text.len() + 48);
+    out.push_str(PREFIX);
+    for (i, line) in text.lines().enumerate() {
+        if i != 0 {
+            out.push_str("\n§8  └ §r");
+        }
+        let line = line.replace(" • ", " · ");
+        for (j, group) in line.split(" | ").enumerate() {
+            if j != 0 {
+                out.push_str(" §8┃ ");
+            }
+            for (k, part) in group.split(" · ").enumerate() {
+                if k != 0 {
+                    out.push_str(" §8• ");
+                }
+                let color = notice_color(part);
+                out.push_str(if color == "§7" && (j != 0 || k != 0) {
+                    "§f"
+                } else {
+                    color
+                });
+                out.push_str(part);
+            }
+        }
+    }
+    chat(&out)
+}
+
+fn field(out: &mut Vec<u8>, name: &str, value: &str) {
+    out.push(8);
+    nbt_string(out, name);
+    nbt_string(out, value);
+}
+
+/// Protocol 779 uses a network NBT compound. Only the two child components
+/// are clickable. The sender must be a single valid Java username.
+pub fn invitation(text: &str, name: &str) -> Packet {
+    if !(1..=16).contains(&name.len())
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return notice(&literal(text));
+    }
+    let mut out = vec![10];
+    field(&mut out, "text", &format!("{PREFIX}§f{}", literal(text)));
+    out.push(9);
+    nbt_string(&mut out, "extra");
+    out.push(10);
+    out.extend(2_i32.to_be_bytes());
+    for (caption, color, command) in [
+        ("  [Annehmen]", "green", "accept"),
+        ("  [Ablehnen]", "red", "deny"),
+    ] {
+        field(&mut out, "text", caption);
+        field(&mut out, "color", color);
+        out.push(10);
+        nbt_string(&mut out, "click_event");
+        field(&mut out, "action", "run_command");
+        field(&mut out, "command", &format!("/duel {command} {name}"));
+        out.extend([0, 0]); // click_event, then child
+    }
+    out.extend([0, 0]); // root, then overlay=false
+    (125, out)
 }
 pub fn actionbar(text: &str) -> Packet {
     label(90, text)
@@ -457,6 +603,36 @@ mod tests {
         assert_eq!(&menu[54].1[..4], &[2, 0, 0, 53]);
         assert_eq!(close(2), (18, vec![2]));
     }
+    #[test]
+    fn chat_keeps_user_commands_and_markup_literal() {
+        let payload = "§c\n/duel accept Steve · click_event";
+        for (_, data) in [
+            player_chat("", "Alex", payload),
+            private_chat("Alex", true, payload),
+            party_chat("Alex", payload),
+            invitation("Anfrage", "Alex\n/stop"),
+        ] {
+            assert_eq!(data[0], 8);
+            let body = std::str::from_utf8(&data[3..data.len() - 1]).unwrap();
+            assert!(!body.contains("§c"));
+            assert!(!body.contains('\n'));
+            assert!(!body.contains("run_command"));
+        }
+    }
+
+    #[test]
+    fn duel_buttons_only_target_the_validated_player() {
+        let (id, data) = invitation("Alex fordert dich heraus (Classic) · 30 s", "Alex_3");
+        assert_eq!(id, 125);
+        assert!(data.starts_with(b"\x0a\x08\x00\x04text"));
+        assert!(data.ends_with(&[0, 0, 0, 0]));
+        let bytes = String::from_utf8_lossy(&data);
+        assert_eq!(bytes.matches("click_event").count(), 2);
+        assert_eq!(bytes.matches("run_command").count(), 2);
+        assert!(bytes.contains("/duel accept Alex_3"));
+        assert!(bytes.contains("/duel deny Alex_3"));
+    }
+
     #[test]
     fn formatted_notice_keeps_overlay_off() {
         let (id, data) = notice("Du hast gewonnen!");

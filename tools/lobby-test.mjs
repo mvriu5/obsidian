@@ -1,5 +1,6 @@
 // node tools/lobby-test.mjs [exe] — two Java clients and a disposable Practice lobby.
 import assert from 'node:assert/strict';
+import { messageText } from './lab/codec.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -27,7 +28,7 @@ function login(name, identity) {
     c.messages = [];
     c.onPacket = (id, data) => {
       inventory(id, data);
-      if ([90, 117, 125].includes(id)) c.messages.push(data.toString('utf8').replaceAll(' §8┃ §f',' | ').replaceAll(' §8• §b',' · ').replace(/§[0-9a-fklmnor]/gi,''));
+      if ([90, 117, 125].includes(id)) c.messages.push(messageText(id, data));
       if (id === 74) {
         let start = 0;
         while (data[start++] & 128) {}

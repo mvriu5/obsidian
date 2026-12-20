@@ -8,7 +8,7 @@ use crate::{
     stack::{Item, SavedStack, Stack},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs};
 
 const MENU: u8 = 73;
 const PATH: &str = "worlds/containers.json";
@@ -128,7 +128,7 @@ impl Store {
         }
         Ok(store)
     }
-    fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut records = Vec::new();
         for ((world, cell), c) in &self.0 {
             if c.heat.burn == 0 && c.cooldown == 0 && c.slots.iter().all(|s| s.is_empty()) {
@@ -150,10 +150,6 @@ impl Store {
             });
         }
         Ok(serde_json::to_vec(&records)?)
-    }
-    pub(super) fn save(&self) -> io::Result<()> {
-        fs::create_dir_all("worlds")?;
-        storage::atomic(Path::new(PATH), &self.encode()?)
     }
 }
 fn smelt(item: Item) -> Option<Item> {

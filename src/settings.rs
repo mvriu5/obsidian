@@ -120,8 +120,8 @@ impl Settings {
         let w = self.instances.get(name);
         (
             self.pvp && w.and_then(|w| w.pvp).unwrap_or(true),
-            w.and_then(|w| w.reach).unwrap_or(self.reach),
-            w.and_then(|w| w.combat.as_ref()).unwrap_or(&self.combat),
+            self.reach,
+            &self.combat,
         )
     }
     pub fn populate(&self, worlds: &mut crate::world::Worlds) -> Result<(), String> {
@@ -228,9 +228,14 @@ impl Settings {
         }
         cfg.populate(&mut crate::world::Worlds::default())?;
         Self::validate(cfg.combat, cfg.reach)?;
-        for name in cfg.instances.keys() {
-            let (_, reach, c) = cfg.rules(name);
-            Self::validate(*c, reach)?;
+        for (name, instance) in &cfg.instances {
+            if instance.reach.is_some() || instance.combat.is_some() {
+                Self::validate(
+                    instance.combat.unwrap_or(cfg.combat),
+                    instance.reach.unwrap_or(cfg.reach),
+                )?;
+                eprintln!("Ignoring instance combat overrides for {name}: global rules apply.");
+            }
         }
         Ok(cfg)
     }
@@ -274,7 +279,7 @@ mod tests {
         let cfg = Settings::parse(text).unwrap();
         assert_eq!(cfg.combat.air_vertical, Some(0.35));
         assert!(!cfg.combat.sprint_reset);
-        assert_eq!(cfg.rules("duel").2.friction_horizontal, Some(3.0));
+        assert_eq!(cfg.rules("duel").2.friction_horizontal, None);
         assert!(Settings::parse(&text.replace("3.0", "0.0")).is_err());
     }
     #[test]
@@ -282,7 +287,7 @@ mod tests {
         let cfg=Settings::parse("port=25565\n[combat]\n[instances.spawn]\nradius=32\npvp=false\n[instances.spawn.combat]\nhorizontal=0.25").unwrap();
         assert!(cfg.rules("world").0);
         assert!(!cfg.rules("spawn").0);
-        assert_eq!(cfg.rules("spawn").2.horizontal, 0.25);
+        assert_eq!(cfg.rules("spawn").2.horizontal, cfg.combat.horizontal);
         assert!(Settings::parse("port=25565\n[combat]\n[instances.spawn]\nradius=0").is_err());
     }
     #[test]

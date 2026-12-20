@@ -26,12 +26,12 @@ Mit `enabled = true` und `lobby = true` unter `[practice]` startet jeder Beitrit
 
 ![Citadel, Oasis und Glacier](images/practice.svg)
 
-Für ein schnelles 1v1 geben beide Spieler `/obsidian queue classic` ein. Jedes der 14 Kits hat eine eigene Warteschlange.
+Für ein schnelles 1v1 geben beide Spieler `/queue classic` ein. Jedes der 14 Kits hat eine eigene Warteschlange.
 
 | Kit | Ziel und Ausrüstung |
 | --- | --- |
 | `classic` | Mit Eisenausrüstung, Angel und Bogen kämpfen. |
-| `nodebuff` · `combo` | Heiltränke und Enderperlen nutzen oder mit kürzerer Trefferimmunität kämpfen. |
+| `nodebuff` · `combo` | Heiltränke und Enderperlen nutzen oder mit goldenen Äpfeln kämpfen. |
 | `boxing` | Als Erster 100 Treffer landen. |
 | `sumo` · `stickfight` | Den Gegner mit der Faust oder einem Stock von der Plattform Dohyo stoßen. |
 | `soup` · `gapple` | Mit Pilzsuppe oder Goldäpfeln heilen. |
@@ -40,9 +40,9 @@ Für ein schnelles 1v1 geben beide Spieler `/obsidian queue classic` ein. Jedes 
 | `bridge` | Die gegnerische 3×3-Zielfläche betreten. Nach jedem Punkt starten beide Seiten erneut. Wer zuerst fünf Punkte erzielt, gewinnt. |
 | `builduhc` | Bauen, Wasser und Lava einsetzen und Heilung einteilen. |
 
-**BuildUHC** startest du mit `/obsidian queue builduhc` oder `/obsidian duel Alex builduhc`. Nach dem Countdown kannst du bis zu fünf Blöcke über dem Boden bauen, eigene und gegnerische Blöcke abbauen sowie Wasser und Lava setzen und aufnehmen. Boden und Mauern sind geschützt. Nach jedem Duell wird die Arena zurückgesetzt. Es gibt keine natürliche Heilung. Sechs Goldäpfel regenerieren jeweils zwei Herzen, drei als Golden Head benannte Goldäpfel jeweils vier Herzen über zehn Sekunden.
+**BuildUHC** startest du mit `/queue builduhc` oder `/duel Alex builduhc`. Nach dem Countdown kannst du bis zu fünf Blöcke über dem Boden bauen, eigene und gegnerische Blöcke abbauen sowie Wasser und Lava setzen und aufnehmen. Boden und Mauern sind geschützt. Nach jedem Duell wird die Arena zurückgesetzt. Es gibt keine natürliche Heilung. Sechs Goldäpfel regenerieren jeweils zwei Herzen, drei als Golden Head benannte Goldäpfel jeweils vier Herzen über zehn Sekunden.
 
-Mit `/obsidian duel Alex nodebuff` forderst du Alex direkt heraus. Alex hat 30 Sekunden für `/obsidian accept` oder `/obsidian deny`. Bei mehreren Anfragen den Namen anhängen. `/obsidian leave` verlässt die Warteschlange oder gibt das laufende Duell auf. `/obsidian practice` zeigt die Hilfe und `/obsidian kits` die verfügbaren Kits.
+Mit `/duel Alex nodebuff` forderst du Alex direkt heraus. Alex hat 30 Sekunden für `/accept` oder `/deny`. Bei mehreren Anfragen den Namen anhängen. `/leave` verlässt die Warteschlange oder gibt das laufende Duell auf. `/practice` zeigt die Hilfe und `/kits` die verfügbaren Kits.
 
 ![Highlands, Zenith und Ember](images/extra-maps.svg)
 
@@ -50,17 +50,19 @@ Die Standardwerte für Rückstoß sind horizontal und vertikal jeweils 0,34 plus
 
 Der Standardtext `Obsidian Practice` unter `network.motd` aktiviert die zweizeilige Serveranzeige. Eigener Text ersetzt sie. Das Symbol wird beim Kompilieren aus `server-icon.png` eingebettet.
 
-Nach einem Sieg bleibt die Arena für 50 Ticks (bei 20 TPS 2,5 Sekunden) reserviert. Drei Partikelraketen steigen um den Sieger auf. Mit deaktivierten Partikeln bleibt die Feier ausgeblendet. Mit `/obsidian leave` geht es sofort zurück. Die Lobby wird in Gruppen von bis zu vier Chunks pro Tick übertragen.
+Nach einem Sieg bleibt die Arena für 50 Ticks (bei 20 TPS 2,5 Sekunden) reserviert. Drei Partikelraketen steigen um den Sieger auf. Mit deaktivierten Partikeln bleibt die Feier ausgeblendet. Mit `/leave` geht es sofort zurück. Die Lobby wird in Gruppen von bis zu vier Chunks pro Tick übertragen.
 
-Mit `/obsidian vote Sakura`, `/obsidian vote Reef` und `/obsidian vote Eclipse` kannst du die neuen Karten wählen. Für Sumo, StickFight und Zielmodi gelten weiter die festen Arenen.
+Mit `/vote Sakura`, `/vote Reef` und `/vote Eclipse` kannst du die neuen Karten wählen. Für Sumo, StickFight und Zielmodi gelten weiter die festen Arenen.
 
-Öffne mit dem Netherstern oder `/obsidian menu` das Menü. Belegte Hotbar-Plätze bleiben erhalten. Mit `/obsidian editor classic` kannst du zwei Plätze tauschen und speichern. Die drei NPCs öffnen Menü, Rangliste und Profil.
+In der Lobby stehen Unranked, Ranked, Zuschauen, Kit-Editor und Mein Profil bereit. In der Warteschlange bleibt nur der rote Farbstoff in Slot 5. Mit `/editor classic` öffnest du den Editor. Sortiere im Inventar mit E ganze Stapel und bewege dich, um zu speichern.
 
-- `/obsidian ranked classic` und `/obsidian unranked classic` nutzen getrennte Warteschlangen. Nur Ranked-1v1 verändert die Elo pro Kit ab 1000 Punkten.
-- Mit `/obsidian vote Ember` stimmst du vor der Paarung ab. Bei Gleichstand entscheidet der Zufall. Sumo und StickFight spielen immer auf Dohyo. BedFight, FireballFight und Bridge nutzen feste Varianten von Highlands und erfordern zwei Seiten.
-- `/obsidian party invite Alex` und `/obsidian party accept` bilden eine Gruppe. Der Leiter startet mit `/obsidian party split classic`, `/obsidian party ffa combo` oder `/obsidian party 2v2 nodebuff`.
-- Mit `/obsidian hide` blendest du Spieler in der Lobby aus. `/obsidian spectate Alex` und `/obsidian leave` starten und beenden das Zuschauen.
-- `/obsidian profile`, `/obsidian history` und `/obsidian top classic` zeigen Statistik, letzte Duelle und Rangliste. Mehr als zwei Teilnehmer werden nicht individuell gewertet. `/obsidian rematch` fordert den letzten Gegner ohne Elo-Einsatz heraus.
+Mit `/duel Alex` wählst du ein Kit. Der Gegner klickt im Chat auf Annehmen oder schreibt `/duel accept <Name>`. Mit `/msg Alex Text`, `/reply Text` und `/party chat Text` schreibst du privat. `/tag star` wählt einen Namenszusatz, `/trend classic` zeigt den Verlauf, `/replay last` startet die letzte Aufzeichnung.
+
+- `/ranked classic` und `/unranked classic` nutzen getrennte Warteschlangen. Nur Ranked-1v1 verändert die Elo pro Kit ab 1000 Punkten.
+- Mit `/vote Ember` stimmst du vor der Paarung ab. Bei Gleichstand entscheidet der Zufall. Sumo und StickFight spielen immer auf Dohyo. BedFight, FireballFight und Bridge nutzen feste Varianten von Highlands und erfordern zwei Seiten.
+- `/party invite Alex` und `/party accept` bilden eine Gruppe. Der Leiter startet mit `/party split classic`, `/party ffa combo` oder `/party 2v2 nodebuff`.
+- Mit `/hide` blendest du Spieler in der Lobby aus. `/spectate Alex` und `/leave` starten und beenden das Zuschauen.
+- `/profile`, `/history` und `/top classic` zeigen Statistik, letzte Duelle und Rangliste. Mehr als zwei Teilnehmer werden nicht individuell gewertet. `/rematch` fordert den letzten Gegner ohne Elo-Einsatz heraus.
 - Operatoren abonnieren mit `/obsidian alerts` Hinweise. Diese lösen keine automatischen Strafen aus.
 
 Bis zu 32 Matches erhalten eigene temporäre Arenen. Nach drei Sekunden Countdown beginnt das Duell. Nach zehn Minuten endet es automatisch. Ein Disconnect zählt als Aufgabe. Vor dem Duell vorhandene Gegenstände, Position, Leben und XP werden wiederhergestellt. Die temporären Kits bleiben in der Arena.
@@ -73,19 +75,19 @@ Die ersten fünf gewerteten Duelle pro Kit sind Platzierungsspiele. Die Suche be
 
 | Befehl | Wirkung |
 | --- | --- |
-| `/obsidian queue ping 120` | Begrenzt den gegnerischen Ping in Ranked auf 120 ms. Mit 0 deaktivieren. |
-| `/obsidian queue region eu` | Beschränkt die Suche auf denselben Regionsnamen oder `any`. Das ändert den Standort des Servers nicht. |
-| `/obsidian queue status` | Zeigt die bisherige und die geschätzte restliche Wartezeit. |
-| `/obsidian result` | Öffnet die Auswertung des letzten Duells. |
-| `/obsidian season` und `/obsidian rewards` | Zeigen die laufende Saison und verdiente Titel. |
+| `/queue ping 120` | Begrenzt den gegnerischen Ping in Ranked auf 120 ms. Mit 0 deaktivieren. |
+| `/queue region eu` | Beschränkt die Suche auf denselben Regionsnamen oder `any`. Das ändert den Standort des Servers nicht. |
+| `/queue status` | Zeigt die bisherige und die geschätzte restliche Wartezeit. |
+| `/result` | Öffnet die Auswertung des letzten Duells. |
+| `/season` und `/rewards` | Zeigen die laufende Saison und verdiente Titel. |
 
 Für einen Saisonwechsel müssen alle Arenen und Warteschlangen leer sein. Erstelle zuerst mit `obsidian backup` eine Sicherung. Der Konsolenbefehl `obsidian season next` archiviert die Statistiken und setzt jedes Kit auf 1.000 Elo zurück. Pro Spieler gibt es einen Titel für das höchstbewertete Kit mit mindestens fünf gewerteten Duellen.
 
 ### Freunde und Einstellungen
 
-Mit `/obsidian friend add Alex` sendest du dem eingeloggten Spieler Alex eine Anfrage. Alex kann mit `/obsidian friend accept <Name>` zustimmen oder mit `/obsidian friend deny <Name>` ablehnen. `/obsidian friends` zeigt Freunde und offene Anfragen. Zum Entfernen dient `/obsidian friend remove Alex`.
+Mit `/friend add Alex` sendest du dem eingeloggten Spieler Alex eine Anfrage. Alex kann mit `/friend accept <Name>` zustimmen oder mit `/friend deny <Name>` ablehnen. `/friends` zeigt Freunde und offene Anfragen. Zum Entfernen dient `/friend remove Alex`.
 
-Mit `/obsidian settings particles off` blendest du Partikel aus. Für `scoreboard`, `requests` und `portals` gelten ebenfalls `on` und `off`. Mit `/obsidian effect hearts` wählst du einen Effekt für Kills. Weitere Werte sind `spark`, `portal`, `cloud` und `none`.
+Mit `/settings particles off` blendest du Partikel aus. Für `scoreboard`, `requests` und `portals` gelten ebenfalls `on` und `off`. Mit `/effect hearts` wählst du einen Effekt für Kills. Weitere Werte sind `spark`, `portal`, `cloud` und `none`.
 
 ### Practice Lab
 
@@ -97,16 +99,16 @@ Lass den Tab bei einer Aufnahme sichtbar, damit keine Messlücken entstehen. Ein
 
 | Befehl | Wirkung |
 | --- | --- |
-| `/obsidian help`, `stats`, `version`, `ping` | Öffentlich. Auch bei allen folgenden Kurzformen steht `/obsidian` vor dem Befehl. |
+| `/obsidian help`, `stats`, `version`, `ping` | Öffentliche Befehle und Practice funktionieren direkt. Für die folgenden Admin-Befehle gilt der Präfix `/obsidian`. |
 | `performance`, `worlds`, `entities`, `plugins` | Diagnose für Operatoren |
 | `debug movement`, `debug damage`, `debug packets` | Diagnose umschalten |
-| `combat`, `combat profile legacy` | Werte anzeigen oder Profil wählen. Auch `default` und `combo` sind verfügbar. |
+| `combat`, `combat profile legacy` | Werte anzeigen oder Profil wählen. `default` lädt die globale Konfiguration. |
 | `combat knockback horizontal 0.4` | Rückstoß ändern. Weitere Optionen sind `vertical` und `sprint`. |
 | `combat reach 3.0` | Reichweite von 1 bis 6 Blöcken einstellen |
 | `combat debug`, `hitbox debug` | Trefferprotokoll bzw. Trefferboxen einblenden |
 | `reload` | Konfiguration, Zugriff und Plugins neu laden. Temporäre Kampfwerte verfallen. |
 
-Kampfwerte per Befehl gelten in der aktuellen Welt bis zum Reload oder Neustart. Dauerhafte Einstellungen stehen unter `[combat]` beziehungsweise `[instances.NAME]`. Der Server prüft Bodenkontakt und Fallhöhe. Ein normaler Sprung über eine Kante von zwei oder drei Blöcken bleibt schadensfrei. Vier Blöcke kosten im Test einen Lebenspunkt.
+Kampfwerte per Befehl gelten für alle Welten und Kits bis zum Reload oder Neustart. Dauerhafte Einstellungen stehen unter `[combat]`. Der Server prüft Bodenkontakt und Fallhöhe. Ein normaler Sprung über eine Kante von zwei oder drei Blöcken bleibt schadensfrei. Vier Blöcke kosten im Test einen Lebenspunkt.
 
 ## Serverkonsole
 

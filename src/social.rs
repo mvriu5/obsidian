@@ -26,6 +26,10 @@ pub(super) struct Settings {
     pub(super) scoreboard: bool,
     pub(super) requests: bool,
     pub(super) portals: bool,
+    pub(super) messages: bool,
+    pub(super) badge: &'static str,
+    reply: Option<i32>,
+    last_message: Option<u64>,
     pub(super) effect: &'static str,
 }
 
@@ -37,10 +41,27 @@ impl Default for Settings {
             requests: true,
             portals: true,
             effect: "spark",
+            messages: true,
+            badge: "none",
+            reply: None,
+            last_message: None,
         }
     }
 }
 
+pub(super) const TAGS: [(&str, &str); 5] = [
+    ("none", ""),
+    ("star", "§6★ §r"),
+    ("moon", "§d☾ §r"),
+    ("gem", "§b◆ §r"),
+    ("heart", "§c♥ §r"),
+];
+pub(super) fn tag(s: Settings) -> &'static str {
+    TAGS.iter().find(|t| t.0 == s.badge).map_or("", |t| t.1)
+}
+fn badge(name: &str) -> Option<&'static str> {
+    TAGS.iter().find(|t| t.0 == name).map(|t| t.0)
+}
 const EFFECTS: [&str; 5] = ["none", "hearts", "portal", "spark", "cloud"];
 fn effect_name(s: &str) -> Option<&'static str> {
     EFFECTS.into_iter().find(|&v| v == s)
@@ -55,13 +76,31 @@ fn open() -> rusqlite::Result<Connection> {
 
 fn register(db: &Connection, key: &str, name: &str) -> rusqlite::Result<Settings> {
     db.execute_batch(SCHEMA)?;
+    for (field, sql) in [
+        (
+            "badge",
+            "ALTER TABLE social_profiles ADD COLUMN badge TEXT NOT NULL DEFAULT 'none'",
+        ),
+        (
+            "messages",
+            "ALTER TABLE social_profiles ADD COLUMN messages INTEGER NOT NULL DEFAULT 1",
+        ),
+    ] {
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('social_profiles') WHERE name=?)",
+            [field],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch(sql)?;
+        }
+    }
     db.execute(
         "INSERT INTO social_profiles(profile,name) VALUES(?1,?2)
         ON CONFLICT(profile) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",
         [key, name],
     )?;
     db.query_row(
-        "SELECT particles,scoreboard,requests,portals,effect FROM social_profiles WHERE profile=?",
+        "SELECT particles,scoreboard,requests,portals,effect,badge,messages FROM social_profiles WHERE profile=?",
         [key],
         |r| {
             Ok(Settings {
@@ -69,7 +108,7 @@ fn register(db: &Connection, key: &str, name: &str) -> rusqlite::Result<Settings
                 scoreboard: r.get(1)?,
                 requests: r.get(2)?,
                 portals: r.get(3)?,
-                effect: effect_name(&r.get::<_, String>(4)?).unwrap_or("none"),
+                badge:badge(&r.get::<_,String>(5)?).unwrap_or("none"),messages:r.get(6)?,reply:None,last_message:None, effect: effect_name(&r.get::<_, String>(4)?).unwrap_or("none"),
             })
         },
     )
@@ -83,8 +122,8 @@ pub(super) fn load(a: &mut Player) {
 }
 
 fn save(c: &Connection, key: &str, s: Settings) -> rusqlite::Result<()> {
-    let n=c.execute("UPDATE social_profiles SET particles=?,scoreboard=?,requests=?,portals=?,effect=? WHERE profile=?",
-        params![s.particles,s.scoreboard,s.requests,s.portals,s.effect,key])?;
+    let n=c.execute("UPDATE social_profiles SET particles=?,scoreboard=?,requests=?,portals=?,effect=?,badge=?,messages=? WHERE profile=?",
+        params![s.particles,s.scoreboard,s.requests,s.portals,s.effect,s.badge,s.messages,key])?;
     if n == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
@@ -152,6 +191,13 @@ fn resolve(c: &Connection, me: &str, action: &str, name: &str) -> rusqlite::Resu
 fn change(a: &mut Player, c: &Connection, words: &[&str]) -> rusqlite::Result<String> {
     let mut s = a.social;
     match words {
+        ["tag", name] => {
+            let Some(value) = badge(name) else {
+                return Ok("/tag none|star|moon|gem|heart".into());
+            };
+            s.badge = value;
+        }
+        ["tag", ..] => return Ok("/tag none|star|moon|gem|heart".into()),
         ["effect", name] => {
             let Some(name) = effect_name(name) else {
                 return Ok("Effekte • none, hearts, spark, portal, cloud".into());
@@ -161,29 +207,57 @@ fn change(a: &mut Player, c: &Connection, words: &[&str]) -> rusqlite::Result<St
         ["settings", option, value @ ("on" | "off")] => {
             let active = *value == "on";
             match *option {
+                "messages" => s.messages = active,
                 "particles" => s.particles = active,
                 "scoreboard" => s.scoreboard = active,
                 "requests" => s.requests = active,
                 "portals" => s.portals = active,
-                _ => return Ok("Optionen • particles, scoreboard, requests, portals".into()),
+                _ => {
+                    return Ok(
+                        "Optionen • particles, scoreboard, requests, portals, messages".into(),
+                    );
+                }
             }
         }
         ["effect", ..] => {
             return Ok(format!(
-                "Kill-Effekt {} • /obsidian effect none|hearts|spark|portal|cloud",
+                "Effekt nach einem Sieg · {}\n/effect none|hearts|spark|portal|cloud",
                 s.effect
             ));
         }
         _ => {
             return Ok(format!(
-                "Einstellungen • /obsidian settings particles|scoreboard|requests|portals on|off • Effekt {}",
+                "Einstellungen · Effekt {}\n/settings <Option> on|off\nOptionen · particles, scoreboard, requests, portals, messages",
                 s.effect
             ));
         }
     }
     save(c, &a.key(), s)?;
     a.social = s;
-    Ok(format!("Gespeichert • {}", words.join(" ")))
+    let change = match words {
+        ["settings", option, value] => {
+            let label = match *option {
+                "messages" => "Privatnachrichten",
+                "particles" => "Partikel",
+                "scoreboard" => "Scoreboard",
+                "requests" => "Freundschaftsanfragen",
+                "portals" => "Portale",
+                _ => unreachable!(),
+            };
+            format!(
+                "{label} {}",
+                if *value == "on" {
+                    "aktiviert"
+                } else {
+                    "deaktiviert"
+                }
+            )
+        }
+        ["effect", name] => format!("Siegeffekt · {name}"),
+        ["tag", name] => format!("Abzeichen · {name}"),
+        _ => unreachable!(),
+    };
+    Ok(format!("Gespeichert · {change}"))
 }
 
 fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result<String> {
@@ -191,7 +265,7 @@ fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result
     let me = players[i].key();
     let sender = players[i].name.clone();
     let (other, reply, note) = match words {
-        ["settings" | "effect", ..] => return change(&mut players[i], &c, words),
+        ["settings" | "effect" | "tag", ..] => return change(&mut players[i], &c, words),
         ["friend" | "friends"] | ["friend" | "friends", "list"] => {
             let accepted = names(&c, &me, true)?;
             let pending = names(&c, &me, false)?;
@@ -203,7 +277,7 @@ fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result
                 }
             };
             return Ok(format!(
-                "Freunde • {}\nAnfragen • {}\n/obsidian friend add|accept|deny|remove <Name>",
+                "Freunde · {}\nAnfragen · {}\n/friend add|accept|deny|remove <Name>",
                 list(accepted),
                 list(pending)
             ));
@@ -222,7 +296,9 @@ fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result
             (
                 other,
                 "Anfrage gesendet.",
-                format!("{sender} möchte dich hinzufügen. /obsidian friend accept {sender}"),
+                format!(
+                    "{sender} möchte dich als Freund hinzufügen.\n/friend accept {sender} · /friend deny {sender}"
+                ),
             )
         }
         [_, action @ ("accept" | "deny" | "remove"), name] => {
@@ -239,7 +315,7 @@ fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result
                 _ => return Ok("Freundschaft beendet.".into()),
             }
         }
-        _ => return Ok("/obsidian friend add|accept|deny|remove <Name>".into()),
+        _ => return Ok("/friend add|accept|deny|remove <Name>".into()),
     };
     if let Some(b) = players.iter_mut().find(|a| !a.closed && a.key() == other) {
         b.chat(&note);
@@ -247,10 +323,104 @@ fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result
     Ok(reply.into())
 }
 
-pub(super) fn command(players: &mut [Player], actor: i32, line: &str) -> bool {
+fn send(players: &mut [Player], i: usize, words: &[&str], rt: &super::Runtime) {
+    let actor = players[i].id;
+    if players[i]
+        .social
+        .last_message
+        .is_some_and(|t| rt.practice_time.saturating_sub(t) < 6)
+    {
+        return;
+    }
+    players[i].social.last_message = Some(rt.practice_time);
+    if let Some(reason) = rt.moderation.mute(&players[i]) {
+        players[i].chat(&reason);
+        return;
+    }
+    let party = if words.first() == Some(&"party") {
+        rt.practice.party_members(actor)
+    } else {
+        &[]
+    };
+    deliver(players, i, words, party)
+}
+
+fn deliver(players: &mut [Player], i: usize, words: &[&str], party: &[i32]) {
+    let actor = players[i].id;
+    let (target, body) = match words {
+        ["msg", name, body @ ..] => (
+            Some(
+                players
+                    .iter()
+                    .position(|p| p.name.eq_ignore_ascii_case(name) && p.ready && !p.closed),
+            ),
+            body,
+        ),
+        ["reply", body @ ..] => (
+            Some(
+                players
+                    .iter()
+                    .position(|p| Some(p.id) == players[i].social.reply && p.ready && !p.closed),
+            ),
+            body,
+        ),
+        ["party", "chat", body @ ..] if !party.is_empty() => (None, body),
+        ["party", "chat", ..] => {
+            players[i].chat("Du bist in keiner Party.");
+            return;
+        }
+        _ => {
+            players[i].chat("/msg <Name> <Nachricht> · /reply <Nachricht>");
+            return;
+        }
+    };
+    let text = body.join(" ");
+    if text.is_empty()
+        || text.chars().count() > 256
+        || text.chars().any(|c| c == '§' || c.is_control())
+    {
+        players[i].chat("Nachricht mit 1–256 Zeichen ohne Formatcodes eingeben.");
+        return;
+    }
+    let from = players[i].name.clone();
+    if let Some(to) = target {
+        let Some(j) = to.filter(|&j| j != i) else {
+            players[i].chat("Kein erreichbarer Gesprächspartner.");
+            return;
+        };
+        if !players[j].social.messages || !players[i].social.messages {
+            players[i].chat("Privatnachrichten sind deaktiviert.");
+            return;
+        }
+        let recipient = players[j].name.clone();
+        players[i].social.reply = Some(players[j].id);
+        players[j].social.reply = Some(actor);
+        players[i].emit(ui::private_chat(&recipient, true, &text));
+        players[j].emit(ui::private_chat(&from, false, &text));
+    } else {
+        let packet = ui::party_chat(&from, &text);
+        for p in players
+            .iter_mut()
+            .filter(|p| p.ready && !p.closed && party.contains(&p.id))
+        {
+            p.emit(packet.clone());
+        }
+    }
+}
+pub(super) fn command(players: &mut [Player], actor: i32, line: &str, rt: &super::Runtime) -> bool {
     if !matches!(
         line.split_whitespace().next(),
-        Some("friend" | "friends" | "settings" | "effect")
+        Some(
+            "friend"
+                | "friends"
+                | "settings"
+                | "effect"
+                | "tag"
+                | "msg"
+                | "reply"
+                | "party"
+                | "trend"
+        )
     ) {
         return false;
     }
@@ -258,6 +428,29 @@ pub(super) fn command(players: &mut [Player], actor: i32, line: &str) -> bool {
         return true;
     };
     let words = line.split_whitespace().collect::<Vec<_>>();
+    match words.as_slice() {
+        ["party", "chat", ..] | ["msg" | "reply", ..] => {
+            send(players, i, &words, rt);
+            return true;
+        }
+        ["party", ..] => return false,
+        ["trend", args @ ..] => {
+            let kit = match args {
+                [] => Some(None),
+                [name] => obsidian_practice::Kit::parse(name).map(Some),
+                _ => None,
+            };
+            if let (Some(db), Some(kit)) = (rt.ratings.as_ref(), kit) {
+                for line in db.trend(&players[i].key(), kit) {
+                    players[i].chat(&line);
+                }
+            } else {
+                players[i].chat("/trend [Kit]");
+            }
+            return true;
+        }
+        _ => {}
+    }
     match execute(players, i, &words) {
         Ok(reply) => {
             for msg in reply.lines() {
@@ -307,6 +500,32 @@ pub(super) fn kill(players: &mut [Player], killer: i32, victim: i32) {
 mod tests {
     use super::*;
     #[test]
+    fn messages_respect_privacy_and_membership() {
+        let mut receivers = Vec::new();
+        let mut players: Vec<_> = ["Alice", "Bob", "Eve"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let (tx, rx) = std::sync::mpsc::sync_channel(10);
+                receivers.push(rx);
+                let mut p = Player::new(i as i32 + 1, [i as u8; 16], name.into(), tx, [0.; 3]);
+                p.ready = true;
+                p
+            })
+            .collect();
+        deliver(&mut players, 0, &["msg", "bob", "Hallo", "Bob"], &[]);
+        assert_eq!(players[1].social.reply, Some(1));
+        deliver(&mut players, 1, &["reply", "Hallo"], &[]);
+        deliver(&mut players, 1, &["party", "chat", "Los"], &[1, 2]);
+        assert_eq!(receivers[0].try_iter().count(), 3);
+        assert_eq!(receivers[1].try_iter().count(), 3);
+        players[1].social.messages = false;
+        deliver(&mut players, 0, &["reply", "Hallo"], &[]);
+        assert!(receivers[1].try_recv().is_err());
+        assert!(receivers[2].try_recv().is_err());
+    }
+
+    #[test]
     fn friends_require_consent_and_can_be_removed_from_either_side() {
         let db = Connection::open_in_memory().unwrap();
         register(&db, "a", "Alice").unwrap();
@@ -342,6 +561,9 @@ mod tests {
             requests: false,
             portals: false,
             effect: "hearts",
+            badge: "heart",
+            messages: false,
+            ..Default::default()
         };
         save(&db, "b", custom).unwrap();
         assert_eq!(register(&db, "b", "Bob").unwrap(), custom);

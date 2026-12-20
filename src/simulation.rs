@@ -340,6 +340,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
     for i in 0..players.len() {
         players.swap(0, i);
         let (a, others) = players.split_first_mut().unwrap();
+        let _cost = profiler::player(a.id);
         a.step(others, rt, now);
         players.swap(0, i);
     }

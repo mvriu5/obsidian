@@ -183,7 +183,7 @@ function Tuning({combat,busy,ask}) {
       e.preventDefault()
       if(!dirty)return
       const payload=Object.fromEntries(knobs.map(([k])=>[k,Number(values[k])]))
-      ask('combat',payload,'Werte anwenden','Die Änderung gilt bis zum Neuladen für neue Matches und Welten mit Standardwerten. Laufende Kämpfe behalten ihre Werte.',()=>setDraft({}))
+      ask('combat',payload,'Werte anwenden','Die Änderung gilt sofort für alle Welten, Kits und laufenden Duelle.',()=>setDraft({}))
     }}>
       {knobs.map(([key,label])=>{
         const [min,max]=key==='reach'?[1,6]:[0,2]
@@ -194,7 +194,7 @@ function Tuning({combat,busy,ask}) {
           <input id={'ops-'+key} type="number" required min={min} max={max} step="any" value={values[key]} onChange={update}/>
         </div>
       })}
-      <small>Globale Werte bis zum nächsten Neuladen. Aktive Duelle bleiben unverändert.</small>
+      <small>Globale Werte bis zum nächsten Neuladen. Gilt auch für laufende Duelle.</small>
       <footer><button type="button" className="btn" disabled={busy||!Object.keys(draft).length} onClick={()=>setDraft({})}>Verwerfen</button>
         <button className="btn primary" disabled={busy||!dirty}>Anwenden</button></footer>
     </form>

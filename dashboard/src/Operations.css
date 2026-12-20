@@ -1,0 +1,53 @@
+.ox,.ox-stack,.ox-three,.ox-two,.ox-stats,.ox-card{display:grid;min-width:0;gap:16px;align-content:start}
+.ox{font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ox,.ox-stack,.ox-card{grid-template-columns:minmax(0,1fr)}
+.ox-stack{gap:12px}
+.ox-three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ox-two{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.ox-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.ox-card>.flex{flex-wrap:wrap}
+.ox-card>.flex>svg,.ox code,.ox-tools>svg{color:var(--accent)}
+.ox-card p,.ox-dialog p,.ox small,.ox-empty{color:var(--muted);line-height:1.6;margin:0}
+.ox small{font-size:12px}
+.ox .ox-focus{border-color:var(--accent)}
+.ox h3,.ox-dialog h3{margin:0;font:600 16px var(--display)}
+.ox-stat{display:grid;gap:6px;min-width:0}
+.ox-stat strong{font:650 clamp(18px,2vw,26px) var(--display)}
+.ox-card .ox-stat{background:#12121e;padding:14px}
+.ox-row,.ox-tools,.ox-banner,.ox-tabs,.ox-search,.ox-list button{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.ox-tools,.ox-push{margin-left:auto}
+.ox-banner{padding:14px 18px;border:1px solid #ffc06d3a;background:#ffc06d0c;color:#ffd69d;border-radius:12px}
+.ox .link{width:fit-content}
+.ox-search,.ox-input{flex:1 1 175px;min-width:0}
+.ox-stack label{display:grid;gap:7px;color:var(--muted)}
+.ox input:not([type=range]),.ox select,.ox-search,.ox-chip,.ox-tabs button,.ox-list button{background:#11111e;color:var(--text);border-radius:9px;border:1px solid var(--line);font:inherit;padding:10px 12px;max-width:100%;min-width:0}
+.ox .ox-search input[type=search]{border:0;padding:0;flex:1}
+.ox button.ox-chip:hover,.ox-tabs button:hover,.ox-list button:hover,.ox button[aria-pressed=true]:not(.btn){background:#b08cff1a;color:var(--accent);border-color:#b08cff77}
+.ox .ox-chip,.ox-tabs button{font-size:12px;padding:6px 10px}
+.ox .ox-chip{font-family:var(--mono);color:var(--accent)}
+.ox-terminal{border-radius:10px;background:#0d0e18;overflow:auto;height:clamp(240px,45vh,640px);padding:14px;font:12px/1.75 var(--mono);color:#e3defc}
+.ox-terminal>div:not(.ox-empty){display:grid;grid-template-columns:8ch 12ch 1fr;gap:12px;padding:3px 0;white-space:pre-wrap}
+.ox-terminal time{color:var(--muted)}
+.ox-empty{padding:38px 10px;text-align:center}
+.ox-list,.ox-table{overflow:auto;max-height:480px}
+.ox-list button{width:100%;text-align:left;margin-bottom:6px}
+.ox-list button span{display:grid}
+.ox-meter{margin-top:7px;background:#ffffff0b;height:6px;border-radius:5px;overflow:hidden}
+.ox-meter i{display:block;background:var(--accent);height:100%}
+.ox-dialog{padding:22px;border-radius:16px;background:var(--panel);border:1px solid var(--line);color:var(--text);width:min(420px,90vw);overflow-wrap:anywhere}
+.ox-dialog::backdrop{background:#080713bf}
+.ox-dialog p{padding:15px 0;font-size:13px}
+.ox-dialog .ox-row{justify-content:flex-end}
+.ox-table table{border-collapse:collapse;width:100%;white-space:nowrap}
+.ox-table th,.ox-table td{padding:12px 10px;text-align:right;border-bottom:1px solid var(--line)}
+.ox-table th{color:var(--muted);font-size:12px;position:sticky;top:0;background:var(--panel)}
+.ox-table :is(td,th):first-child{text-align:left}
+.ox-table th button{border:0;padding:0;color:inherit;background:none;font:inherit}
+.ox-table th button:hover{color:var(--accent)}
+.ox-track,.ox-graph{padding:12px;border-radius:10px;background-color:#12111d;background-image:linear-gradient(#ffffff09 1px,transparent 1px),linear-gradient(90deg,#ffffff09 1px,transparent 1px);background-size:24px 24px}
+.ox-track svg,.ox-track input,.ox-graph svg{display:block;width:100%;accent-color:var(--accent)}
+.ox-track svg{max-height:180px}
+.ox-graph svg{height:208px}
+@media(max-width:1100px){.ox-three{grid-template-columns:1fr}.ox-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:850px){.ox-two{grid-template-columns:minmax(0,1fr)}.ox-tools{margin-left:0}}
+@media(max-width:560px){.ox .pane{padding:14px}.ox-terminal>div:not(.ox-empty){grid-template-columns:8ch 1fr;gap:4px 10px}.ox-terminal span{grid-column:1/-1}.ox-stats{gap:8px}.ox-graph svg{height:140px}}

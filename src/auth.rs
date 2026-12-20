@@ -181,6 +181,135 @@ fn verify(data: &[u8], name: &str, claimed: [u8; 16]) -> io::Result<Vec<Property
     }
     Ok(props)
 }
+/// Cosmetic data only. Neither the name lookup nor the signed profile can
+/// replace the connection's UUID or turn an offline session into a verified one.
+pub fn offline_textures(name: &str) -> Vec<Property> {
+    use std::sync::{OnceLock, mpsc};
+    static LOOKUPS: OnceLock<Option<mpsc::SyncSender<SkinRequest>>> = OnceLock::new();
+    if !valid_skin_name(name) {
+        return vec![];
+    }
+    let Some(tx) = LOOKUPS.get_or_init(|| {
+        if std::env::var("OBSIDIAN_OFFLINE_SKINS").as_deref() != Ok("1")
+            || std::env::var_os("OBSIDIAN_STANDALONE_LAB").is_some()
+        {
+            return None;
+        }
+        let (tx, rx) = mpsc::sync_channel(8);
+        std::thread::Builder::new()
+            .name("skin-lookup".into())
+            .spawn(move || skin_worker(rx))
+            .ok()?;
+        Some(tx)
+    }) else {
+        return vec![];
+    };
+    let (reply, result) = mpsc::sync_channel(1);
+    let request = SkinRequest {
+        name: name.to_ascii_lowercase(),
+        deadline: std::time::Instant::now() + SKIN_WAIT,
+        reply,
+    };
+    if tx.try_send(request).is_err() {
+        return vec![];
+    }
+    // Only this login thread waits. No external API can stall the tick loop.
+    result.recv_timeout(SKIN_WAIT).unwrap_or_default()
+}
+
+const SKIN_WAIT: Duration = Duration::from_millis(1800);
+struct SkinRequest {
+    name: String,
+    deadline: std::time::Instant,
+    reply: std::sync::mpsc::SyncSender<Vec<Property>>,
+}
+
+fn valid_skin_name(name: &str) -> bool {
+    (3..=16).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn skin_worker(rx: std::sync::mpsc::Receiver<SkinRequest>) {
+    use std::{collections::VecDeque, time::Instant};
+    let http = ureq::AgentBuilder::new().redirects(0).build();
+    let mut cache: VecDeque<(String, Instant, Vec<Property>)> = VecDeque::new();
+    let mut attempts = VecDeque::new();
+    for req in rx {
+        let now = Instant::now();
+        if now >= req.deadline {
+            continue;
+        }
+        cache.retain(|(_, expires, _)| *expires > now);
+        if let Some((_, _, props)) = cache.iter().find(|(key, _, _)| *key == req.name) {
+            let _ = req.reply.try_send(props.clone());
+            continue;
+        }
+        // Keep bursts of arbitrary offline names from flooding public APIs.
+        while attempts
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(600))
+        {
+            attempts.pop_front();
+        }
+        if attempts.len() >= 240 {
+            continue;
+        }
+        attempts.push_back(now);
+        let props = lookup_skin(&req.name, |url| {
+            let remaining = req.deadline.checked_duration_since(Instant::now())?;
+            if remaining.is_zero() {
+                return None;
+            }
+            let response = http.get(url).timeout(remaining).call().ok()?;
+            if response.status() != 200 {
+                return None;
+            }
+            let mut bytes = vec![];
+            response
+                .into_reader()
+                .take(32769)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (bytes.len() <= 32768).then_some(bytes)
+        })
+        .unwrap_or_default();
+        let ttl = if props.is_empty() { 60 } else { 1800 };
+        if cache.len() >= 256 {
+            cache.pop_front();
+        }
+        cache.push_back((
+            req.name,
+            Instant::now() + Duration::from_secs(ttl),
+            props.clone(),
+        ));
+        let _ = req.reply.try_send(props);
+    }
+}
+
+fn lookup_skin(
+    name: &str,
+    mut fetch: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<Vec<Property>> {
+    if !valid_skin_name(name) {
+        return None;
+    }
+    let directory = fetch(&format!(
+        "https://api.minecraftservices.com/minecraft/profile/lookup/name/{name}"
+    ))?;
+    let profile: Profile = serde_json::from_slice(&directory).ok()?;
+    if !profile.name.eq_ignore_ascii_case(name)
+        || profile.id.len() != 32
+        || !profile.id.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let id = u128::from_str_radix(&profile.id, 16).ok()?.to_be_bytes();
+    let signed = fetch(&format!(
+        "https://sessionserver.mojang.com/session/minecraft/profile/{}?unsigned=false",
+        profile.id
+    ))?;
+    verify(&signed, &profile.name, id).ok()
+}
+
 impl Server {
     pub fn new() -> Self {
         Self {
@@ -398,6 +527,47 @@ mod tests {
     use super::*;
     use crate::wire::{bytes, receive, text, transmit};
     use std::{net::TcpListener, thread};
+
+    #[test]
+    fn offline_lookup_matches_canonical_profile_and_forwards_only_textures() {
+        let directory = br#"{"name":"Alex","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+        let signed = br#"{"name":"Alex","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","properties":[{"name":"textures","value":"YQ==","signature":"Yg=="},{"name":"other","value":"X"}]}"#;
+        let props = lookup_skin("alex", |url| match url {
+            "https://api.minecraftservices.com/minecraft/profile/lookup/name/alex" => {
+                Some(directory.to_vec())
+            }
+            "https://sessionserver.mojang.com/session/minecraft/profile/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?unsigned=false" => {
+                Some(signed.to_vec())
+            }
+            _ => panic!("unexpected lookup URL"),
+        });
+        assert_eq!(
+            props,
+            Some(vec![(
+                "textures".into(),
+                "YQ==".into(),
+                Some("Yg==".into())
+            )])
+        );
+    }
+
+    #[test]
+    fn offline_lookup_fails_closed_on_missing_or_inconsistent_profiles() {
+        for invalid in ["", "ab", "12345678901234567", "A/B", "A?B", "A B"] {
+            assert!(lookup_skin(invalid, |_| panic!("unexpected lookup")).is_none());
+        }
+        assert!(lookup_skin("Alex", |_| None).is_none());
+        let directory = br#"{"name":"Alex","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+        for bad in [
+            r#"{"name":"Alex","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#,
+            r#"{"name":"Steve","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+            r#"{"name":"Alex","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","properties":[{"name":"textures","value":"YQ=="}]}"#,
+            "not JSON",
+        ] {
+            let mut replies = [directory.to_vec(), bad.as_bytes().to_vec()].into_iter();
+            assert!(lookup_skin("Alex", |_| replies.next()).is_none());
+        }
+    }
 
     fn loopback() -> io::Result<(TcpStream, TcpStream)> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
