@@ -3,12 +3,14 @@ import {readFile} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {pathToFileURL} from 'node:url';
+import {snapshot} from './monitor.mjs';
 import {Lab} from './lab.mjs';
 import {Sandbox,labDashboardPort,labDashboardUrl} from './sandbox.mjs';
 
 const host='127.0.0.1', port=8765, origin='http://'+host+':'+port;
 const files=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/style.css',['style.css','text/css']]]);
 
+files.set('/series.js',['series.js','text/javascript']);
 files.set('/tools',['index.html','text/html']);
 for(const font of ['manrope','space-grotesk']) files.set('/'+font+'.woff2',['../../../dashboard/dist/'+font+'.woff2','font/woff2']);
 files.set('/atlas.js',['atlas.js','text/javascript']);
@@ -20,8 +22,10 @@ for(let i=0;i<11;i++) for(const suffix of ['','-top']) {
 }
 export function handler(lab, managed=false, standalone=false) {
   return async (req,res)=>{
-    const embed=(managed||standalone) && req.url==='/embedded';
-    const dashboardPort=standalone?labDashboardPort:Number(process.env.OBSIDIAN_DASHBOARD_PORT);
+    const bridge=(managed||standalone) && (['/series','/sandbox-series','/camera-feed'].includes(req.url));
+    const embed=bridge||((managed||standalone) && req.url==='/embedded');
+    const sandboxFrame=standalone||req.url==='/camera-feed'||req.url==='/sandbox-series';
+    const dashboardPort=sandboxFrame?labDashboardPort:Number(process.env.OBSIDIAN_DASHBOARD_PORT);
     const parent=embed?"http://127.0.0.1:"+(Number.isInteger(dashboardPort)&&dashboardPort>0&&dashboardPort<=65535?dashboardPort:8766):"'none'";
     const send=(status,value,type='application/json')=>{
       res.writeHead(status,{
@@ -38,6 +42,8 @@ export function handler(lab, managed=false, standalone=false) {
         res.writeHead(302,{Location:labDashboardUrl+'/','Cache-Control':'no-store'});
         return res.end();
       }
+      if(req.method==='GET' && bridge)
+        return send(200,'<!doctype html><body data-parent="'+parent+'"><script src="/series.js"></script></body>','text/html');
       if(req.method==='GET' && embed) {
         const html=await readFile(new URL('./public/index.html',import.meta.url),'utf8');
         return send(200,html.replace('<body>','<body class="embedded">'),'text/html');
@@ -47,6 +53,12 @@ export function handler(lab, managed=false, standalone=false) {
         return send(200,await readFile(new URL('./public/'+file,import.meta.url)),type);
       }
       if(req.headers['x-lab']!=='1') return send(403,{error:'Lab-Header fehlt.'});
+      if(req.method==='GET' && req.url==='/api/camera'){
+        const {players,guests}=snapshot(lab.players.values());
+        return send(200,[...players,...guests].filter(p=>p.arena));
+      }
+      if(req.method==='GET' && req.url==='/api/series')
+        return send(200,{run:lab.run,ready:lab.server.ready,manual:lab.run?.running?0:lab.players.size});
       if(req.method==='GET' && req.url==='/api/state') return send(200,lab.state());
       if(req.method!=='POST' || req.url!=='/api/action') return send(404,{error:'Unbekannter Pfad.'});
       if(req.headers.origin!==origin || req.headers['content-type']!=='application/json')
@@ -94,7 +106,7 @@ async function launch() {
     web.listen(port,host);
     await once(web,'listening');
     if(closing) return;
-    await sandbox.start(text=>lab.log(text),stop,standalone);
+    await sandbox.start(text=>lab.log(text),stop,standalone||managed);
     if(closing) return;
     timer=setInterval(()=>lab.tick(),50);
     if(managed) console.log('OBSIDIAN_LAB_READY');

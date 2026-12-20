@@ -55,7 +55,8 @@ function controls(){
   $('connection').className=demo?'demo':ready()?'live':'';
   $('demoExit').hidden=!demo;
   $('copy').hidden=demo;
-  $('addOpen').hidden=$('runOpen').hidden=demo||!!running;
+  $('addOpen').hidden=demo||!!running;
+  $('runOpen').hidden=demo||!!running||location.pathname==='/tools';
   $('addOpen').disabled=$('runOpen').disabled=busy||!ready();
   $('stop').hidden=!running;$('stop').disabled=busy||!ready();
   $('clear').hidden=demo||running||!state.players.length;

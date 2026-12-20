@@ -212,7 +212,7 @@ export default function Players({data,act,go,focusId}){
               <option value="name">Name A–Z</option><option value="ping">Ping ↓</option><option value="elo">Elo ↓</option><option value="hp">Leben ↓</option>
             </select>
           </div>
-          <div className="plr-stage">{stages.map(([key,title])=><button key={key} aria-pressed={filter===key} onClick={()=>{choose(key);change()}}>{title} <small>{players.filter(p=>matches(p,key)).length}</small></button>)}</div>
+          <div className="plr-stage">{data.labRunning&&<a className="btn" href="http://127.0.0.1:8765/tools" target="_blank" rel="noreferrer">Testspieler ↗</a>}{stages.map(([key,title])=><button key={key} aria-pressed={filter===key} onClick={()=>{choose(key);change()}}>{title} <small>{players.filter(p=>matches(p,key)).length}</small></button>)}</div>
           {visible.map(p=><button key={p.id} className="plr-row" aria-pressed={p.id===player?.id} onClick={()=>select(p.id)}>
             <Head name={p.name} size={35}/>
             <span className="plr-who"><b>{p.name}{p.admin&&<Crown size={13} color="#f4cb73" aria-label="Admin"/>}</b><small>{p.world}{p.kit?' · '+p.kit:''}</small></span>

@@ -30,7 +30,7 @@ Start Obsidian and open [the local dashboard](http://127.0.0.1:8766/). The Rust 
 
 - Inspect live matches, positions, combat stats, queues and player inventories. Cancel a match or moderate access.
 - Manage worlds, broadcast messages, tune combat, save, back up or stop the server. Review recent events and two minutes of process and tick metrics.
-- Open **Practice Lab** to launch the optional isolated test environment with Node.js 22+. Close a standalone Lab first. Starting Obsidian alone does not launch test players.
+- Use **Test starten** in the header to launch the optional isolated test environment with Node.js 22+. Close a standalone Lab first. Starting Obsidian alone does not launch test players.
 
 The dashboard binds to IPv4 loopback only. Local users and processes can administer the server without a password. Do not expose it through a proxy or tunnel. Set `dashboard_port = 0` under `[network]` in obsidian.toml to disable it on restart.
 
@@ -43,7 +43,7 @@ For UI changes, run `npm ci` and `npm run build` in `dashboard/`, commit the upd
 On Windows, install Node.js 22+ and place `obsidian-0.30.exe` in the project root. For a source checkout, build with `cargo build --release --locked` and copy `target/release/obsidian.exe` there under that name.
 
 1. Run **Start-Lab.cmd** to start the dashboard at `http://127.0.0.1:8767` and an empty test server in a separate temporary directory.
-2. Add clients and start matches from the dashboard. To participate directly, connect to `127.0.0.1:25566`. The online authentication test uses the same port, so run these tools separately.
+2. Use **Test starten** to plan a series. A global banner shows progress and offers a stop button. Open a match and select **3D-Kamera** for the live view. Manual controls and replay tools are under **Spieler → Testspieler**. To participate directly, connect to `127.0.0.1:25566`. The online authentication test uses the same port, so run these tools separately.
 3. Press **Ctrl+C** in the Lab console to stop both processes.
 
 Record a clip with the dashboard tab visible. Replay shows sampled positions, metrics and events. Hidden tabs can leave gaps, and live matches continue during playback. Exported clips contain player names and log excerpts.

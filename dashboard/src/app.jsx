@@ -1,19 +1,19 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Activity,ChartNoAxesCombined,Check,ChevronRight,Clock3,Copy,Cpu,Database,FlaskConical,Globe2,LayoutDashboard,MemoryStick,Menu,Radio,Server as Machine,ShieldCheck,SlidersHorizontal,Swords,Terminal,Users,X,ArrowRight,ArrowUpRight,TriangleAlert,Layers} from 'lucide-react'
+import {Activity,ChartNoAxesCombined,Check,ChevronRight,Clock3,Copy,Cpu,Database,Globe2,LayoutDashboard,MemoryStick,Menu,Radio,Server as Machine,ShieldCheck,SlidersHorizontal,Swords,Terminal,Users,X,ArrowRight,ArrowUpRight,TriangleAlert,Layers} from 'lucide-react'
 import './app.css'
 import {Skyline,Mark} from './Identity'
 import {Spotlight} from './Spotlight'
 import Matches from './Matches'
 import Players from './Players'
-import Lab from './Lab'
+import Series from './Series'
 import {Practice,Worlds,Server} from './Server'
 import {Head} from './Head'
 
 const pages={
  home:['Übersicht',LayoutDashboard,Overview],matches:['Matches',Swords,Matches],players:['Spieler',Users,Players],
  practice:['Practice',SlidersHorizontal,Practice],worlds:['Welten',Globe2,Worlds],server:['Server',Machine,Server],
- performance:['Performance',ChartNoAxesCombined,Performance],events:['Ereignisse',Terminal,Events],lab:['Practice Lab',FlaskConical,Lab]
+ performance:['Performance',ChartNoAxesCombined,Performance],events:['Ereignisse',Terminal,Events]
 }
 const series={
  tps:['TPS','',Activity,'#6be4b7',20],mspt:['Tickdauer','ms',Clock3,'#bb9bff',1],cpu:['CPU','%',Cpu,'#89beff',1],ram:['RAM','MiB',MemoryStick,'#f3b2cc',1],players:['Spieler','',Users,'#b397fa',1],packets:['Pakete','/s',Radio,'#ff92ab',1]
@@ -140,21 +140,20 @@ function App(){
  <aside className="rail">
  <div className="logo"><Mark/><span>Obsidian<small>{data.standaloneLab?"Practice Lab":"Server Console"}</small></span></div>
  <nav>{Object.entries(pages).map(([k,[label,Icon]])=><React.Fragment key={k}>
- {['home','practice','performance','lab'].includes(k)&&<small>{{home:'Monitor',practice:'Verwaltung',performance:'System',lab:'Entwicklung'}[k]}</small>}
- <button aria-current={key===k?'page':undefined} onClick={()=>go(k)}><Icon size={18}/>{label}{k==='matches'&&<span>{data.matches.length}</span>}{k==='players'&&<span>{data.players.length}</span>}{k==='lab'&&data.labRunning&&<i className="dot"/>}</button>
+ {['home','practice','performance'].includes(k)&&<small>{{home:'Monitor',practice:'Verwaltung',performance:'System'}[k]}</small>}
+ <button aria-current={key===k?'page':undefined} onClick={()=>go(k)}><Icon size={18}/>{label}{k==='matches'&&<span>{data.matches.length}</span>}{k==='players'&&<span>{data.players.length}</span>}</button>
  </React.Fragment>)}</nav>
  <Skyline/><div className="railfoot"><ShieldCheck size={16}/> {data.standaloneLab?'Testserver · lokal':'Nur lokal'} <small>v{data.version}</small></div>
  </aside>
  <main className="workspace">
- <header className="top"><button className="hamb" onClick={()=>setMenu(true)} aria-label="Navigation"><Menu size={21}/></button>
- <div><h1>{title}</h1>{data.standaloneLab&&key!=="lab"&&<button className="labShortcut" onClick={()=>go("lab")}><FlaskConical size={15}/>Lab</button>}<span>{data.standaloneLab?'Testserver':data.season||'Obsidian'} <i/> Java 26.4.1</span></div>
+ <Series data={data} act={act} offline={offline} go={go}>{testButton=><header className="top"><button className="hamb" onClick={()=>setMenu(true)} aria-label="Navigation"><Menu size={21}/></button>
+ <div><h1>{title}</h1>{testButton}<span>{data.standaloneLab?'Testserver':data.season||'Obsidian'} <i/> Java 26.4.1</span></div>
  <span className="uptime"><Clock3 size={15}/>{duration(data.uptime)}</span>
  <button className="addr" title="Port kopieren" onClick={()=>navigator.clipboard.writeText(String(data.port)).then(()=>notify('Port kopiert.'),()=>notify('Kopieren fehlgeschlagen.',true))}><Machine size={15}/> Port {data.port}<Copy size={13}/></button>
- <span className={'state '+(offline?'off':'')}><i className="dot"/>{offline?'Getrennt':'Online'}</span></header>
+ <span className={'state '+(offline?'off':'')}><i className="dot"/>{offline?'Getrennt':'Online'}</span></header>}</Series>
  {offline&&<div className="warning" role="alert">Verbindung unterbrochen. Letzter Stand sichtbar, Aktionen gesperrt.</div>}
  <div className="view" inert={offline||undefined}>
- {key!=='lab'&&<Page key={key} {...props}/>}
- {(key==='lab'||data.labRunning)&&<div hidden={key!=='lab'}><Lab {...props}/></div>}
+ <Page key={key} {...props}/>
  </div>
  </main>
  {pending&&!toast&&<div className="toast">Wird ausgeführt …</div>}

@@ -16,7 +16,7 @@ Nach dem Start über Start.cmd ist die [lokale Verwaltung](http://127.0.0.1:8766
 
 Das Dashboard ist in der EXE enthalten. Lokale Benutzer und Programme können ohne Passwort auf die Verwaltung zugreifen. Gib den Port nicht über einen Tunnel oder Proxy frei. Mit `dashboard_port = 0` unter `[network]` deaktivierst du die Oberfläche beim nächsten Start.
 
-Nur das optionale Practice Lab benötigt Node.js ab Version 22. Beende ein separat geöffnetes Lab zuerst. Die Testumgebung läuft getrennt auf Port 25566 und wird erst über den Lab-Menüpunkt gestartet. Beim normalen Serverstart werden keine Testspieler verbunden.
+Nur das optionale Practice Lab benötigt Node.js ab Version 22. Beende ein separat geöffnetes Lab zuerst. Die Testumgebung läuft getrennt auf Port 25566 und wird erst über **Test starten** im Kopfbereich gestartet. Beim normalen Serverstart werden keine Testspieler verbunden.
 
 ## Astral Court
 
@@ -89,7 +89,7 @@ Mit `/obsidian settings particles off` blendest du Partikel aus. Für `scoreboar
 
 ### Practice Lab
 
-Das [Practice Lab](../tools/lab/README.md) benötigt Node.js 22 oder neuer und `obsidian-0.30.exe` im Projektordner. `Start-Lab.cmd` öffnet das Dashboard unter `http://127.0.0.1:8767` und startet eine leere Testinstanz in einem eigenen temporären Ordner. Füge Testspieler im Dashboard hinzu oder verbinde deinen Java-Client mit `127.0.0.1:25566`. Der Online-Test belegt denselben Port. Starte die beiden Werkzeuge getrennt.
+Das [Practice Lab](../tools/lab/README.md) benötigt Node.js 22 oder neuer und `obsidian-0.30.exe` im Projektordner. `Start-Lab.cmd` öffnet das Dashboard unter `http://127.0.0.1:8767` und startet eine leere Testinstanz in einem eigenen temporären Ordner. Starte über **Test starten** eine Serie. Das Banner zeigt den Fortschritt und ermöglicht den Abbruch. Öffne unter **Matches** ein Duell und wähle **3D-Kamera**. Ziehen dreht die Ansicht. Über die Spielerauswahl kannst du einem Kämpfer folgen. Füge einzelne Testspieler über **Spieler → Testspieler** hinzu oder verbinde deinen Java-Client mit `127.0.0.1:25566`. Der Online-Test belegt denselben Port. Starte die beiden Werkzeuge getrennt.
 
 Lass den Tab bei einer Aufnahme sichtbar, damit keine Messlücken entstehen. Ein Replay zeigt beobachtete Zustände, während die Live-Instanz weiterläuft. Exportierte Clips enthalten Spielernamen und Protokollauszüge. Mit **Strg+C** in der Lab-Konsole stoppst du Dashboard und Testinstanz.
 

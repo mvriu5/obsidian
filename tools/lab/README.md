@@ -33,9 +33,11 @@ Wähle einen Kopf oder eine Zeile in der Spielerliste. Die Detailansicht folgt d
 
 ## Einen Gegner hinzufügen
 
+Über **Test starten** im Kopfbereich planst du eine Serie. Der Fortschritt bleibt beim Seitenwechsel sichtbar. Über **Matches → Match auswählen → 3D-Kamera** kannst du ein Duell verfolgen.
+
 1. Im Projektordner **Start-Lab.cmd** öffnen. Dafür brauchst du Node.js 22 oder neuer und die mitgelieferte `obsidian-0.30.exe`. Der Starter öffnet das [Dashboard](http://127.0.0.1:8767) und eine leere lokale Testinstanz. Falls sich der Browser nicht öffnet, die Adresse manuell aufrufen.
 2. In Minecraft Java über **Direktverbindung** mit `127.0.0.1:25566` verbinden. Der normale Server auf Port 25565 wird nicht verwendet.
-3. Im Dashboard **LabNova** hinzufügen, **Kämpfen** und die automatische Annahme auswählen.
+3. Im Dashboard unter **Spieler → Testspieler** den Spieler **LabNova** hinzufügen, **Kämpfen** und die automatische Annahme auswählen.
 4. Im Spiel `/obsidian duel LabNova classic` eingeben. Alternativ im Dashboard **Unranked beitreten** auswählen und selbst mit `/obsidian queue classic` derselben Warteschlange beitreten.
 5. Mit **Aufgeben** eine laufende Partie aufgeben. **Verbindung trennen** schließt die Verbindung. Mit **Strg+C** in der Lab-Konsole den Testserver und das Dashboard beenden. Das Schließen des Browser-Tabs allein beendet die Prozesse nicht.
 

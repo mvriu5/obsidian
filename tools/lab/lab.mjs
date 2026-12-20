@@ -99,6 +99,7 @@ export class Lab {
     check(input && typeof input==='object','Ungültige Eingabe.');
     if(input.action==='stop') {
       check(this.run?.running,'Kein laufender Durchgang.');
+      if(input.started!=null) check(this.run.started===input.started,'Diese Testserie ist bereits beendet.');
       this.controller.abort();
       return;
     }

@@ -76,7 +76,7 @@ impl Lab {
         if !script.is_file() {
             return Err("tools/lab/main.mjs fehlt. Obsidian im Projektordner starten.".into());
         }
-        for port in [8765, 25566] {
+        for port in [8765, 8767, 25566] {
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(|_| {
                 format!("Port {port} ist belegt. Ein separat gestartetes Lab oder den Online-Test zuerst beenden.")
             })?;

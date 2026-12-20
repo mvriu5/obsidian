@@ -17,6 +17,10 @@ pub fn get(path: &str) -> Option<(&'static str, &'static [u8])> {
             "font/woff2",
             include_bytes!("../dashboard/dist/space-grotesk.woff2"),
         ),
+        "/camera.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../dashboard/dist/camera.js"),
+        ),
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../dashboard/dist/app.js"),
@@ -90,7 +94,14 @@ pub fn get(path: &str) -> Option<(&'static str, &'static [u8])> {
 }
 #[test]
 fn assets_are_bundled() {
-    for path in ["/", "/app.css", "/app.js", "/icon.png", "/maps/10-top.png"] {
+    for path in [
+        "/",
+        "/app.css",
+        "/app.js",
+        "/camera.js",
+        "/icon.png",
+        "/maps/10-top.png",
+    ] {
         assert!(get(path).unwrap().1.len() > 100);
     }
     assert!(get("/../obsidian.toml").is_none());

@@ -1,3 +1,4 @@
+import Camera from './Camera'
 import React, { useEffect, useState } from 'react'
 import { ArrowLeft, ChevronRight, Clock3, Eye, Heart, Map as MapIcon, Search, Swords, Trophy, X } from 'lucide-react'
 import { Head } from './Head'
@@ -85,7 +86,8 @@ function Radar({index,roster=[],m,onPlayer}){
   </div>
 }
 
-function Round({m,players,go,act}){
+function Round({m,players,go,act,sandbox}){
+  const [camera,showCamera]=useState(false)
   const [confirm,setConfirm]=useState(false)
   const [pending,setPending]=useState(false)
   const roster=m.players.map(id=>players.get(id))
@@ -102,8 +104,10 @@ function Round({m,players,go,act}){
     </div>
     <div className="om-columns">
       <div className="om-box">
+        <div className="om-tabs cameraMode">{['Karte','3D-Kamera'].map((name,i)=><button key={name} aria-pressed={camera===!!i} onClick={()=>showCamera(!!i)}>{name}</button>)}</div>
+        {camera?<Camera match={m} roster={roster} sandbox={sandbox}/>:<>
         <Radar index={m.mapIndex} roster={roster} m={m} onPlayer={onPlayer}/>
-        <footer><MapIcon size={15}/>Grundkarte · Live-Positionen und Blickrichtung</footer>
+        <footer><MapIcon size={15}/>Grundkarte · Live-Positionen und Blickrichtung</footer></>}
       </div>
       <div className="om-roster">
         {roster.map((p,i)=>!p?<div className="om-box om-offline" key={m.players[i]}>Verbindung getrennt</div>:
@@ -151,7 +155,6 @@ function Gallery({matches,onSelect,go}) {
   return <>
     {!matches.length&&<div className="om-idle"><Swords size={24}/><div>
       <strong>Derzeit läuft kein Match</strong><small>Neue Duelle erscheinen hier automatisch.</small></div>
-      <button className="btn" onClick={()=>go('lab')}>Zum Lab <ChevronRight size={16}/></button>
     </div>}
     <div className="om-gallery">{maps.map(([name],index)=>{
       const count=matches.filter(m=>m.mapIndex===index).length
@@ -184,7 +187,7 @@ export default function Matches({data,act,go,focusId}){
   if(focusId)return <section className="om-root">
     <button className="btn" onClick={back}><ArrowLeft size={16}/> Alle Matches</button>
     {focused && (selection?.id!==focused.id || selection.key===roundKey(focused))?
-      <Round key={roundKey(focused)} m={focused} players={players} go={go} act={act}/>:<div className="om-idle">Dieses Match ist beendet.</div>}
+      <Round sandbox={data.standaloneLab} key={roundKey(focused)} m={focused} players={players} go={go} act={act}/>:<div className="om-idle">Dieses Match ist beendet.</div>}
   </section>
   const filtered=matches.filter(m=>(!mode || (mode==='ranked' ? m.ranked : !m.ranked))
     &&(!kit||m.kit===kit)
