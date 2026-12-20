@@ -409,6 +409,22 @@ fn serve(stream: &mut TcpStream, server: &Shared) -> io::Result<()> {
                 None => fail(stream, (404, "Replay nicht gefunden.")),
             }
         }
+        "/api/items" => {
+            if role != Role::Admin {
+                return fail(stream, FORBIDDEN);
+            }
+            static ITEMS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+            respond(
+                stream,
+                200,
+                "application/json",
+                ITEMS.get_or_init(|| {
+                    crate::arena::dashboard_actions::items()
+                        .to_string()
+                        .into_bytes()
+                }),
+            )
+        }
         "/api/state" => {
             // After a long idle period let the game loop publish one current
             // sample before exposing player IDs or controls to a new viewer.
@@ -431,6 +447,9 @@ fn serve(stream: &mut TcpStream, server: &Shared) -> io::Result<()> {
             };
             let bytes = snapshot.bytes[role as usize].get_or_init(|| {
                 let mut state = snapshot.state.clone();
+                if role != Role::Admin {
+                    state.as_object_mut().unwrap().remove("management");
+                }
                 if role == Role::Viewer {
                     state["moderation"] = json!({"active":[],"history":[],"open":0,"staff":[]});
                     state["log"] = json!([]);

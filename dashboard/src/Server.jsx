@@ -1,3 +1,4 @@
+import {WorldStudio} from './WorldStudio'
 import React, {useMemo, useRef, useState} from 'react'
 import {
   Archive, ArrowRight, Blocks, BowArrow, Box, CircleStop, Crosshair,
@@ -149,6 +150,7 @@ export function Worlds({data,act}) {
   const taken=data.worlds.some(w=>w.name===name)||reserved(name)
   const worlds=data.worlds.filter(w=>w.name.toLowerCase().includes(search.trim().toLowerCase()))
   return <div className="ops">
+    <WorldStudio data={data} act={act}/>
     <div className="ops-toolbar">
       <label className="ops-search"><Search size={16}/><input aria-label="Welten durchsuchen" type="search" placeholder="Welt suchen" value={search} onChange={e=>setSearch(e.target.value)}/></label>
       <small>{worlds.length} von {data.worlds.length}</small>

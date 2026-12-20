@@ -124,7 +124,10 @@ pub(crate) fn watchdog() -> mpsc::Sender<()> {
                         break;
                     }
                     Some("resumed") => eprintln!("Watchdog: simulation resumed"),
-                    Some(_) => record("tick stalled for 10 seconds"),
+                    Some(_) => {
+                        crate::alerts::notify(crate::alerts::Event::Stall);
+                        record("tick stalled for 10 seconds")
+                    }
                     None => {}
                 }
             }
@@ -195,6 +198,7 @@ pub(crate) fn session() -> io::Result<Session> {
         }
     }
     if interrupted {
+        crate::alerts::notify(crate::alerts::Event::Interrupted);
         record("previous session ended without clean shutdown, checking saved checkpoint")
     }
     file.set_len(0)?;

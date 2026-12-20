@@ -25,6 +25,51 @@ Der Prozess schreibt Fortschritt und Serverwerte nach stderr, ein JSON-Ergebnis 
 
 Der nächste Login beginnt frühestens nach dem vorherigen Weltbeitritt. Bei 500 Clients kann allein der Aufbau mehrere Minuten dauern. Der Server meldet seine ersten TPS nach fünf Sekunden. Deshalb dauert der Vorlauf mindestens rund 5,2 Sekunden. Die Sichtweite ist auf drei Chunks und die Kompressionsschwelle auf 256 Bytes festgelegt.
 
+## Reproduzierbare Benchmark-Reihe
+
+`tools/benchmark.mjs` plant und prüft die Messungen offline. Diese Befehle starten keinen Server.
+
+```powershell
+node tools/benchmark.mjs --plan --suite all
+node tools/benchmark.mjs --self-test
+node tools/soak.mjs --self-test
+node tools/regression.mjs --self-test
+```
+
+Erst `--run` startet eine Messung. Die folgenden Beispiele sind Alternativen. `matrix` ist die Voreinstellung. Sie umfasst 25, 50, 100, 250 und 500 Clients für jeweils drei Minuten. `soak` misst 100 Clients über drei Stunden. `all` kombiniert beides. Für eine einzelne Stufe unterstützt `matrix` die Option `--clients`.
+
+```powershell
+node tools/benchmark.mjs --run .\target\release\obsidian.exe --clients 25
+node tools/benchmark.mjs --run .\target\release\obsidian.exe --suite matrix
+node tools/benchmark.mjs --run .\target\release\obsidian.exe --suite soak
+```
+
+Jede Stufe startet einen eigenen Server in einer neuen temporären Welt. Alle Clients befinden sich im selben Sichtbereich, mit reproduzierbaren UUIDs, zwei Rotationen pro Sekunde, Sichtweite 3 und Kompressionsschwelle 256. Die Clients verbinden sich nacheinander mit jeweils 120 ms Pause nach dem Login. Nach dem letzten Login folgen 6,5 Sekunden Aufwärmzeit. Die Reihe läuft seriell und bricht bei Fehlern ab. Bei 500 Clients kann allein die Verteilung der Bewegungen bereits den Testtreiber überlasten. Verwende einen geeigneten Testrechner und behalte die Systemauslastung im Blick.
+
+Jeder Aufruf erzeugt ein neues Verzeichnis `benchmark-*`. Darin enthält `plan.json` Angaben zur Hardware, zu Node.js und den SHA-256-Prüfsummen von Server und Treiber. Zu jeder Stufe gehören rohe Messpunkte in `soak-*.jsonl` und bei erfolgreicher Auswertung eine Zusammenfassung in `<Clients>-<Minuten>.json`. `summary.json` protokolliert abgeschlossene Stufen und den Gesamtstatus. Nur `done: true` bestätigt den vollständigen Durchlauf. Vorherige Ergebnisse bleiben erhalten. Strg+C fordert einen kontrollierten Stopp an.
+
+* **Latenz** misst je Client den Weg eines Drehsignals bis zum nächsten Beobachter im Ring über die tatsächlich übertragenen Entity- und Winkelwerte. Die kumulativen Perzentile haben 0,1 ms Auflösung bis 6.000 ms. Der Treiber behält höchstens 256 ausstehende Messungen pro Sender.
+* **CPU und RAM** beziehen sich auf den Serverprozess. CPU ist auf alle logischen Kerne normiert. Die Tabellen zeigen Stichprobenmittel und beobachtete Spitzen. `ramDeltaMiB` ist die Änderung vom ersten bis zum letzten Messpunkt.
+* **Netzwerk** zählt die Summe der über alle Client-Sockets gelesenen und geschriebenen Bytes nach dem Aufwärmen. `wireMiBps` enthält das Spielprotokoll einschließlich Kompression, ohne TCP-Header und ohne Dashboard.
+* **Tickdauer** zeigt mittlere MSPT sowie den größten beobachteten Tick und das höchste P95 der erfassten Profilerfenster. Messpunkte liegen rund zehn Sekunden auseinander. Dazwischen können Spitzen fehlen.
+* **Messqualität** gilt bei über 5 % Abweichung von der gewünschten Senderate, einem P99 der Node-Ereignisschleife über 100 ms oder weniger als 95 % zugeordneten Antworten als unzureichend. Die Reihe stoppt und markiert die Ursache. Diese Grenzen sind Kriterien für den Testaufbau und keine Kapazitätszusage.
+
+### Vergleich mit Paper
+
+Für einen Vergleich liest das Werkzeug extern erhobene Paper-Daten im selben JSONL-Format. Es startet keine Java-Instanz und setzt keine EULA-Option. Nutze dieselbe Maschine, Weltgeometrie, Sichtbarkeit, Aufwärmzeit, Last und dieselben Messfenster. Dokumentiere Java-Version, Heap, Plugins und Startparameter separat. Der Import prüft das Dateiformat und die Szenarioparameter. Die Gleichwertigkeit des externen Testaufbaus muss bei der Messung sichergestellt werden.
+
+```powershell
+node tools/benchmark.mjs --summarize .\obsidian.jsonl
+node tools/benchmark.mjs --compare .\obsidian.jsonl .\paper.jsonl
+```
+
+Die erste Zeile des Paper-Berichts enthält dieselben Konfigurationsfelder wie der Obsidian-Bericht, ergänzt um `"implementation":"Paper"` und `"build"` mit der tatsächlichen Versionskennung. Der Vergleich erwartet `scenario: "rotation-v2"`, Protokoll 779, `lobby: false`, `viewDistance: 3`, `compression: 256`, `hz: 2` sowie identische `minutes` und `clients`. Jede folgende Messzeile enthält:
+
+* `seconds` ab Messbeginn, `players`, `tps`, `mspt`, `cpu` in Prozent, `ram` in MiB, `tick.p95` und `tick.peak` in ms.
+* Kumulative Zähler `sent`, `received`, `bytes`, `corrections`, `disconnects`, `latencyMs.matched`, kumulative Perzentile `latencyMs.p50`, `latencyMs.p95`, `latencyMs.p99` und `driverLoopP99Ms`.
+
+Die letzte Zeile enthält `done: true`, `samples` mit der Anzahl der Messzeilen und `disconnects: 0`. Fehlende Daten und gescheiterte Messungen verhindern einen Vergleich. Für Vergleiche zwischen Obsidian-Versionen gibt es zusätzlich den [Regressionstest](profiler.md#version-regression-gate).
+
 ## Mehrstündiger Dauertest
 
 `node tools/soak.mjs --self-test` prüft die Messwertauswahl, Eingabegrenzen und Bewegungsdaten offline. Erst `--run` startet einen eigenen Server und lokale Clients. Ein Beispiel für zwei Stunden in der Lobby ist
@@ -33,7 +78,7 @@ Der nächste Login beginnt frühestens nach dem vorherigen Weltbeitritt. Bei 500
 node tools/soak.mjs --run .\target\release\obsidian.exe --minutes 120 --clients 10 --hz 2 --lobby
 ```
 
-Der Test erlaubt 1 bis 1.440 Minuten, 2 bis 128 Clients und 1 bis 10 Drehungen je Sekunde. Ohne `--lobby` startet er in der normalen Welt. Anlauf, Login und Aufräumen kommen zur Messzeit hinzu. Spiel und Dashboard verwenden eigene Ports auf 127.0.0.1. Die temporäre Testwelt wird nach dem Stopp entfernt. Der Prozess übernimmt keine OBSIDIAN-Umgebungsvariablen.
+Der Test erlaubt 1 bis 1.440 Minuten, 2 bis 500 Clients und 1 bis 10 Drehungen je Sekunde. Ohne `--lobby` startet er in der normalen Welt. Anlauf, Login und Aufräumen kommen zur Messzeit hinzu. Spiel und Dashboard verwenden eigene Ports auf 127.0.0.1. Die temporäre Testwelt wird nach dem Stopp entfernt. Der Prozess übernimmt keine OBSIDIAN-Umgebungsvariablen.
 
 Die Datei `soak-<Zeit>-<PID>.jsonl` im Arbeitsordner enthält die Konfiguration, etwa alle zehn Sekunden einen Messpunkt und zum Schluss den Status. `lines` und `warnings` zählen Konsolenzeilen und Zeilen mit Warnungs- oder Fehlerbegriffen kumulativ. Auch die Bewegungszähler sind kumulativ. Bedeutung der übrigen Werte siehe [Profiler](profiler.md). CPU ist hier auf die verfügbaren logischen Kerne normiert. Eine Speicherwarnung allein beendet den Lauf nicht.
 

@@ -307,6 +307,15 @@ impl Replays {
         let entries = self.catalog.lock().unwrap().clone();
         serde_json::json!(entries)
     }
+    pub(super) fn tick_for(&self, id: i32) -> Option<u64> {
+        self.recording
+            .values()
+            .find(|r| r.ids.contains(&id))?
+            .clip
+            .frames
+            .last()
+            .map(|f| f.tick)
+    }
     pub(super) fn id_for(&self, id: i32) -> Option<String> {
         self.recording
             .values()

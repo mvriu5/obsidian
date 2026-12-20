@@ -4,7 +4,7 @@
 mod hoppers;
 use super::*;
 use crate::{
-    inventory::{same, split, transfer, validate_predictions},
+    inventory::{Drag, same, split, transfer, validate_predictions},
     stack::{Item, SavedStack, Stack},
 };
 use serde::{Deserialize, Serialize};
@@ -312,6 +312,7 @@ impl Contents {
 }
 
 pub(super) struct Window {
+    drag: Option<Drag>,
     partner: Option<Key>,
     partner_seen: u64,
     generations: [u64; 2],
@@ -325,6 +326,7 @@ pub(super) struct Window {
 impl Window {
     fn new(key: Key, kind: Kind) -> Self {
         Self {
+            drag: None,
             partner: None,
             partner_seen: 0,
             generations: [0; 2],
@@ -389,6 +391,9 @@ impl Window {
     }
 
     fn sync_store(&mut self, store: &Store, inv: &Inventory) -> Vec<Packet> {
+        if self.stale(store) || self.state != inv.state_id() {
+            self.drag = None;
+        }
         if let Some(key) = &self.partner {
             self.partner_seen = store.0[key].revision;
             let c = self.joined(store);
@@ -400,6 +405,7 @@ impl Window {
 
     fn apply(&mut self, store: &mut Store, inv: &mut Inventory, request: Click, xp: i32) -> i32 {
         if !self.same_blocks(store) || self.stale(store) {
+            self.drag = None;
             // Advance the viewer's state before resync. Queued packets for the
             // previous contents must also fail once the first one was rejected.
             inv.changed();
@@ -533,13 +539,47 @@ fn pickup(cell: &mut Stack, hand: &mut Stack, right: bool, accepts: bool) {
         transfer(cell, hand, u8::MAX);
     }
 }
+fn cell_mut<'a>(c: &'a mut Contents, inv: &'a mut Inventory, slot: usize) -> &'a mut Stack {
+    let n = c.slots.len();
+    if slot < n {
+        &mut c.slots[slot]
+    } else {
+        &mut inv.player_slots_mut()[slot - n]
+    }
+}
+
 fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, xp: i32) -> i32 {
     if request.state != w.state || w.state != inv.state_id() || c.revision != w.seen {
+        w.drag = None;
         return 0;
     }
     let slot = request.slot as usize;
     let n = c.slots.len();
-    if slot >= n + 36 {
+    let mut spread = None;
+    if request.mode == 5 {
+        let target = if slot < n + 36 {
+            Some((
+                slot,
+                *cell_mut(c, inv, slot),
+                c.accepts(slot, inv.cursor().item),
+            ))
+        } else if request.slot == -999 {
+            None
+        } else {
+            w.drag = None;
+            return 0;
+        };
+        spread = Drag::update(&mut w.drag, request.button, target, inv.cursor());
+        if spread.is_none() {
+            return 0;
+        }
+    } else {
+        w.drag = None;
+    }
+    if spread.is_none() && slot >= n + 36 {
+        return 0;
+    }
+    if matches!(request.mode, 1 | 2) && !inv.cursor().is_empty() {
         return 0;
     }
     if request.mode == 2 {
@@ -579,21 +619,50 @@ fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, 
         inv.changed();
         return 0;
     }
-    if !matches!(request.mode, 0 | 1) || request.button > 1 {
+    if spread.is_none() && (!matches!(request.mode, 0 | 1 | 6) || request.button > 1) {
         return 0;
     }
     let shift = request.mode == 1;
     let before = c.slots.clone();
+    let previous_cursor = inv.cursor();
     let first = c.slots[0];
     let mut cost = 0;
-    if slot == 2 && c.kind == Kind::Anvil {
+    if let Some((slots, amount)) = spread {
+        let mut cursor = inv.cursor();
+        for i in slots {
+            transfer(&mut cursor, cell_mut(c, inv, i), amount);
+        }
+        *inv.cursor_mut() = cursor;
+    } else if request.mode == 6 {
+        let mut cursor = inv.cursor();
+        if cursor.is_empty() || !cell_mut(c, inv, slot).is_empty() {
+            return 0;
+        }
+        for full in [false, true] {
+            for index in 0..n + 36 {
+                let i = if request.button == 1 {
+                    n + 35 - index
+                } else {
+                    index
+                };
+                if i == 2 && c.kind == Kind::Anvil {
+                    continue;
+                }
+                let s = cell_mut(c, inv, i);
+                if same(*s, cursor) && (s.count == s.max_stack()) == full {
+                    transfer(s, &mut cursor, u8::MAX);
+                }
+            }
+        }
+        *inv.cursor_mut() = cursor;
+    } else if slot == 2 && c.kind == Kind::Anvil {
         let out = c.preview(w.name.as_deref());
         if out.is_empty() || xp < 7 {
             return 0;
         }
         if shift {
             let mut probe = inv.clone();
-            if !probe.insert(out).is_empty() {
+            if !probe.insert_from_container(out).is_empty() {
                 return 0;
             }
             *inv = probe;
@@ -608,7 +677,7 @@ fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, 
         cost = level_cost(xp);
     } else if shift {
         if slot < n {
-            c.slots[slot] = inv.insert(c.slots[slot]);
+            c.slots[slot] = inv.insert_from_container(c.slots[slot]);
         } else {
             let from = &mut inv.player_slots_mut()[slot - n];
             for empty in [false, true] {
@@ -623,11 +692,7 @@ fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, 
     } else {
         let mut cursor = inv.cursor();
         let allowed = c.accepts(slot, cursor.item);
-        let cell = if slot < n {
-            &mut c.slots[slot]
-        } else {
-            &mut inv.player_slots_mut()[slot - n]
-        };
+        let cell = cell_mut(c, inv, slot);
         pickup(cell, &mut cursor, request.button == 1, allowed);
         *inv.cursor_mut() = cursor;
     }
@@ -640,7 +705,9 @@ fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, 
     if c.slots != before {
         c.revision += 1;
     }
-    inv.changed();
+    if c.slots != before || inv.cursor() != previous_cursor || cost > 0 {
+        inv.changed();
+    }
     cost
 }
 impl Player {
@@ -786,6 +853,7 @@ impl Player {
         let mut cost = 0;
         let mut packets = Vec::new();
         if cancel {
+            w.drag = None;
             if kind == 19 {
                 packets.push(w.kind.screen(w.partner.is_some()));
             }
@@ -807,6 +875,11 @@ impl Player {
             };
             let request = Click::parse(r, count + 36)?;
             cost = w.apply(&mut rt.containers, &mut self.inventory, request, self.xp);
+            // Intermediate drag packets only update the gesture. Sending a
+            // complete inventory here would interrupt the client's preview.
+            if w.drag.is_some() {
+                return Ok(true);
+            }
         }
         if w.stale(&rt.containers) && w.state == self.inventory.state_id() {
             self.inventory.changed();
@@ -970,6 +1043,105 @@ mod tests {
         click(&mut c, &mut w, &mut inv, req, 0);
         assert!(c.slots[2].is_empty());
         assert_eq!(inv.player_slots()[27].count, 5);
+    }
+    #[test]
+    fn drag_across_both_halves_and_hotbar_commits_once_then_collects() {
+        let mut store = Store::default();
+        let mut inv = Inventory::default();
+        *inv.cursor_mut() = Stack::new(Item::Stone, 11);
+        let mut w = paired(&mut store, &inv);
+        let state = w.state;
+        for (slot, button) in [(-999, 0), (0, 1), (27, 1), (27, 1), (89, 1), (-999, 2)] {
+            w.apply(
+                &mut store,
+                &mut inv,
+                Click {
+                    state,
+                    slot,
+                    button,
+                    mode: 5,
+                },
+                0,
+            );
+        }
+        assert_eq!(store.0[&key()].slots[0].count, 3);
+        assert_eq!(store.0[&partner()].slots[0].count, 3);
+        assert_eq!(inv.player_slots()[35].count, 3);
+        assert_eq!(inv.cursor().count, 2);
+        assert_eq!(inv.state_id(), state + 1);
+        w.sync_store(&store, &inv);
+        let request = Click {
+            state: w.state,
+            slot: 1,
+            button: 0,
+            mode: 6,
+        };
+        w.apply(&mut store, &mut inv, request, 0);
+        assert_eq!(inv.cursor().count, 11);
+        assert!(inv.player_slots()[35].is_empty());
+        assert!(
+            store
+                .0
+                .values()
+                .all(|c| c.slots.iter().all(|s| s.is_empty()))
+        );
+    }
+
+    #[test]
+    fn furnace_drag_skips_output_and_stale_gestures_cannot_commit() {
+        let mut c = Contents::new(Kind::Furnace);
+        let mut w = Window::new(key(), Kind::Furnace);
+        let mut inv = Inventory::default();
+        *inv.cursor_mut() = Stack::new(Item::Coal, 8);
+        w.sync(&c, &inv);
+        for stale in [true, false] {
+            let state = w.state;
+            for (slot, button) in [(-999, 4), (1, 5), (2, 5), (3, 5), (-999, 6)] {
+                if stale && button == 6 {
+                    c.revision += 1;
+                }
+                click(
+                    &mut c,
+                    &mut w,
+                    &mut inv,
+                    Click {
+                        state,
+                        slot,
+                        button,
+                        mode: 5,
+                    },
+                    0,
+                );
+            }
+            if stale {
+                assert_eq!(inv.cursor().count, 8);
+            }
+            w.sync(&c, &inv);
+        }
+        assert_eq!(inv.cursor().count, 6);
+        assert_eq!(c.slots[1].count, 1);
+        assert!(c.slots[2].is_empty());
+        assert_eq!(inv.player_slots()[0].count, 1);
+    }
+
+    #[test]
+    fn chest_shift_merges_first_then_fills_last_hotbar_slot() {
+        let mut c = Contents::new(Kind::Chest);
+        let mut w = Window::new(key(), Kind::Chest);
+        let mut inv = Inventory::default();
+        c.slots[0] = Stack::new(Item::Stone, 7);
+        inv.player_slots_mut()[0] = Stack::new(Item::Stone, 62);
+        w.sync(&c, &inv);
+        let request = Click {
+            state: w.state,
+            slot: 0,
+            mode: 1,
+            button: 0,
+        };
+        click(&mut c, &mut w, &mut inv, request, 0);
+        assert_eq!(inv.player_slots()[0].count, 64);
+        assert_eq!(inv.player_slots()[35].count, 5);
+        assert!(c.slots[0].is_empty());
     }
     #[test]
     fn chest_shift_ignores_stale_revision() {

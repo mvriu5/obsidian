@@ -94,11 +94,53 @@ fn offset(mut pos: Point, dy: f64) -> Point {
 fn cell(p: Point) -> [i32; 3] {
     p.map(|n| n.floor() as i32)
 }
-fn rod_push(owner: Point, target: Point) -> Point {
-    let x = target[0] - owner[0];
-    let z = target[2] - owner[2];
+fn rod_push(owner: Point, target: Point, travel: Point) -> Point {
+    let mut x = target[0] - owner[0];
+    let mut z = target[2] - owner[2];
+    // At identical centers there is no separation vector. Keep the cast
+    // direction for this case only, never after crossing the target.
+    if x == 0. && z == 0. {
+        x = travel[0];
+        z = travel[2];
+    }
     let scale = 0.37 / x.hypot(z).max(1e-6);
     [x * scale, 0.29, z * scale]
+}
+/// Resolve the player's feet on the exposed side of the impact. A glancing
+/// throw may need to travel many blocks backwards to gain 0.3 of clearance
+/// along the ray. Probe the contacted face before the bounded corner search.
+fn pearl_destination(blocks: &Blocks, world: &str, pos: Point, v: Point) -> Option<Point> {
+    if !blocks.clear(world, pos, pos) {
+        return None;
+    }
+    if !blocks.collides(world, pos) {
+        return Some(pos);
+    }
+    for axis in [0, 2, 1] {
+        if v[axis].abs() < 1e-8 || (axis == 1 && v[axis] < 0.) {
+            continue;
+        }
+        let mut probe = pos;
+        probe[axis] += v[axis].signum() * 0.001;
+        if !blocks.clear(world, pos, probe) {
+            let mut candidate = pos;
+            candidate[axis] -= v[axis].signum() * if axis == 1 { 1.8 } else { 0.3 };
+            if !blocks.collides(world, candidate) && blocks.clear(world, pos, candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    let speed = distance(v, [0.; 3]).max(1e-8);
+    for n in 1..=32 {
+        let candidate = along(pos, v, -f64::from(n) * 0.0625 / speed);
+        if !blocks.clear(world, pos, candidate) {
+            break;
+        }
+        if !blocks.collides(world, candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 fn direction(yaw: f32, pitch: f32, speed: f64) -> Point {
     let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
@@ -297,20 +339,8 @@ impl Body {
                 });
             }
             Item::EnderPearl => {
-                // A wall hit places the pearl centre closer to the wall than
-                // the player's half-width. Back up on the incoming ray only.
-                let speed = distance(self.v, [0.; 3]).max(1e-8);
-                // A ceiling strike can require a full standing body's
-                // clearance. Never search beyond two blocks or across solids.
-                for n in 0..=32 {
-                    let pos = along(self.pos, self.v, -f64::from(n) * 0.0625 / speed);
-                    if !blocks.clear(&self.world, self.pos, pos) {
-                        break;
-                    }
-                    if !blocks.collides(&self.world, pos) {
-                        out.push(Event::Teleport { owner, pos });
-                        break;
-                    }
+                if let Some(pos) = pearl_destination(blocks, &self.world, self.pos, self.v) {
+                    out.push(Event::Teleport { owner, pos });
                 }
             }
             item @ (Item::SplashHealing | Item::SplashSpeed | Item::SplashPoison) => {
@@ -360,16 +390,21 @@ impl Body {
                         0.4
                     };
                     let velocity = if item == Item::FishingRod {
-                        let position = |id| {
-                            targets
-                                .iter()
-                                .find(|t| t.id == id && t.world == self.world)
-                                .map(|t| t.pos)
+                        let player =
+                            |id| targets.iter().find(|t| t.id == id && t.world == self.world);
+                        let (Some(a), Some(b)) = (player(owner), player(target)) else {
+                            return false;
                         };
-                        match (position(owner), position(target)) {
-                            (Some(a), Some(b)) => rod_push(a, b),
-                            _ => [0., 0.29, 0.],
+                        // The angler can move behind cover during flight. Test
+                        // the tether before applying the first impulse too.
+                        if !blocks.clear(
+                            &self.world,
+                            offset(a.pos, if a.sneak { 1.27 } else { 1.62 }),
+                            offset(b.pos, if b.sneak { 0.8 } else { 1. }),
+                        ) {
+                            return false;
                         }
+                        rod_push(a.pos, b.pos, self.v)
                     } else {
                         [self.v[0] * strength / h, 0.35, self.v[2] * strength / h]
                     };
@@ -844,6 +879,12 @@ impl Projectiles {
                 }
             }
         }
+        // A pearl can fly far beyond its owner's spatial bin. Validate the
+        // owner against the full tick snapshot, including the launch world.
+        let mut current = std::collections::HashMap::new();
+        if self.active.iter().any(|e| !e.dropped && !e.resting) {
+            current.extend(targets.iter().map(|t| (t.id, t.world.as_str())));
+        }
         let previous = &self.previous;
         let update = |batch: &mut [Body]| {
             let mut out = Vec::new();
@@ -855,7 +896,10 @@ impl Projectiles {
                         .and_then(|chunks| chunks.get(&(tile(e.pos[0]), tile(e.pos[2]))))
                         .map_or(&[][..], Vec::as_slice)
                 };
-                if !e.step(nearby, previous, blocks, &mut out) {
+                let stale_pearl = !e.dropped
+                    && e.stack.item == Item::EnderPearl
+                    && current.get(&e.owner).copied() != Some(e.world.as_str());
+                if stale_pearl || !e.step(nearby, previous, blocks, &mut out) {
                     out.push(e.destroy());
                     e.age = u32::MAX
                 }
@@ -881,8 +925,7 @@ impl Projectiles {
         };
         self.active.retain(|e| e.age != u32::MAX);
         if self.active.iter().any(|e| !e.dropped && !e.resting) {
-            let current: std::collections::HashSet<_> = targets.iter().map(|t| t.id).collect();
-            self.previous.retain(|id, _| current.contains(id));
+            self.previous.retain(|id, _| current.contains_key(id));
             for t in targets {
                 let prev = self.previous.entry(t.id).or_default();
                 if prev.0 != t.world {
@@ -968,6 +1011,38 @@ mod tests {
             );
             assert!(p.active.is_empty());
         }
+    }
+
+    #[test]
+    fn glancing_pearl_keeps_tangential_position_and_rejects_enclosed_landings() {
+        let mut blocks = Blocks::default();
+        blocks.restore("main", &[([1, 65, 0], 1)]).unwrap();
+        let contact = [0.99999, 65.2, 0.5];
+        let v = [0.05, 0., 1.4];
+        let dest = pearl_destination(&blocks, "main", contact, v).unwrap();
+        assert!((dest[0] - 0.7).abs() < 0.001);
+        assert_eq!(dest[2], contact[2]);
+        assert!(!blocks.collides("main", dest));
+        blocks
+            .restore(
+                "main",
+                &[([0, 66, 0], 1), ([0, 65, -1], 1), ([1, 65, 0], 1)],
+            )
+            .unwrap();
+        assert!(pearl_destination(&blocks, "main", contact, v).is_none());
+    }
+
+    #[test]
+    fn changing_world_cancels_pending_pearl() {
+        let mut p = Projectiles::default();
+        let mut owner = player(1, 0.);
+        p.launch(&owner, 0., 90., Stack::new(Item::EnderPearl, 1), 1.);
+        let blocks = Blocks::default();
+        p.tick(std::slice::from_ref(&owner), &blocks);
+        owner.world = "lobby".into();
+        let events = p.tick(&[owner], &blocks);
+        assert!(p.is_empty());
+        assert!(!events.iter().any(|e| matches!(e, Event::Teleport { .. })));
     }
 
     #[test]
@@ -1319,10 +1394,58 @@ mod tests {
         assert!(p.active.is_empty());
     }
     #[test]
+    fn rod_cannot_push_through_cover_when_angler_steps_behind_wall() {
+        let mut b = Blocks::default();
+        b.restore("main", &[([0, 64, 0], 1), ([0, 65, 0], 1)])
+            .unwrap();
+        let mut p = Projectiles::default();
+        let mut owner = player(1, 1.5);
+        owner.pos[0] = 0.5;
+        let mut target = player(2, 4.);
+        target.pos[0] = 0.5;
+        p.launch(&owner, 0., 0., Stack::new(Item::FishingRod, 1), 1.);
+        p.tick(&[owner.clone(), target.clone()], &b);
+        owner.pos[2] = -0.5;
+        let events = p.tick(&[owner, target], &b);
+        assert!(p.is_empty());
+        assert!(!events.iter().any(|e| matches!(e, Event::Hit { .. })));
+    }
+
+    #[test]
+    fn rod_to_sword_combo_only_pushes_once_before_reel() {
+        let b = Blocks::default();
+        let mut p = Projectiles::default();
+        let targets = [player(1, 0.), player(2, 0.)];
+        let cast = Stack::new(Item::FishingRod, 1);
+        p.launch(&targets[0], 0., 0., cast, 1.);
+        let mut events = p.tick(&targets, &b);
+        events.extend(p.tick(&targets, &b));
+        events.extend(p.launch(&targets[0], 0., 0., cast, 1.));
+        let hits: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Hit {
+                    target: 2,
+                    velocity,
+                    damage: 0.,
+                    ..
+                } => Some(*velocity),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits.len(), 1);
+        let [x, y, z] = hits[0];
+        assert!(x.abs() < 1e-8 && (z - 0.37).abs() < 1e-8 && y == 0.29);
+        let next = obsidian_combat::Config::default().knockback(hits[0], [0., 1.], false, 0);
+        assert!((next[2] - 0.585).abs() < 1e-8);
+        assert_eq!(next[1], 0.4);
+    }
+
+    #[test]
     fn rod_points_away_even_after_crossing() {
         for x in [-2., 0., 2.] {
             for z in [-2., 0., 2.] {
-                let v = rod_push([x, 65., z], [0., 65., 0.]);
+                let v = rod_push([x, 65., z], [0., 65., 0.], [0., 0., 1.]);
                 assert!(v[0] * x + v[2] * z <= 0.);
                 assert!(v[0].hypot(v[2]) <= 0.371);
             }

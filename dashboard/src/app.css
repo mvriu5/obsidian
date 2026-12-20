@@ -145,3 +145,12 @@ svg{flex-shrink:0}
 .labShortcut{display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-size:13px;font-weight:700;background:#302640;border:1px solid #483562;padding:6px 11px;border-radius:20px}
 .labShortcut:hover{background:#453562}
 @media(max-width:720px){.top>div{gap:9px}.labShortcut{padding:5px 8px}.top:has(.labShortcut) .state{display:none}}
+
+.customize{color:var(--muted);font-size:13px}
+.customize summary{cursor:pointer;width:fit-content;margin-left:auto}
+.customize[open]{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:15px 20px}
+.customize>div,.customize label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.customize>div{gap:16px;margin:12px 0}
+.customize input{accent-color:var(--accent)}
+.homegrid>.stack:empty{display:none}
+.homegrid:has(>.stack:empty){grid-template-columns:1fr}

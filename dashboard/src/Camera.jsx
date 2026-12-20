@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {Maximize,Minus,Plus,RotateCcw} from 'lucide-react'
 
-export default function Camera({match,roster,sandbox,replayAt}){
+export default function Camera({match,roster,sandbox,replayAt,followName}){
  const time=useRef(replayAt)
  time.current=replayAt
  const host=useRef(null), camera=useRef(null), pointer=useRef(null)
@@ -39,13 +39,16 @@ export default function Camera({match,roster,sandbox,replayAt}){
    return [{...sample,...p,pos:sample?.pos??p.pos??[p.x,p.y,p.z],kit:match.kit.toLowerCase(),team:p.team??(match.teams?1+i%2:0)}]
   })
   try{
-   if(!rows.length){camera.current.stop();return}
+   if(!rows.length&&match.mapIndex!==-1){camera.current.stop();return}
    if(!camera.current.start(match.mapIndex+1,match.startTick,rows,match.scene))throw Error()
   }catch{
    camera.current.stop()
    setError('WebGL ist nicht verfügbar. Wechsle zur Karte.')
   }
  },[ready,error,match,roster,observed])
+ useEffect(()=>{
+  if(ready&&!error&&followName!=null)camera.current?.follow(followName)
+ },[ready,error,followName])
  function drag(e){
   const pt=pointer.current
   if(!pt||pt.id!==e.pointerId)return
@@ -59,7 +62,7 @@ export default function Camera({match,roster,sandbox,replayAt}){
    e.currentTarget.setPointerCapture(e.pointerId)
   }} onPointerMove={drag} onLostPointerCapture={()=>pointer.current=null}>
    <canvas id="stage"/><canvas id="view"/>
-   {(error||!ready||!roster.some(Boolean))&&<span role="status">{error||(!ready?'Kamera lädt …':'Keine Spieler im Bild')}</span>}
+   {(error||!ready||(match.mapIndex!==-1&&!roster.some(Boolean)))&&<span role="status">{error||(!ready?'Kamera lädt …':'Keine Spieler im Bild')}</span>}
   </div>
   <div className="cameraTools">
    <select id="tracking" aria-label="Kamerafokus" onChange={e=>camera.current?.follow(e.target.value)}/>

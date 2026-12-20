@@ -20,7 +20,7 @@ mod containers;
 #[path = "control.rs"]
 mod control;
 #[path = "dashboard_actions.rs"]
-mod dashboard_actions;
+pub(crate) mod dashboard_actions;
 #[path = "dashboard_runtime.rs"]
 mod dashboard_runtime;
 #[path = "dashboard_state.rs"]
@@ -326,6 +326,7 @@ impl Player {
         }) else {
             return;
         };
+        strike.target(b, reach);
         if !rt.cfg.world_rules(&self.world).damage
             || [self.pos, b.pos]
                 .iter()
@@ -378,6 +379,8 @@ impl Player {
             && self.velocity[1] < 0.
             && now.saturating_sub(self.last_move) < 150;
         let weapon = self.inventory.held(0);
+        self.watch
+            .contact(target, self.yaw, self.pitch, now, self.latency);
         let kit = rt.practice.kit(self.id);
         let point_mode = practice::points_only(kit);
         let mut raw = if point_mode {
@@ -608,20 +611,18 @@ impl Player {
                 let sneak = flags & 32 != 0;
                 // A backwards tap or releasing forward ends the previous sprint.
                 // Re-arm only on a fresh forward input with sprint held.
-                let forward = flags & 1 != 0 && flags & 2 == 0;
-                let start = forward
-                    && !self.forward
-                    && flags & 64 != 0
-                    && !sneak
-                    && self.items.can_sprint()
-                    && !self.blocking();
-                let stop = (self.forward && !forward) || flags & 2 != 0 || sneak;
+                let (forward, sprinting) = obsidian_combat::sprint_input(
+                    flags,
+                    self.forward,
+                    self.sprint,
+                    self.items.can_sprint() && !self.blocking(),
+                );
                 self.forward = forward;
                 if !forward {
                     self.sprint_lock = false;
                 }
-                if (start && !self.sprint) || (stop && self.sprint) {
-                    self.sprint = start && !stop;
+                if sprinting != self.sprint {
+                    self.sprint = sprinting;
                     self.emit(visuals::speed(self.id, self.sprint, self.items.speed()));
                     if sneak == self.sneak {
                         self.broadcast(others, vec![visuals::pose(self.id, sneak, self.sprint)]);
@@ -654,6 +655,7 @@ impl Player {
                             return Err(invalid());
                         }
                     }
+                    self.watch.slow(self.using_item());
                     self.watch.context(
                         self.items.speed(),
                         physics::special_motion(&rt.blocks, &self.world, self.pos, self.sneak),
@@ -1173,6 +1175,7 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     let mut next = start;
     let mut stats = start;
     let mut dashboard = dashboard_runtime::Admin::open(rt.cfg.network.dashboard_port);
+    crate::alerts::notify(crate::alerts::Event::Ready);
     let mut keep = start + Duration::from_secs(10);
     let mut m = Metrics::default();
     let step = Duration::from_millis(50);
@@ -1229,6 +1232,9 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
                         .or_else(|| players.iter().position(|a| a.id == id && !a.closed))
                     {
                         index.insert(id, i);
+                        players[i]
+                            .watch
+                            .queued(received.elapsed().as_millis() as u64, now);
                         players[i].watch.packet(packet.0, now);
                         if rt.cfg.lobby() && players[i].ready && players[i].world == "lobby" {
                             let result = (if practice_ui::editing(&players[i]) {
@@ -1350,7 +1356,11 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
                 &mut players,
                 start.elapsed().as_millis() as u64,
                 &mut rt.moderation,
-                |id| rt.replays.id_for(id),
+                |id| {
+                    rt.replays
+                        .id_for(id)
+                        .map(|key| (key, rt.replays.tick_for(id).unwrap_or_default()))
+                },
             );
             trace.mark("Anti-Cheat");
             crate::safety::phase("chunks");

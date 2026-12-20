@@ -1,0 +1,20 @@
+# Copied only on first launch. Docker publishes only the game port.
+port = 25565
+view_distance = 5
+local_admin = false
+operators = []
+
+[network]
+bind = "0.0.0.0"
+online_mode = true
+dashboard_port = 0
+motd = "Obsidian Practice"
+
+[practice]
+enabled = true
+lobby = true
+
+[combat]
+
+[instances.world]
+radius = 1024

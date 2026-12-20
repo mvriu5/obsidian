@@ -98,6 +98,11 @@ macro_rules! states {
                 90..=104=>Some("minecraft:water"),106..=120=>Some("minecraft:lava"),
                 5543|5545..=5566=>Some("minecraft:chest"),13494..=13502=>Some("minecraft:hopper"),
                 7310|7312|7314=>Some("minecraft:ladder"),
+                16003|16007=>Some("minecraft:oak_slab"),
+                16075|16079=>Some("minecraft:stone_slab"),
+                16099|16103=>Some("minecraft:cobblestone_slab"),
+                5464|5484|5494|5504|5514|5524|5534=>Some("minecraft:oak_stairs"),
+                7336|7356|7366|7376|7386|7396|7406=>Some("minecraft:cobblestone_stairs"),
                 $($id=>Some(concat!("minecraft:",$name)),)*
                 _=>None,
             }
@@ -251,11 +256,37 @@ fn blocks_motion(state: i32) -> bool {
     )
 }
 
-// Collision shapes in sixteenths of a block. All supported stairs use the
-// registry's default orientation (straight, lower half, facing north).
+// State offsets from the dry lower half in protocol 779.
+fn slab(state: i32) -> Option<(i32, i32)> {
+    let base = match state {
+        16003 | 16005 | 16007 => 16005,
+        16075 | 16077 | 16079 => 16077,
+        16099 | 16101 | 16103 => 16101,
+        _ => return None,
+    };
+    Some((base, state - base))
+}
+fn stair_direction(yaw: f32) -> i32 {
+    [1, 2, 0, 3][((yaw.rem_euclid(360.) + 45.) / 90.) as usize % 4]
+}
+
+// Collision shapes in sixteenths of a block.
 fn boxes(state: i32) -> &'static [[u8; 6]] {
     match state {
         16005 | 16077 | 16101 => &[[0, 0, 0, 16, 8, 16]], // bottom slab
+        16003 | 16075 | 16099 => &[[0, 8, 0, 16, 16, 16]],
+        // Thin ladder against its supporting block. Climbing still uses the feet cell.
+        7308 => &[[0, 0, 13, 16, 16, 16]],
+        7310 => &[[0, 0, 0, 16, 16, 3]],
+        7312 => &[[13, 0, 0, 16, 16, 16]],
+        7314 => &[[0, 0, 0, 3, 16, 16]],
+        5464 | 7336 => &[[0, 8, 0, 16, 16, 16], [0, 0, 0, 16, 8, 8]],
+        5484 | 7356 => &[[0, 8, 0, 16, 16, 16], [0, 0, 8, 16, 8, 16]],
+        5504 | 7376 => &[[0, 8, 0, 16, 16, 16], [0, 0, 0, 8, 8, 16]],
+        5524 | 7396 => &[[0, 8, 0, 16, 16, 16], [8, 0, 0, 16, 8, 16]],
+        5494 | 7366 => &[[0, 0, 0, 16, 8, 16], [0, 8, 8, 16, 16, 16]],
+        5514 | 7386 => &[[0, 0, 0, 16, 8, 16], [0, 8, 0, 8, 16, 16]],
+        5534 | 7406 => &[[0, 0, 0, 16, 8, 16], [8, 8, 0, 16, 16, 16]],
         5474 | 7346 => &[[0, 0, 0, 16, 8, 16], [0, 8, 0, 16, 16, 8]],
         9212 | 14842 => &[[0, 0, 0, 16, 3, 16]], // closed trapdoor
         5543..=5566 | 11731 => &[[1, 0, 1, 15, 14, 15]],
@@ -379,8 +410,10 @@ pub struct Change {
     pub reply: Vec<Packet>,
     pub broadcast: Vec<Packet>,
     pub placed: bool,
+    pub destination: Cell,
     pub broken: bool,
     pub drop_item: Option<Item>,
+    pub drop_count: u8,
 }
 
 fn pack([x, y, z]: Cell) -> [u8; 8] {
@@ -399,6 +432,16 @@ fn update(cell: Cell, state: i32) -> Packet {
     let mut body = pack(cell).to_vec();
     var(&mut body, state);
     (9, body)
+}
+fn shape_overlaps(pos: Point, cell: Cell, state: i32) -> bool {
+    boxes(state).iter().any(|b| {
+        (0..3).all(|axis| {
+            let base = f64::from(cell[axis]);
+            let (low, high) = if axis == 1 { (0., 1.8) } else { (0.3, 0.3) };
+            pos[axis] - low < base + f64::from(b[axis + 3]) / 16.
+                && pos[axis] + high > base + f64::from(b[axis]) / 16.
+        })
+    })
 }
 fn overlaps([px, py, pz]: Point, cell: Cell) -> bool {
     let [x, y, z] = cell.map(f64::from);
@@ -493,7 +536,7 @@ impl Blocks {
         }
         let [x, y, z] = pos.map(|n| n.floor() as i32);
         for i in x - 1..=x + 1 {
-            for j in y..=y + 2 {
+            for j in y - 1..=y + 2 {
                 for k in z - 1..=z + 1 {
                     if self.shapes(world, [i, j, k]).any(|(lo, hi)| {
                         pos[0] + 0.3 > lo[0]
@@ -547,6 +590,15 @@ impl Blocks {
             }
         }
         for _ in 0..512 {
+            let lower = [cell[0], cell[1] - 1, cell[2]];
+            if Some(lower) != except
+                && self.state(world, lower) == 9079
+                && self
+                    .shapes(world, lower)
+                    .any(|(lo, hi)| intersects_ray(from, to, lo, hi))
+            {
+                return false;
+            }
             if Some(cell) != except
                 && self
                     .shapes(world, cell)
@@ -975,6 +1027,23 @@ impl Blocks {
         actor: i32,
         now: u64,
     ) -> io::Result<Option<Change>> {
+        self.interact_facing(
+            world, packet, pos, can_build, stack, occupants, actor, now, 180.,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact_facing(
+        &mut self,
+        world: &str,
+        packet: &Packet,
+        pos: Point,
+        can_build: bool,
+        stack: Stack,
+        occupants: &[Point],
+        actor: i32,
+        now: u64,
+        yaw: f32,
+    ) -> io::Result<Option<Change>> {
         let held = stack.item;
         if !pos.iter().all(|v| v.is_finite())
             || stack.count > held.max_stack()
@@ -1024,8 +1093,29 @@ impl Blocks {
             .hypot(eye[1] - point[1])
             .hypot(eye[2] - point[2]);
         let state = self.state(world, clicked);
+        let adjacent_cell = dest;
+        let upper = face == 0 || (face >= 2 && point[1] - f64::from(clicked[1]) > 0.5);
+        let held_id = state_id(held.name());
+        let merges = |target: i32, clicked_directly: bool| {
+            slab(target).is_some_and(|(base, half)| {
+                held_id == Some(base)
+                    && half != 2
+                    && (!clicked_directly
+                        || if half == 0 {
+                            face == 1 || (face >= 2 && upper)
+                        } else {
+                            face == 0 || (face >= 2 && !upper)
+                        })
+            })
+        };
+        if placing && (merges(state, true) || matches!(state, 8589 | 4962)) {
+            dest = clicked;
+        }
+        let existing = self.state(world, dest);
+        let combine = placing && merges(existing, false);
         let allowed = can_build
             && (64..320).contains(&dest[1])
+            && !self.protected(world, dest)
             && range <= 5.
             && state != 0
             && self.trace(world, eye, point, Some(clicked));
@@ -1046,15 +1136,24 @@ impl Blocks {
                 Item::Ladder | Item::WaterBucket | Item::LavaBucket | Item::Air => None,
                 Item::FlintAndSteel if face == 1 => Some(4962),
                 Item::Torch if face != 1 => None,
-                _ => state_id(held.name()),
+                _ if combine => held_id.map(|id| id + 2),
+                _ => held_id.map(|id| match id {
+                    16005 | 16077 | 16101 if upper => id - 2,
+                    5474 | 7346 => id + 20 * stair_direction(yaw) - if upper { 10 } else { 0 },
+                    _ => id,
+                }),
             };
             if allowed
-                && blocks_motion(state)
+                && (blocks_motion(state) || matches!(state, 8589 | 4962))
                 && let Some(id) = block
             {
-                let free = !blocks_motion(id)
-                    || (!overlaps(pos, dest) && !occupants.iter().any(|&p| overlaps(p, dest)));
-                placed = free && self.edit(world, dest, id);
+                let free = !shape_overlaps(pos, dest, id)
+                    && !occupants.iter().any(|&p| shape_overlaps(p, dest, id));
+                if free && (existing == 0 || combine || matches!(existing, 89..=120 | 4962 | 8589))
+                {
+                    placed =
+                        (existing == 0 || self.edit(world, dest, 0)) && self.edit(world, dest, id);
+                }
             }
         } else if allowed && !matches!(state, 88..=120) {
             let (duration, drop) = mining_stack(state, stack);
@@ -1089,7 +1188,8 @@ impl Blocks {
                             && m.cell == clicked
                             && m.state == state
                             && m.tool == stack
-                            && now >= m.finish
+                            // The client counts the start tick toward mining progress.
+                            && now.saturating_add(50) >= m.finish
                     }),
                     _ => {
                         self.cancel(actor);
@@ -1099,6 +1199,12 @@ impl Blocks {
             if finish && self.edit(world, clicked, 0) {
                 broken = true;
                 drop_item = drop;
+                if state == 8597 {
+                    let below = self.state(world, [clicked[0], clicked[1] - 1, clicked[2]]);
+                    if blocks_motion(below) || (89..=120).contains(&below) {
+                        self.edit(world, clicked, 89);
+                    }
+                }
             }
         } else {
             self.cancel(actor);
@@ -1108,7 +1214,12 @@ impl Blocks {
         // Clients may have predicted replacement of the clicked cell instead
         // of placement next to it. Reconcile both before the sequence ack.
         if placing && !placed && range <= 8. && (-64..320).contains(&clicked[1]) {
-            reply.push(update(clicked, state));
+            if clicked != dest {
+                reply.push(update(clicked, state));
+            }
+            if dest != adjacent_cell && (-64..320).contains(&adjacent_cell[1]) {
+                reply.push(update(adjacent_cell, self.state(world, adjacent_cell)));
+            }
         }
         if range <= 8. && (-64..320).contains(&dest[1]) {
             let change = update(dest, self.state(world, dest));
@@ -1129,8 +1240,14 @@ impl Blocks {
             reply,
             broadcast,
             placed,
+            destination: dest,
             broken,
             drop_item,
+            drop_count: if slab(state).is_some_and(|(_, half)| half == 2) {
+                2
+            } else {
+                1
+            },
         }))
     }
 }
@@ -1138,6 +1255,112 @@ impl Blocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thin_walls_raised_fences_and_upside_down_stairs() {
+        let mut b = Blocks::default();
+        b.restore(
+            "w",
+            &[
+                ([0, 64, 0], 7308),
+                ([2, 64, 0], 9079),
+                ([4, 64, 0], 5484),
+                ([6, 64, 0], 16003),
+            ],
+        )
+        .unwrap();
+        assert!(b.collides("w", [0.5, 64., 0.6]));
+        assert!(!b.collides("w", [0.5, 64., 0.5]));
+        assert!(b.collides("w", [2.5, 65.2, 0.5]));
+        assert!(!b.clear("w", [2., 65.2, 0.5], [3., 65.2, 0.5]));
+        assert!(b.clear("w", [4., 64.2, 0.1], [5., 64.2, 0.1]));
+        assert!(!b.clear("w", [4., 64.2, 0.9], [5., 64.2, 0.9]));
+        assert!(b.clear("w", [6., 64.2, 0.5], [7., 64.2, 0.5]));
+        assert!(!b.clear("w", [6., 64.8, 0.5], [7., 64.8, 0.5]));
+    }
+    #[test]
+    fn stacking_slab_checks_headroom_and_reconciles_before_ack() {
+        let mut b = Blocks::default();
+        let pos = [0.5, 64., 0.5];
+        let slab = Stack::new(Item::OakSlab, 1);
+        let mut packet = place_packet(-2);
+        assert!(
+            b.interact("w", &packet, pos, true, slab, &[], 1, 0)
+                .unwrap()
+                .unwrap()
+                .placed
+        );
+        packet.1[1..9].copy_from_slice(&pack([-2, 64, 0]));
+        packet.1[14..18].copy_from_slice(&0.5f32.to_be_bytes());
+        let change = b
+            .interact("w", &packet, pos, true, slab, &[[-1.5, 64.5, 0.5]], 1, 1)
+            .unwrap()
+            .unwrap();
+        assert!(!change.placed);
+        assert_eq!(change.reply.last(), Some(&(5, vec![129, 1])));
+        assert_eq!(b.state("w", [-2, 64, 0]), 16005);
+        assert!(
+            b.interact("w", &packet, pos, true, slab, &[], 1, 2)
+                .unwrap()
+                .unwrap()
+                .placed
+        );
+        assert_eq!(b.state("w", [-2, 64, 0]), 16007);
+    }
+    #[test]
+    fn mining_ice_updates_the_fluid_before_ack_and_cannot_repeat() {
+        let mut b = Blocks::default();
+        let cell = [-2, 64, 0];
+        b.restore("w", &[(cell, 8597)]).unwrap();
+        let mut dig = |op, now| {
+            let mut data = vec![op];
+            data.extend(pack(cell));
+            data.extend([1, 21]);
+            b.interact(
+                "w",
+                &(ACTION, data),
+                [0.5, 64., 0.5],
+                true,
+                Stack::new(Item::DiamondPickaxe, 1),
+                &[],
+                7,
+                now,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert!(!dig(0, 0).broken);
+        let change = dig(3, 500);
+        assert!(change.broken);
+        assert_eq!(change.reply, [update(cell, 89), (5, vec![21])]);
+        assert_eq!(change.broadcast, [update(cell, 89)]);
+        assert!(!dig(3, 550).broken);
+    }
+    #[test]
+    fn oriented_stair_replaces_flow_and_has_a_matching_snapshot() {
+        let mut b = Blocks::default();
+        b.restore("w", &[([-2, 64, 0], 91)]).unwrap();
+        let packet = place_packet(-2);
+        // Target the floor underneath the fluid.
+        let result = b
+            .interact_facing(
+                "w",
+                &packet,
+                [0.5, 64., 0.5],
+                true,
+                Stack::new(Item::OakStairs, 1),
+                &[],
+                1,
+                0,
+                90.,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(result.placed);
+        assert_eq!(b.snapshot("w"), vec![([-2, 64, 0], 5514)]);
+        let mut c = Blocks::default();
+        c.restore("w", &b.snapshot("w")).unwrap();
+        assert_eq!(c.snapshot("w"), b.snapshot("w"));
+    }
     #[test]
     fn ray_and_player_share_slab_and_stair_shapes() {
         let mut b = Blocks::default();

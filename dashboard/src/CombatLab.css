@@ -4,7 +4,18 @@
 .trajectories .trajectoryInputs,.trajectories .flex{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
 .trajectories .trajectoryInputs{margin:18px 0;font-size:13px}
 .trajectories input{accent-color:#ba9aff;vertical-align:middle}
-.trajectories input.push{background:#ffffff08;color:inherit;padding:10px;border:1px solid #ffffff20;border-radius:10px}
+.trajectories input[type=search],.trajectories select{background:#141320;color:inherit;padding:10px;border:1px solid #ffffff20;border-radius:10px;max-width:100%}
+.trajectories small{color:var(--muted)}
+.cbPlot{display:grid;gap:12px;padding:18px;border:1px solid var(--line);border-radius:12px;background:#13121e;font-size:13px}
+.cbPlot p{margin:0}
+.cbLive{font-size:12px;padding:4px 10px;border-radius:20px;background:#62e3bc14;color:var(--green)}
+.cbLive[data-frozen=true]{background:#ffb76d14;color:#ffb76d}
+.cbRows{max-height:350px;overflow:auto}
+.cbRows th{position:sticky;top:0;background:var(--panel);z-index:1}
+.cbRows tbody tr{cursor:pointer}
+.cbRows tr:is(:hover,[data-active=true]){background:#b49aff17}
+.cbRows td .link{font:inherit}
+@media(max-width:650px){.trajectories section,.cbPlot{padding:12px}.trajectories .flex,.trajectories .trajectoryInputs{gap:10px}.trajectories .push{margin-left:0}}
 .trajectories p{font-size:13px;color:#acabbc;line-height:1.55}
 .trajectories table{width:100%;font-size:12px;white-space:nowrap;margin-top:12px}
 .trajectories td,.trajectories th{padding:10px 12px;text-align:left;border-bottom:1px solid #ffffff12}

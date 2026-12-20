@@ -399,7 +399,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
                             ui::particles(pos, ui::Effect::Portal),
                             ui::sound(pos, ui::Sound::Teleport),
                         ];
-                        a.teleport(pos);
+                        a.teleport_facing(pos, a.yaw, a.pitch);
                         a.batch(fx.clone());
                         a.broadcast(others, fx);
                         a.broadcast(others, a.movement());

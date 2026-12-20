@@ -113,24 +113,38 @@ impl Moderation {
         self.penalty(&key(p), "mute")
     }
 
-    pub(super) fn flag(&self, p: &Player, category: &str, detail: &str, replay: Option<String>) {
-        if let Err(e) = self.note(p, "flag", category, detail, "Watch", replay) {
+    pub(super) fn flag(
+        &self,
+        p: &Player,
+        category: &str,
+        detail: &str,
+        replay: Option<(String, u64)>,
+        event: u64,
+    ) {
+        if let Err(e) = self.note(p, ("flag", category), detail, "Watch", replay, event) {
             eprintln!("Flag: {e}")
         }
     }
     fn note(
         &self,
         p: &Player,
-        kind: &str,
-        category: &str,
+        (kind, category): (&str, &str),
         detail: &str,
         actor: &str,
-        replay: Option<String>,
+        replay: Option<(String, u64)>,
+        event: u64,
     ) -> Result<i64, String> {
-        let evidence = json!({"world":p.world,"x":p.pos[0],"y":p.pos[1],"z":p.pos[2],
+        let mut evidence = json!({"world":p.world,"x":p.pos[0],"y":p.pos[1],"z":p.pos[2],
             "yaw":p.yaw,"pitch":p.pitch,"ping":p.latency,"ground":p.ground,
             "sprint":p.sprint,"sneak":p.sneak,"speed":p.fast,"pending":p.pending,
-            "corrections":p.diagnostics.corrections,"frames":p.watch.frames()});
+            "corrections":p.diagnostics.corrections,"frames":p.watch.frames(),
+            "strikes":diagnostics::recent(p,event),"replayTick":replay.as_ref().map(|(_,tick)|*tick)});
+        if let (Some(dst), Value::Object(metrics)) =
+            (evidence.as_object_mut(), p.watch.metrics(event))
+        {
+            dst.extend(metrics);
+        }
+        let replay = replay.map(|(key, _)| key);
         self.db.execute(
             "INSERT INTO cases(at,profile,name,kind,category,reason,actor,review,replay,evidence)
              VALUES(?,?,?,?,?,?,?,'open',?,?)",
@@ -345,11 +359,13 @@ fn report(
     }
     let id = rt.moderation.note(
         p,
-        "report",
-        "Spielermeldung",
+        ("report", "Spielermeldung"),
         detail,
         &actor.name,
-        rt.replays.id_for(p.id),
+        rt.replays
+            .id_for(p.id)
+            .map(|key| (key, rt.replays.tick_for(p.id).unwrap_or_default())),
+        p.watch.last_time(),
     )?;
     let packet = ui::notice(&format!(
         "[Report #{id}] {} → {} · {detail}",
@@ -462,16 +478,18 @@ mod tests {
         }
         assert_eq!(m.snapshot()["open"], 0);
         p.latency = 15;
-        for n in 0..3 {
+        for n in 0..14 {
             let t = 12000 + n * 100;
             p.watch.packet(31, t);
             watch::review(std::slice::from_mut(&mut p), t, &mut m, |id| {
-                Some(format!("test{id}"))
+                Some((format!("test{id}"), 42))
             });
         }
         let state = m.snapshot();
         assert_eq!(state["open"], 1);
         assert_eq!(state["history"][0]["replayId"], "test1");
+        assert_eq!(state["history"][0]["evidence"]["replayTick"], 42);
+        assert_eq!(state["history"][0]["evidence"]["lagGrace"], false);
         assert_eq!(state["history"][0]["check"], "Pitch");
         assert!(state["history"][0]["evidence"]["frames"][0]["t"].is_number());
     }
@@ -501,7 +519,14 @@ mod tests {
         let (mut m, mut p) = setup();
         p.verified = true;
         let id = m
-            .note(&p, "flag", "Reach", "review", "Watch", Some("demo".into()))
+            .note(
+                &p,
+                ("flag", "Reach"),
+                "review",
+                "Watch",
+                Some(("demo".into(), 10)),
+                100,
+            )
             .unwrap();
         assert!(m.resolve(id, None).is_err());
         assert!(m.resolve(id, Some("ban")).is_err());

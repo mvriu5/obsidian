@@ -96,6 +96,7 @@ struct Point {
     packets: usize,
 }
 pub(super) struct History {
+    surfaces: HashMap<String, (u64, [i32; 2], Value)>,
     start: Instant,
     last: Instant,
     packets: usize,
@@ -107,6 +108,7 @@ impl Default for History {
     fn default() -> Self {
         let start = Instant::now();
         Self {
+            surfaces: HashMap::new(),
             start,
             last: start,
             packets: PACKETS.load(Relaxed),
@@ -157,7 +159,7 @@ impl History {
         }
     }
 
-    pub(super) fn snapshot(&self, players: &[Player], rt: &Runtime, m: &Metrics) -> Value {
+    pub(super) fn snapshot(&mut self, players: &[Player], rt: &Runtime, m: &Metrics) -> Value {
         let mut matches = vec![];
         let mut active = HashMap::new();
         let mut occupancy: HashMap<&str, usize> = HashMap::new();
@@ -233,11 +235,12 @@ impl History {
                 })
                 .map(|(_, _, elo, _)| elo);
             let [x, y, z] = p.pos.map(round);
-            let mut row = json!({"id":p.id,"name":p.name,"world":p.world,"hp":round(f64::from(p.hp)),"ping":p.latency,"admin":p.admin,"verified":p.verified,
+            let mut row = json!({"id":p.id,"name":p.name,"world":p.world,"hp":round(f64::from(p.hp)),"ping":p.latency,"admin":p.admin,"verified":p.verified,"signedSkin":p.properties.iter().any(|(key,_,sig)|key=="textures"&&sig.as_ref().is_some_and(|s|!s.is_empty())),
                 "kit":kit.map(Kit::name),"status":status,"matchId":game.map(|g|g.0),"ranked":game.map(|g|g.2.ranked).or_else(||waiting.map(|w|w.1)),
                 "x":x,"y":y,"z":z,"yaw":p.yaw,"pitch":p.pitch,"hits":hits,"combo":combo,"damage":round(f64::from(damage)),
                 "selected":p.inventory.selected_slot(),"elo":elo});
             row["inventory"] = Value::Array(inventory(&p.inventory));
+            row["editable"] = json!(dashboard_actions::editable(p, rt));
             roster.push(row);
         }
         let queues: Vec<_> = Kit::ALL
@@ -249,10 +252,26 @@ impl History {
                 })
             })
             .collect();
-        let worlds:Vec<_>=rt.worlds.names().map(|world|json!({
+        let mut available = 2;
+        self.surfaces.retain(|name, _| rt.worlds.contains(name));
+        let worlds:Vec<_>=rt.worlds.names().map(|world|{
+            let spawn=rt.spawn_point(world,if world=="lobby"{obsidian_practice::lobby::SPAWN}else{[0.5,64.,0.5]});
+            let mut row=json!({
             "name":world,"radius":rt.worlds.radius(world),"players":occupancy.get(world).copied().unwrap_or_default(),
-            "void":rt.worlds.is_void(world),"arena":PRACTICE_WORLDS.contains(&world)
-        })).collect();
+            "void":rt.worlds.is_void(world),"arena":PRACTICE_WORLDS.contains(&world),"spawn":spawn,"step":2,"map":[]
+            });
+            if available>0 && world!="lobby" && (world=="world" || occupancy.contains_key(world)) {
+                let center=[spawn[0].floor() as i32,spawn[2].floor() as i32];
+                let revision=rt.blocks.block_revision(world);
+                let entry=self.surfaces.entry(world.to_owned()).or_insert((0,center,Value::Null));
+                if entry.0!=revision || entry.1!=center || entry.2.is_null(){
+                    *entry=(revision,center,surface(rt,world,center));
+                }
+                row["map"]=entry.2.clone();
+                available-=1;
+            }
+            row
+        }).collect();
         let access = serde_json::to_value(&rt.access).unwrap_or(Value::Null);
         let (_, reach, combat) = rt.rules("world");
         let mut data = json!({
@@ -265,6 +284,7 @@ impl History {
             "pvp":rt.cfg.pvp,"viewDistance":rt.cfg.view_distance,"peakMspt":round(m.peak),"queueMs":round(m.queue_ms),"lateMs":round(m.tick_late_ms)
         });
         data["network"] = crate::network::snapshot();
+        data["management"] = dashboard_actions::management(rt);
         data["profiler"] = profiler::snapshot();
         data["moderation"] = rt.moderation.snapshot();
         data["replays"] = rt.replays.catalog();
@@ -276,6 +296,44 @@ impl History {
         data
     }
 }
+fn surface(rt: &Runtime, world: &str, [cx, cz]: [i32; 2]) -> Value {
+    let mut top = [[(63, "minecraft:grass_block"); 33]; 33];
+    for x in (cx - 32) >> 4..=(cx + 32) >> 4 {
+        for z in (cz - 32) >> 4..=(cz + 32) >> 4 {
+            if let Some(column) = rt.blocks.snapshot_column(world, [x, z]) {
+                for (&[x, y, z], &state) in column.iter() {
+                    let u = x - cx + 32;
+                    let v = z - cz + 32;
+                    if (0..=64).contains(&u)
+                        && (0..=64).contains(&v)
+                        && (u | v) & 1 == 0
+                        && state != 0
+                    {
+                        let cell = &mut top[u as usize / 2][v as usize / 2];
+                        if y > cell.0 {
+                            *cell = (
+                                y,
+                                crate::blocks::state_name(state).unwrap_or("minecraft:stone"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut cells = Vec::new();
+    for (i, column) in top.into_iter().enumerate() {
+        for (j, (y, block)) in column.into_iter().enumerate() {
+            let x = cx - 32 + i as i32 * 2;
+            let z = cz - 32 + j as i32 * 2;
+            if y > 63 || rt.blocks.solid(world, [x, y, z]) {
+                cells.push(json!([x, y, z, block]));
+            }
+        }
+    }
+    Value::Array(cells)
+}
+
 fn inventory(inv: &Inventory) -> Vec<Value> {
     inv.armor_slots()
         .iter()

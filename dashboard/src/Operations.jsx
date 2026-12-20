@@ -178,23 +178,66 @@ export function Storage({data,act,go}){
 }
 const kinds={flag:'Auffälligkeit',report:'Meldung',mute:'Stummschaltung',ban:'Sperre',revoke:'Aufhebung',review:'Prüfung'}
 const reviews={open:'Offen',confirmed:'Bestätigt',dismissed:'Verworfen'}
-function Track({frames}){
-  const [step,seek]=useState(null)
-  const row=frames[Math.min(step??frames.length-1,frames.length-1)]
-  const xs=frames.map(p=>p.x),zs=frames.map(p=>p.z)
+function LinkQuality({ev}){
+  const signals=[['Ping',ev.ping,ev.ping>=350],['Jitter',ev.jitterMs,ev.jitterMs>=100],['Tickabstand',ev.tickGapMs,ev.tickGapMs>200],['Wartedauer',ev.queueMs,ev.queueMs>=200]]
+  const warnings=signals.filter(s=>s[2]).map(s=>s[0])
+  return <div className="ox-stack">
+    <div className="ox-signal">{signals.map(([label,value,alert])=><div key={label} data-alert={alert}><small>{label}</small><b>{num(value,0)} ms</b></div>)}</div>
+    {(warnings.length>0||ev.lagGrace)&&<div className="ox-banner">
+      <CircleAlert size={16}/>{ev.lagGrace?'Lag-Schutz aktiv. ':''}{warnings.length?'Erhöht bei '+warnings.join(', ')+'. ':''}Paketverzögerungen können die Messung verfälschen.
+    </div>}
+    <small>{ev.world} · {ev.ground==null?'Bodenstatus unbekannt':ev.ground?'Am Boden':'In der Luft'} · {num(ev.corrections)} Korrekturen · {num(ev.cps)} CPS · {num(ev.moveRate)} Bewegungen/s</small>
+  </div>
+}
+function Track({ev}){
+  const frames=ev.frames,last=frames.length-1
+  const [step,seek]=useState(last),[playing,play]=useState(false),[rate,speed]=useState(1)
+  const index=Math.min(step,last),row=frames[index],strikes=ev.strikes||[]
+  const eventTime=ev.eventMs??frames[last].t
+  const at=t=>frames.reduce((best,p,i)=>Math.abs(p.t-t)<Math.abs(frames[best].t-t)?i:best,0)
+  const nearest=at(eventTime),hits=strikes.filter(s=>at(s.time)===index&&s.targetPos)
+  const xz=pos=>({x:pos[0],z:pos[2]})
+  const points=[...frames,...strikes.flatMap(s=>[s.origin,s.targetPos].filter(Boolean).map(xz))]
+  const xs=points.map(p=>p.x),zs=points.map(p=>p.z)
   const left=Math.min(...xs),top=Math.min(...zs)
   const width=Math.max(...xs)-left,height=Math.max(...zs)-top
   const scale=Math.min(300/Math.max(.5,width),114/Math.max(.5,height))
   const point=p=>[160+(p.x-left-width/2)*scale,68+(p.z-top-height/2)*scale]
   const [x,y]=point(row)
+  const jump=i=>{play(false);seek(i)}
+  useEffect(()=>{
+    if(!playing)return
+    if(index>=last){play(false);return}
+    const timer=setTimeout(()=>seek(index+1),Math.max(10,frames[index+1].t-row.t)/rate)
+    return ()=>clearTimeout(timer)
+  },[playing,index,rate,last,row.t,frames[index+1]?.t])
   return <div className="ox-track">
+    <div className="ox-row"><b>Beweisclip</b><small>{num((frames[last].t-frames[0].t)/1000,1)} s · {frames.length} Bilder</small>
+      <button className="ox-chip ox-push" onClick={()=>jump(nearest)}>Zum Hinweis</button></div>
     <svg viewBox="0 0 320 136" role="img" aria-label="Bewegung von oben">
-      <polyline points={frames.map(p=>point(p).join(',')).join(' ')} fill="none" stroke="#ad90fe" strokeWidth="2"/>
+      <polyline points={frames.map(p=>point(p).join(',')).join(' ')} fill="none" stroke="#64577b" strokeWidth="2"/>
+      <polyline points={frames.slice(0,index+1).map(p=>point(p).join(',')).join(' ')} fill="none" stroke="#ad90fe" strokeWidth="3"/>
+      <circle cx={point(frames[nearest])[0]} cy={point(frames[nearest])[1]} r="8" fill="none" stroke="#ffbf70" strokeWidth="2"/>
+      {hits.map((hit,i)=>{
+        const [ax,ay]=point(hit.origin?xz(hit.origin):row),[bx,by]=point(xz(hit.targetPos))
+        return <g key={i}><line x1={ax} y1={ay} x2={bx} y2={by} stroke="#ff9388" strokeWidth="2" strokeDasharray="4 2"/>
+          <circle cx={ax} cy={ay} r="4" fill="#62e3bc"/><circle cx={bx} cy={by} r="7" strokeWidth="2" stroke="#ff9388" fill="none"/></g>
+      })}
       <circle cx={x} cy={y} r={5} fill="#b494ff" stroke="white" strokeWidth={2}/>
       <path d={'M'+x+' '+y+'l0 13'} stroke="white" strokeWidth="2" transform={'rotate('+(row.yaw||0)+' '+x+' '+y+')'}/>
     </svg>
-    <input type="range" min={0} max={frames.length-1} aria-label="Bewegungsverlauf" value={step??frames.length-1} onChange={e=>seek(Number(e.target.value))}/>
-    <small>XYZ {num(row.x)} / {num(row.y)} / {num(row.z)} · {num(row.hp)} HP</small>
+    <input type="range" min={0} max={last} aria-label="Bewegungsverlauf" value={index} onChange={e=>jump(Number(e.target.value))}/>
+    <div className="ox-row"><button className="ox-chip" disabled={!index} aria-label="Ein Bild zurück" onClick={()=>jump(index-1)}>‹</button>
+      <button className="ox-chip" disabled={!last} onClick={()=>{if(index===last)seek(0);play(!playing)}}>{playing?'Pause':'Abspielen'}</button>
+      <button className="ox-chip" disabled={index===last} aria-label="Ein Bild vor" onClick={()=>jump(index+1)}>›</button>
+      <select aria-label="Clip-Geschwindigkeit" value={rate} onChange={e=>speed(Number(e.target.value))}>{[.25,.5,1,2].map(n=><option key={n} value={n}>{n}×</option>)}</select>
+      <b className="ox-push">{num(row.t-eventTime,0)} ms</b></div>
+    <small>XYZ {num(row.x)} / {num(row.y)} / {num(row.z)} · {num(row.hp)} HP · {num(row.ping??ev.ping,0)} ms · Blick {num(row.yaw,1)}° / {num(row.pitch,1)}°</small>
+    <small>Gold = Hinweis · Weiß = Blickrichtung · Grün = Angreifer · Rot = Ziel</small>
+    {!!strikes.length&&<div className="ox-list ox-hits">{strikes.map((s,i)=><button key={i} aria-pressed={at(s.time)===index} onClick={()=>jump(at(s.time))}>
+      <b>{num(s.time-eventTime)} ms</b><span>{s.player} → {s.targetName||'#'+s.target}<small>{s.result} · {num(s.damage)} Schaden</small></span>
+      <small className="ox-push">{num(s.distance)} / {num(s.reach)} Blöcke</small>
+    </button>)}</div>}
   </div>
 }
 function Penalty({p,ask,act}) {
@@ -254,9 +297,10 @@ export function AntiCheat({data,act,go}){
         {current&&<Card title={'Fall #'+current.id+' · '+current.name} icon={ShieldCheck} tools={<small>{reviews[current.review]||kinds[current.kind]}</small>}>
           <p>{current.reason||current.check||'Kein Grund hinterlegt.'}</p>
           <small>{current.actor||'Server'} · {current.at?stamp(current.at):'Aktiv'}{current.until>0?' · Bis '+stamp(current.until):''}</small>
-          {ev&&<><small>{ev.world} · {ev.ping} ms · {ev.ground?'Am Boden':'In der Luft'} · {ev.corrections} Korrekturen</small>
-            {!!ev.frames?.length&&<Track key={current.id} frames={ev.frames}/>}</>}
-          {current.replayId&&<button className="link" onClick={()=>go('replays',current.replayId)}>Replay öffnen · {current.replayId}</button>}
+          {ev&&<><LinkQuality ev={ev}/>
+            {!!ev.frames?.length&&<Track key={current.id} ev={ev}/>}</>}
+          {current.replayId&&<button className="link" onClick={()=>go('replays',current.replayId+(ev?.replayTick!=null?'?tick='+Math.max(0,ev.replayTick-40):''))}>
+            {ev?.replayTick!=null?'Match vor dem Hinweis ansehen':'Replay öffnen'} · {current.replayId}</button>}
           {current.review==='open'&&<div className="ox-row">{['dismissed','confirmed'].map(status=>{
             const label=status==='confirmed'?'Hinweis bestätigen':'Verwerfen'
             return <button key={status} className="btn" disabled={read} onClick={()=>ask(label,'Fall #'+current.id+' · '+current.name+'. Es wird keine automatische Strafe verhängt.',()=>act('reviewFlag',{id:current.id,status}))}>{label}</button>

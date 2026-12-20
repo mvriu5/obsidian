@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import assert from 'node:assert/strict';
@@ -31,14 +32,47 @@ function extract(state, previous, count) {
   assert([t,tps,mspt,cpu,ram,packets].every(Number.isFinite), 'Incomplete process metrics');
   const {tick, network, growthMiB, alerts} = state.profiler;
   assert(tick?.count > 0 && Number.isFinite(network?.inPps), 'Missing tick or input metrics');
-  return {t,players,tps,mspt,cpu,ram,packets,tick,network,growthMiB,alerts:alerts.map(a=>a.kind)};
+  return {t,players,tps,mspt,cpu,ram,packets,tick,network,growthMiB,alerts:alerts.map(a=>a.kind),version:state.version};
 }
 
+// Time one peer per client. All other movements still contribute to traffic.
+const histogram=new Uint32Array(60001);
+let matched=0, latencyMax=0;
+const loop=monitorEventLoopDelay({resolution:10});
+function observe(source,body,now){
+  if(!source || body[0]!==((source.id&127)|(source.id>=128?128:0)))return;
+  let id=0;
+  for(let i=0;i<5;i++){
+    id|=(body[i]&127)<<(7*i);
+    if(!(body[i]&128))break;
+  }
+  if(id!==source.id)return;
+  const key=body.readUInt16BE(body.length-2);
+  const start=source.sentAt.get(key);
+  if(start==null)return;
+  source.sentAt.delete(key);
+  const elapsed=(now??performance.now())-start;
+  histogram[Math.min(60000,Math.round(elapsed*10))]++;
+  matched++;
+  latencyMax=Math.max(latencyMax,elapsed);
+}
+function latency(fraction){
+  if(!matched)return null;
+  let left=Math.ceil(matched*fraction);
+  for(let i=0;i<histogram.length;i++)if((left-=histogram[i])<=0)return i/10;
+}
+function wire(clients){
+  return clients.reduce((sum,c)=>sum+c.socket.bytesRead+c.socket.bytesWritten,0);
+}
 function move(client, step) {
   const data = Buffer.alloc(33);
   client.base.forEach((v,i)=>data.writeDoubleBE(v,8*i));
-  data.writeFloatBE((step*7)%360,24);
+  const yaw=(step*7)&255,pitch=((step>>>8)&63)-32;
+  data.writeFloatBE(yaw*360/256,24);
+  data.writeFloatBE(pitch*360/256,28);
   data[32] = 1;
+  if(client.sentAt.size>=256)client.sentAt.delete(client.sentAt.keys().next().value);
+  client.sentAt.set((yaw<<8)|(pitch&255),performance.now());
   return client.packet(31,data);
 }
 
@@ -51,9 +85,16 @@ if (values['self-test']) {
   assert.throws(()=>extract(state,20,4));
   assert.throws(()=>extract(state,10,5));
   assert(!JSON.stringify(extract(state,10,4)).includes('secret'));
-  const data = move({base:[5,64,5],packet:(_,v)=>v},2);
+  const peer={id:129,base:[5,64,5],sentAt:new Map(),packet:(_,v)=>v};
+  const data = move(peer,2);
   assert.equal(data.readDoubleBE(8),64);
-  assert.equal(data.readFloatBE(24),14);
+  assert.equal(data.readFloatBE(24),14*360/256);
+  assert.equal(data.readFloatBE(28),-45);
+  peer.sentAt.set(0x0ee0,100);
+  observe(peer,Buffer.from([129,1,1,14,224]),112.3);
+  observe(peer,Buffer.from([129,1,1,14,224]),122.3);
+  assert.equal(matched,1);
+  assert.equal(latency(.95),12.3);
   console.log('Offline soak checks passed');
   process.exit(0);
 }
@@ -63,7 +104,7 @@ if (!values.run || values.help) {
 }
 assert(positionals.length===1,usage);
 const minutes = bounded(values.minutes ?? 120,1,1440);
-const clients = bounded(values.clients ?? 10,2,128);
+const clients = bounded(values.clients ?? 10,2,500);
 const hz = bounded(values.hz ?? 2,1,10);
 const lobby = Boolean(values.lobby);
 const exe = await realpath(resolve(positionals[0]));
@@ -82,7 +123,7 @@ process.argv[2] = String(port);
 process.argv[3] = '256';
 const core = await import('./core.mjs');
 const output = resolve('soak-'+Date.now()+'-'+process.pid+'.jsonl');
-const config = {minutes,clients,hz,lobby};
+const config = {minutes,clients,hz,lobby,scenario:'rotation-v2',viewDistance:3,compression:256,protocol:779};
 await writeFile(output,JSON.stringify(config)+'\n',{flag:'wx'});
 console.log(output);
 const record = data => appendFile(output,JSON.stringify(data)+'\n');
@@ -90,9 +131,33 @@ const cwd = await mkdtemp(join(tmpdir(),'obsidian-soak-'));
 const origin = 'http://'+host+':'+dashboard;
 let child, closed, timer, error, ready=false, stopping=false;
 let sent=0, received=0, lines=0, warnings=0, sequence=0, samples=0;
+let corrections=0,disconnects=0,telemetryRetries=0;
+async function telemetry(){
+  // Retry only transient reads. Invalid samples and application errors still fail.
+  for(let attempt=0;;attempt++){
+    let response
+    try {
+      response=await fetch(origin+'/api/state',{signal:AbortSignal.timeout(2000),redirect:'error'})
+      if(response.ok)return await response.json()
+      await response.body?.cancel()
+    } catch(e) {
+      check()
+      if(e instanceof SyntaxError||attempt>=2)throw Error('Dashboard read: '+(e.cause?.code||e.message))
+      console.error('Retrying telemetry:',e.cause?.code||e.message)
+    }
+    if(response&&!response.ok&&(response.status!==503||attempt>=2))throw Error('Dashboard HTTP '+response.status)
+    telemetryRetries++
+    await wait(150*(attempt+1))
+  }
+}
 const interrupt = ()=>{ error ??= Error('Interrupted'); };
 process.on('SIGINT',interrupt);
 process.on('SIGTERM',interrupt);
+if(process.send){
+  process.on('message',m=>{if(m==='stop')interrupt()});
+  process.once('disconnect',interrupt);
+  process.channel.unref();
+}
 function check() {
   if (error) throw error;
   for (const c of core.clients) if (c.error) throw c.error;
@@ -134,17 +199,24 @@ try {
   }
   for (let i=0;i<clients;i++) {
     await core.join('Soak'+i,false,c=>{
+      c.uuid=Buffer.from('2673ab01000040008000000000000000','hex');
+      c.uuid.writeUInt32BE(i+1,12);
+      c.sentAt=new Map();
+      c.socket.once('close',()=>{if(!stopping)disconnects++});
       c.onPacket=(id,b)=>{
         if (id===74) {
+          if(sequence)corrections++;
           let offset=0;
           while(b[offset++]&128) {}
           c.base=[0,8,16].map(k=>b.readDoubleBE(offset+k));
         }
-        if (id===56 || id===58) received++;
+        if (id===56 || id===58) {received++;observe(c.source,b)}
       };
     });
     await wait(120);
   }
+  core.clients.forEach((c,i)=>c.source=core.clients[(i+clients-1)%clients]);
+  await core.until(()=>core.clients.every(c=>c.peers.has(c.source.id)),'visibility of latency peers');
   timer = setInterval(()=>{
     if (error) return;
     sequence++;
@@ -155,17 +227,25 @@ try {
     }
   },1000/hz);
   await wait(6500);
+  for(const c of core.clients)c.sentAt.clear();
+  histogram.fill(0);
+  latencyMax=matched=sent=received=corrections=0;
+  loop.enable();
+  const initialBytes=wire(core.clients);
   const start=performance.now(), end=start+minutes*60000;
-  let previous=0, prevReceived=received;
+  let previous=0, prevReceived=received,prevMatched=0;
   while (performance.now()+2500<end) {
     await wait(Math.min(10000,end-performance.now()));
-    const response=await fetch(origin+'/api/state',{signal:AbortSignal.timeout(5000),redirect:'error'});
-    assert(response.ok,'Dashboard HTTP '+response.status);
-    const row=extract(await response.json(),previous,clients);
+    const row=extract(await telemetry(),previous,clients);
     previous=row.t;
-    await record({...row,seconds:Math.round((performance.now()-start)/1000),sent,received,lines,warnings});
+    const seconds=(performance.now()-start)/1000;
+    await record({...row,telemetryRetries,seconds,sent,received,lines,warnings,corrections,disconnects,
+      actualHz:sent/clients/seconds,bytes:wire(core.clients)-initialBytes,driverLoopP99Ms:loop.percentile(99)/1e6,
+      latencyMs:{matched,p50:latency(.5),p95:latency(.95),p99:latency(.99),max:latencyMax}});
     samples++;
     assert(received>prevReceived,'No movement relayed');
+    assert(matched>prevMatched,'No timed peer rotations');
+    prevMatched=matched;
     prevReceived=received;
     check();
   }
@@ -174,6 +254,7 @@ try {
 } catch (e) {
   error ??= e;
 } finally {
+  loop.disable();
   clearInterval(timer);
   stopping=true;
   for (const c of core.clients) c.socket.destroy();
@@ -185,6 +266,6 @@ try {
     if (code!==0) error ??= Error('Exit '+code);
   }
   await rm(cwd,{recursive:true,force:true,maxRetries:3}).catch(e=>{error ??= e});
-  await record({done:!error,samples,error:error?.message,lines,warnings});
+  await record({done:!error,samples,error:error?.message,telemetryRetries,lines,warnings,disconnects});
   if (error) {console.error(error.message);process.exitCode=1}
 }

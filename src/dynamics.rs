@@ -51,6 +51,24 @@ impl Blocks {
             out.push((p, update(p, id)))
         }
     }
+    // Prefer the nearest ledge. Limit the search to two additional
+    // horizontal steps and avoid revisiting the upstream cell.
+    fn outlet(&self, w: &str, p: Cell, prev: Cell, remaining: u8) -> u8 {
+        let down = offset(p, FACES[0]);
+        if down[1] >= 64 && !self.protected(w, down) && matches!(self.state(w, down), 0 | 4962) {
+            return 0;
+        }
+        if remaining == 0 || p[1] <= 64 {
+            return u8::MAX;
+        }
+        FACES[2..]
+            .iter()
+            .map(|&d| offset(p, d))
+            .filter(|&q| q != prev && matches!(self.state(w, q), 0 | 4962) && !self.protected(w, q))
+            .map(|q| self.outlet(w, q, p, remaining - 1).saturating_add(1))
+            .min()
+            .unwrap_or(u8::MAX)
+    }
     fn flow(&mut self, w: &str, p: Cell, out: &mut Vec<(Cell, Packet)>) {
         let s = self.state(w, p);
         let base = liquid(s);
@@ -101,6 +119,15 @@ impl Blocks {
                 return;
             }
         }
+        // Contact from above and from the side must not wait for a slower lava tick.
+        if base == 89 {
+            for q in sides.clone().chain([below]) {
+                let lava = self.state(w, q);
+                if liquid(lava) == 105 {
+                    self.change(w, q, if lava == 105 { 4925 } else { 14 }, out);
+                }
+            }
+        }
         if base == 105 && liquid(under) == 89 {
             self.change(w, below, 1, out);
             return;
@@ -115,10 +142,22 @@ impl Blocks {
         if next >= 8 {
             return;
         }
-        for q in sides {
+        let mut routes = [None; 4];
+        let mut best = u8::MAX;
+        for (i, q) in sides.enumerate() {
             let n = self.state(w, q);
-            if n == 0 || n == 4962 || (liquid(n) == base && n - base > next && n - base < 8) {
-                self.change(w, q, base + next, out)
+            if self.protected(w, q)
+                || !(n == 0 || n == 4962 || (liquid(n) == base && (next..8).contains(&(n - base))))
+            {
+                continue;
+            }
+            let distance = self.outlet(w, q, p, if base == 89 { 2 } else { 1 });
+            best = best.min(distance);
+            routes[i] = Some((q, distance));
+        }
+        for (q, distance) in routes.into_iter().flatten() {
+            if distance == best {
+                self.change(w, q, base + next, out);
             }
         }
     }
@@ -285,6 +324,29 @@ mod tests {
         assert!(b.edit("w", [0, 64, 0], 0));
         run(&mut b, 110);
         assert!(b.snapshot("w").is_empty());
+    }
+    #[test]
+    fn stream_follows_the_nearest_ledge_and_water_cools_lava_on_contact() {
+        let mut b = Blocks::default();
+        b.restore(
+            "w",
+            &[
+                ([0, 65, 0], 89),
+                ([0, 64, 0], 1),
+                ([-1, 64, 0], 1),
+                ([0, 64, -1], 1),
+                ([0, 64, 1], 1),
+                ([12, 64, 0], 89),
+                ([13, 64, 0], 105),
+                ([11, 64, 0], 107),
+            ],
+        )
+        .unwrap();
+        run(&mut b, 10);
+        assert_eq!(b.state("w", [1, 65, 0]), 90);
+        assert_eq!(b.state("w", [-1, 65, 0]), 0);
+        assert_eq!(b.state("w", [13, 64, 0]), 4925);
+        assert_eq!(b.state("w", [11, 64, 0]), 14);
     }
     #[test]
     fn gravity_support_and_mixing() {

@@ -1,6 +1,10 @@
 //! Typed administration on the game thread. Never interpret browser input as console commands.
 use super::*;
 use serde_json::Value;
+#[path = "dashboard_manage.rs"]
+mod manage;
+pub(crate) use manage::items;
+pub(super) use manage::{editable, management};
 
 type ResultText = Result<String, String>;
 
@@ -62,6 +66,9 @@ fn move_player(v: &Value, players: &mut [Player], rt: &mut Runtime) -> ResultTex
         return Err("Diese Welt ist nicht verfügbar.".into());
     }
     if p.before_match.is_some()
+        || p.spectating
+        || p.celebrating
+        || practice_ui::editing(p)
         || rt.practice.queued(p.id)
         || p.dead
         || p.pending
@@ -165,6 +172,8 @@ pub(super) fn run(v: &Value, players: &mut [Player], rt: &mut Runtime, m: &Metri
     let kind = field(v, "action")?;
     match kind {
         "console" => live_console(v, players, rt, m),
+        "plugin" | "config" | "inventory" | "restoreBackup" | "rollback" | "worldConfig"
+        | "startupConfig" | "undoStartup" => manage::execute(v, kind, players, rt),
         "kick" => {
             let i = player_index(v, players)?;
             let a = &mut players[i];

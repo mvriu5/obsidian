@@ -8,6 +8,9 @@ pub(super) use permissions::Permissions;
 // plugin policy are read afresh, never resurrected from an obsolete snapshot.
 #[derive(Default)]
 struct Versions {
+    pending: Option<(String, serde_json::Value)>,
+    revision: u64,
+    editable_previous: bool,
     current: String,
     previous: Option<String>,
 }
@@ -27,17 +30,101 @@ pub(super) fn remember_config() -> Result<(), String> {
         .map_err(|_| "Konfigurationsspeicher fehlt")? = Some(Versions {
         current,
         previous: None,
+        revision: rand::random(),
+        ..Default::default()
     });
     Ok(())
 }
 
 pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), String> {
-    apply_config(players, rt, false)
+    apply_config(players, rt, false, None)
 }
 pub(super) fn rollback(players: &mut [Player], rt: &mut Runtime) -> Result<(), String> {
-    apply_config(players, rt, true)
+    apply_config(players, rt, true, None)
 }
-fn apply_config(players: &mut [Player], rt: &mut Runtime, rollback: bool) -> Result<(), String> {
+pub(super) fn can_rollback() -> bool {
+    VERSIONS.lock().is_ok_and(|v| {
+        v.as_ref()
+            .is_some_and(|s| s.previous.is_some() && s.editable_previous && s.pending.is_none())
+    })
+}
+pub(super) fn revision() -> (String, serde_json::Value) {
+    let lock = VERSIONS.lock().unwrap();
+    lock.as_ref()
+        .map(|s| {
+            (
+                s.revision.to_string(),
+                s.pending.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default()
+}
+pub(super) fn stage(
+    next: Option<(&serde_json::Value, serde_json::Value)>,
+) -> Result<String, String> {
+    let mut lock = VERSIONS.lock().map_err(|_| "Konfiguration gesperrt")?;
+    let s = lock.as_mut().ok_or("Konfiguration fehlt")?;
+    let disk = std::fs::read_to_string("obsidian.toml").map_err(|e| e.to_string())?;
+    if &disk != s.pending.as_ref().map_or(&s.current, |p| &p.0) {
+        return Err("Datei extern geändert.".into());
+    }
+    let staged = if let Some((v, safe)) = next {
+        let mut doc = s
+            .current
+            .parse::<toml::Table>()
+            .map_err(|e| e.to_string())?;
+        doc.insert(
+            "view_distance".into(),
+            toml::Value::Integer(v["viewDistance"].as_i64().ok_or("Sichtweite fehlt")?),
+        );
+        let practice = doc
+            .entry("practice")
+            .or_insert_with(|| toml::Value::Table(Default::default()))
+            .as_table_mut()
+            .ok_or("Practice fehlt")?;
+        for (key, field) in [("practice", "enabled"), ("lobby", "lobby")] {
+            practice.insert(
+                field.into(),
+                toml::Value::Boolean(v[key].as_bool().ok_or("Schalter fehlt")?),
+            );
+        }
+        let raw = toml::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+        Settings::load_from(&raw)?;
+        Some((raw, safe))
+    } else {
+        if s.pending.is_none() {
+            return Err("Keine vorgemerkten Änderungen.".into());
+        }
+        None
+    };
+    let target = staged.as_ref().map_or(&s.current, |p| &p.0);
+    storage::atomic(std::path::Path::new("obsidian.toml"), target.as_bytes())
+        .map_err(|e| e.to_string())?;
+    s.pending = staged;
+    s.revision = s.revision.wrapping_add(1);
+    Ok(if s.pending.is_some() {
+        "Für den nächsten Start gespeichert."
+    } else {
+        "Vormerkung zurückgenommen."
+    }
+    .into())
+}
+pub(super) fn configure(
+    players: &mut [Player],
+    rt: &mut Runtime,
+    update: fn(&str, &serde_json::Value) -> Result<String, String>,
+    input: &serde_json::Value,
+) -> Result<(), String> {
+    let current = std::fs::read_to_string("obsidian.toml").map_err(|e| e.to_string())?;
+    let next = update(&current, input)?;
+    apply_config(players, rt, false, Some((current, next)))
+}
+fn apply_config(
+    players: &mut [Player],
+    rt: &mut Runtime,
+    rollback: bool,
+    update: Option<(String, String)>,
+) -> Result<(), String> {
     let mut locked = VERSIONS
         .lock()
         .map_err(|_| "Konfigurationsspeicher fehlt")?;
@@ -45,7 +132,16 @@ fn apply_config(players: &mut [Player], rt: &mut Runtime, rollback: bool) -> Res
         .as_mut()
         .ok_or("Keine Startkonfiguration gespeichert")?;
     let disk = std::fs::read_to_string("obsidian.toml").map_err(|e| e.to_string())?;
-    let candidate = if rollback {
+    let write = rollback || update.is_some();
+    if versions.pending.is_some() {
+        return Err("Neustart oder Rücknahme der vorgemerkten Einstellungen erforderlich.".into());
+    }
+    let candidate = if let Some((original, next)) = update {
+        if original != disk || disk != versions.current {
+            return Err("Konfiguration extern geändert. Erst neu laden.".into());
+        }
+        next
+    } else if rollback {
         if disk != versions.current {
             return Err(
                 "Nicht geladene Änderungen in obsidian.toml. Datei zuerst sichern und abgleichen."
@@ -99,9 +195,13 @@ fn apply_config(players: &mut [Player], rt: &mut Runtime, rollback: bool) -> Res
     let access = storage::Access::load()?;
     rt.plugins.flush().map_err(|e| e.to_string())?;
     let plugins = Plugins::load()?;
-    if rollback {
+    if write {
         storage::atomic(std::path::Path::new("obsidian.toml"), candidate.as_bytes())
             .map_err(|e| e.to_string())?;
+    }
+    if candidate != versions.current {
+        versions.revision = versions.revision.wrapping_add(1);
+        versions.editable_previous = write && (!rollback || versions.editable_previous);
     }
     versions.accept(candidate);
     drop(locked);
@@ -427,6 +527,7 @@ mod tests {
         let mut versions = Versions {
             current: "initial".into(),
             previous: None,
+            ..Default::default()
         };
         versions.accept("new".into());
         versions.accept("new".into());

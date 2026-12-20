@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod alerts;
 mod anvil;
 mod arena;
 mod auth;
@@ -61,6 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     println!("{}", recipes::summary());
+    let notifications = alerts::Alerts::start();
     let safety_session = safety::session()?;
     network::configure(&n);
     let listener = TcpListener::bind((n.bind, cfg.port))?;
@@ -157,8 +159,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     drop(listener);
     STOP.store(true, Relaxed);
-    game.join().map_err(|_| "server runtime failed")?;
+    if game.join().is_err() {
+        notifications.finish(alerts::Event::Failed);
+        return Err("server runtime failed".into());
+    }
     safety_session.finish()?;
+    notifications.finish(if arena::restart_requested() {
+        alerts::Event::Restart
+    } else {
+        alerts::Event::Shutdown
+    });
     if arena::restart_requested() {
         std::process::exit(75);
     }

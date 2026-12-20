@@ -29,7 +29,7 @@ function Archive({rows,go}){
  </section>
 }
 
-function ArchivePlayer({id,token,go,notify}){
+function ArchivePlayer({id,initialTick,token,go,notify}){
  const [result,set]=useState(null),[attempt,retry]=useState(0)
  useEffect(()=>{
   if(!isReplayId(id)){set({error:'Ungültige Replay-ID.'});return}
@@ -62,7 +62,7 @@ function ArchivePlayer({id,token,go,notify}){
    {!result&&<p role="status">Replay wird geladen …</p>}
    {result?.error&&<><p role="alert">{result.error}</p>{isReplayId(id)&&<button className="btn" onClick={()=>retry(attempt+1)}>Erneut versuchen</button>}</>}
   </section>
-  {result?.frames&&<Player {...result}/>}
+  {result?.frames&&<Player {...result} initialTick={initialTick}/>}
  </div>
 }
 // Synthesize short, unobtrusive cues from the recorded sound events.
@@ -100,8 +100,8 @@ function Gear({pose}){
   {pose.effects.map(([,id,amp])=><small key={id}>Effekt {id} · Stufe {amp+1} </small>)}
  </details>
 }
-function Player({frames,archive}){
- const [index,seek]=useState(0),[speed,rate]=useState(1),[playing,play]=useState(false)
+function Player({frames,archive,initialTick}){
+ const [index,seek]=useState(()=>Number.isFinite(initialTick)?frameAt(frames,initialTick-40):0),[speed,rate]=useState(1),[playing,play]=useState(false)
  const [arena,pick]=useState(''),[three,show]=useState(true)
  const [allHits,filter]=useState(false)
  const highlights=useMemo(()=>archive?.highlights.filter(e=>allHits||e.kind!=='hit')
@@ -210,7 +210,7 @@ export default function Replays({studio,data,act,go,focusId}){
  const restricted=data.operations?.role==='viewer'
  if(focusId&&!restricted)return <div className="studio">
   {recording&&<button className="btn danger" onClick={()=>record(false)}>● Lokale Aufnahme beenden</button>}
-  <ArchivePlayer key={focusId} id={focusId} token={data.token} go={go} notify={notify}/>
+  <ArchivePlayer key={focusId} id={focusId.split('?')[0]} initialTick={Number(new URLSearchParams(focusId.split('?')[1]).get('tick')??NaN)} token={data.token} go={go} notify={notify}/>
  </div>
  return <div className="studio">
   {restricted?<section className="flex pane">

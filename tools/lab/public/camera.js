@@ -37,7 +37,7 @@ const FightCamera=(()=>{
   }
   let scene,base,kitName,masked='',patches,patchSize=0,lastTiles;
   const cellKey=(x,y,z)=>x*65536+y*256+z;
-  const ground=index=>index===7?71:65;
+  const ground=index=>index===0?92:index===7?71:65;
   const itemName=v=>String(v||'').replace(/^minecraft:/,'').toLowerCase();
   function colorFor(name){
     if(name.includes('diamond'))return '58f0ee';
@@ -54,7 +54,7 @@ const FightCamera=(()=>{
     return '8c899a';
   }
   function baseMap(index,kit){
-    const bytes=atob(geometry.arenas[index-1]),cells=new Map();
+    const bytes=atob(index===0?geometry.lobby:geometry.arenas[index-1]),cells=new Map();
     for(let i=0;i<bytes.length;i+=4){
       const x=bytes.charCodeAt(i)-128,y=bytes.charCodeAt(i+1)-128,z=bytes.charCodeAt(i+2)-128;
       cells.set(x*65536+y*256+z,{x,y,z,c:palette[bytes.charCodeAt(i+3)]});
@@ -84,16 +84,31 @@ const FightCamera=(()=>{
     return cells;
   }
   function build(cells,removed){
-    const vertices=[],offset=[1,-1,65536,-65536,256,-256];
-    for(const [key,{x,y,z,c}] of cells){
-      if(removed.has(key))continue;
+    const offset=[1,-1,65536,-65536,256,-256];
+    // Reserve exactly the visible faces. Avoid a multi-million-element JS array for the lobby.
+    let faces=0;
+    const masks=new Uint8Array(cells.size);
+    let at=0;
+    for(const key of cells.keys()){
+      if(removed.has(key)){at++;continue;}
       let visible=0;
-      for(let j=0;j<5;j++)if(!cells.has(key+offset[j])||removed.has(key+offset[j])) visible|=1<<j;
+      for(let j=0;j<5;j++)if(!cells.has(key+offset[j])||removed.has(key+offset[j])) {visible|=1<<j;faces++;}
+      masks[at++]=visible;
+    }
+    const data=new Float32Array(faces*36);
+    let cursor=0;
+    const vertices={push(x,y,z,r,g,b){
+      data[cursor++]=x;data[cursor++]=y;data[cursor++]=z;
+      data[cursor++]=r;data[cursor++]=g;data[cursor++]=b;
+    }};
+    at=0;
+    for(const {x,y,z,c} of cells.values()){
+      const visible=masks[at++];
       if(!visible)continue;
       const brightness=.97+Math.sin(17*x+37*z+4*y)*.044;
       cube(vertices,(a,b,d)=>[x+a,y+b,z+d],c,visible,brightness);
     }
-    return new Float32Array(vertices);
+    return data;
   }
   function updateMap(index,kit,tiles){
     const rebuild=model!==index||kit!==kitName;
@@ -119,6 +134,7 @@ const FightCamera=(()=>{
       gl.bindBuffer(gl.ARRAY_BUFFER,terrain);
       gl.bufferData(gl.ARRAY_BUFFER,mesh,gl.STATIC_DRAW);
       staticSize=mesh.length/6;
+      if(index===0)base.clear(); // The static lobby never receives replay patches.
     }
     const offset=[1,-1,65536,-65536,256,-256];
     for(const [key,{x,y,z,color,fluid,level}] of variants){
@@ -145,7 +161,7 @@ const FightCamera=(()=>{
       vec3 rel=pos-eye;
       depth=dot(rel,forward);
       height=pos.y;
-      gl_Position=vec4(dot(rel,rightDir)*focal.x,dot(rel,upDir)*focal.y,depth*1.001-.16,depth);
+      gl_Position=vec4(dot(rel,rightDir)*focal.x,dot(rel,upDir)*focal.y,depth*1.0004-.16,depth);
       tint=color;
     }`;
   const frag=`
@@ -366,7 +382,7 @@ const FightCamera=(()=>{
   function frameStep(now){
     if(!live)return;
     frame=requestAnimationFrame(frameStep);
-    if(now-previous<25||!roster.length||document.hidden)return;
+    if(now-previous<(model===0?(roster.length?40:65):25)||(!roster.length&&model!==0)||document.hidden)return;
     const dt=Math.min(.12,(now-previous)/1000);
     previous=now;
     const time=replayClock()??Date.now(),w=surface.clientWidth,h=surface.clientHeight;
@@ -381,7 +397,7 @@ const FightCamera=(()=>{
       }
     }
     const fighters=roster.map((p,i)=>{
-      const goal=[p.pos[0],p.pos[1]-(model===7?71:65),p.pos[2]];
+      const goal=[p.pos[0],p.pos[1]-ground(model),p.pos[2]];
       if(!points.has(p.name)){
         const ctx=portrait(p.name).getContext('2d');
         const sample=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data.slice(0,3),v=>v/255);
@@ -403,10 +419,10 @@ const FightCamera=(()=>{
     const focus=lead&&fighters.includes(lead)?[lead]:fighters;
     const target=[0,1.08,0];
     for(const q of focus)q.xyz.forEach((v,j)=>target[j]+=v/focus.length);
-    const spread=Math.max(...focus.map(q=>Math.hypot(q.xyz[0]-target[0],q.xyz[2]-target[2])));
+    const spread=Math.max(0,...focus.map(q=>Math.hypot(q.xyz[0]-target[0],q.xyz[2]-target[2])));
     const pov=firstPerson&&lead&&fighters.includes(lead)?roster[fighters.indexOf(lead)]:null;
     const aspect=w/h, f=pov?1.43/radius:2.04;
-    const desired=Math.max(lead?4.7:5.7,spread*(1.15+f/aspect)+2.45)*radius;
+    const desired=Math.max(lead?4.7:model===0?(focus.length?25:85):5.7,spread*(1.15+f/aspect)+2.45)*radius;
     const k=1-Math.exp(-dt*7);
     if(!center){center=target;dist=desired;heading=lead?lead.rot:0;}
     center=center.map((v,i)=>mix(v,target[i],k));
@@ -446,7 +462,7 @@ const FightCamera=(()=>{
     if(pov){
       g.fillStyle='#fff';g.fillRect(w/2-7,h/2-1,14,2);g.fillRect(w/2-1,h/2-7,2,14);
     }
-    if(analysing)drawAnalysis(g,fighters,time,w,h,xyz=>{
+    if(analysing&&fighters.length)drawAnalysis(g,fighters,time,w,h,xyz=>{
       const dot=dir=>dir.reduce((v,n,j)=>v+n*(xyz[j]-eye[j]),0);
       const depth=dot(forward);
       if(depth<.15)return null;
@@ -483,9 +499,10 @@ const FightCamera=(()=>{
     if(!gl&&!init($('stage')))return false;
     analysisControl();
     scene=state;updateMap(map,rows[0]?.kit,state?.tiles);
-    roster=rows.filter(p=>p.pos&&p.status!=='Zuschauer');
-    if(!roster.length)return false;
-    if(!live||key!==id){points.clear();center=null;tracking='';firstPerson=false;spin=0;tilt=.32;radius=1;id=key;}
+    roster=rows.filter(p=>p.pos&&(map===0||p.status!=='Zuschauer'));
+    for(const name of points.keys())if(!roster.some(p=>p.name===name))points.delete(name);
+    if(!roster.length&&map!==0)return false;
+    if(!live||key!==id){points.clear();center=null;tracking='';firstPerson=false;spin=0;tilt=map===0?.73:.32;radius=1;id=key;}
     const select=$('tracking'),keys=roster.map(p=>p.name);
     if(!keys.includes(tracking)){tracking='';firstPerson=false;}
     if(select.dataset.list!==keys.join(',')){
@@ -498,6 +515,6 @@ const FightCamera=(()=>{
   }
   function turn(dx,dy){if(firstPerson)return;spin-=dx*.009;tilt=Math.min(1.47,Math.max(.05,tilt+dy*.007));}
   function follow(name){firstPerson=name.startsWith('pov:');tracking=firstPerson?name.slice(4):name;spin=0;center=null;radius=1;$('tracking').value=name;}
-  function zoomBy(n){radius=n?Math.min(2.4,Math.max(.42,radius*n)):1;if(!n){spin=0;tilt=.32;}}
+  function zoomBy(n){radius=n?Math.min(model===0?5:2.4,Math.max(model===0?.09:.42,radius*n)):1;if(!n){spin=0;tilt=model===0?.73:.32;}}
   return {start,stop,turn,follow,zoomBy,percent:()=>Math.round(100/radius)+'%',active:()=>live};
 })();

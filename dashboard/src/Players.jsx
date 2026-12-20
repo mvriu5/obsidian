@@ -6,6 +6,7 @@ import {
   ShieldCheck, ShieldMinus, Signal, Sword, Swords, UserRound, Users
 } from 'lucide-react'
 import {Head} from './Head'
+import {SlotEditor} from './Management'
 import './Players.css'
 
 const equipment = [
@@ -18,22 +19,28 @@ const regions=[[5,6,7,8,45], Array.from({length:27},(_,i)=>9+i), Array.from({len
 const titles=['Rüstung & Nebenhand','Rucksack','Schnellzugriff']
 const itemName=item=>item.replace('minecraft:','').replaceAll('_',' ')
 
-function Inventory({player}){
+function Inventory({player,admin,act}){
   const [picked,pick]=useState(null)
+  const canEdit=admin&&player.editable
+  useEffect(()=>{if(!canEdit)pick(null)},[canEdit])
   const slots=new Map(player.inventory.map(s=>[s.slot,s]))
   const info=slots.get(picked??(36+player.selected))
-  return <section className="plr-pack" aria-label="Inventar">
+  return <><section className="plr-pack" aria-label="Inventar">
     {regions.map((row,i)=><div key={i} role="group" aria-label={titles[i]}>{row.map(slot=>{
       const stack=slots.get(slot)
       const [,Icon,color]=stack ? equipment.find(([pattern])=>pattern.test(stack.item))||fallback : fallback
       const label=stack ? itemName(stack.item)+' × '+stack.count:'Leer'
       return <button key={slot} type="button" className={slot===36+player.selected?'held':''} aria-label={'Platz '+slot+' · '+label}
-        title={label} disabled={!stack} aria-pressed={slot===picked} onClick={()=>pick(picked===slot?null:slot)} style={{color}}>
+        title={label} disabled={!stack&&!(canEdit&&slot>=9&&slot<=44)} aria-pressed={slot===picked} onClick={()=>pick(picked===slot?null:slot)} style={{color}}>
         {stack && <Icon size={16}/>}{stack?.count>1 && <small>{stack.count}</small>}
       </button>
     })}</div>)}
-    <p>{info ? itemName(info.item)+' × '+info.count : slots.size?'Gegenstand auswählen':'Inventar leer'}</p>
+    <p>{info ? itemName(info.item)+' × '+info.count : picked!=null?'Leer':slots.size?'Gegenstand auswählen':'Inventar leer'}</p>
   </section>
+    {canEdit&&picked>=9&&picked<=44
+      ?<SlotEditor player={player} key={picked} slot={picked} stack={slots.get(picked)} act={act} close={()=>pick(null)}/>
+      :admin&&<small>{canEdit?'Zum Bearbeiten einen Platz im Rucksack oder Schnellzugriff wählen.':'Inventar aktuell gesperrt. Zum Bearbeiten Match, Queue oder offenes Menü verlassen.'}</small>}
+  </>
 }
 
 const states={lobby:'Lobby',queue:'Queue',fight:'Im Kampf',countdown:'Countdown',spectator:'Zuschauer',end:'Rundenende',online:'Online'}
@@ -77,7 +84,7 @@ function Confirm({pending,close,act}){
   </dialog>
 }
 
-function Detail({player:p,worlds,access,act,ask,go,back}){
+function Detail({player:p,worlds,access,act,ask,go,back,admin}){
   const [tab,setTab]=useState('live')
   const [msg,setMsg]=useState('')
   const [busy,setBusy]=useState(false)
@@ -102,6 +109,7 @@ function Detail({player:p,worlds,access,act,ask,go,back}){
     <div className="plr-bars">
       <span><Heart size={15} fill="currentColor"/>{hp(p.hp)} HP</span>
       <span><Signal size={15}/>{p.ping} ms</span>
+      <span>{p.verified?'UUID bestätigt':'Offline-Profil'}</span><span>{p.signedSkin?'Skin mit Signatur':'Standard-Skin'}</span>
       <span><Swords size={15}/>{p.elo??'–'} Elo</span>
     </div>
     <div className="plr-sub">{[['live','Live'],['pack','Inventar'],['admin','Verwalten']].map(([key,title])=>
@@ -122,7 +130,7 @@ function Detail({player:p,worlds,access,act,ask,go,back}){
           <button type="submit" className="btn primary" aria-label="Senden" disabled={!msg.trim()||busy}><Send size={16}/></button>
         </form>
       </>}
-      {tab==='pack' && (p.inventory ? <Inventory player={p}/> : <p>Inventar nicht verfügbar</p>)}
+      {tab==='pack' && (p.inventory ? <Inventory player={p} act={act} admin={admin}/> : <p>Inventar nicht verfügbar</p>)}
       {tab==='admin' && <div className="plr-tools">
         {p.matchId!=null || ['queue','spectator','end'].includes(p.status)
           ? <button className="btn" onClick={()=>request('leave')}><LogOut size={15}/>{p.status==='queue'?'Queue verlassen':p.status==='spectator'?'Zuschauen beenden':'Match verlassen'}</button>
@@ -228,7 +236,7 @@ export default function Players({data,act,go,focusId,studio}){
           </div>}
           {pages>1&&<div className="plr-pages"><button className="btn" disabled={!index} onClick={()=>{setPage(index-1);select(null)}} aria-label="Zurück"><ChevronLeft size={16}/></button>{index+1} / {pages}<button className="btn" disabled={index+1>=pages} onClick={()=>{setPage(index+1);select(null)}} aria-label="Weiter"><ChevronRight size={16}/></button></div>}
         </section>
-        {player ? <Detail key={player.id} player={player} worlds={data.worlds||[]} access={data.access} act={act} ask={ask} go={go} back={()=>select(null)}/> :
+        {player ? <Detail key={player.id} player={player} admin={data.operations?.role==='admin'} worlds={data.worlds||[]} access={data.access} act={act} ask={ask} go={go} back={()=>select(null)}/> :
           <section className="plr-detail plr-empty"><UserRound size={32}/><strong>{selected==null?'Spielerprofil':'Spieler nicht mehr online'}</strong>
             {selected==null?<span>Wähle einen Spieler für Details und Aktionen.</span>:<button className="btn" onClick={()=>select(null)}>Zur Liste</button>}
           </section>}

@@ -187,6 +187,14 @@ fn palette_id(entry: &Tag<'_>) -> io::Result<i32> {
     Ok(match name.strip_prefix("minecraft:").unwrap_or(name) {
         "air" | "void_air" | "cave_air" | "short_grass" | "tall_grass" | "fern" | "vine"
         | "light" => 0,
+        "oak_slab" | "stone_slab" | "cobblestone_slab" => {
+            state_id(name).ok_or_else(bad)?
+                + 2 * (property_index(entry, "type", &["top", "bottom", "double"], 1)? - 1)
+        }
+        "oak_stairs" | "cobblestone_stairs" => {
+            state_id(name).ok_or_else(bad)? + 20 * property_index(entry, "facing", &HORIZONTAL, 0)?
+                - 10 * property_index(entry, "half", &["bottom", "top"], 0)?
+        }
         "ladder" => 7308 + 2 * property_index(entry, "facing", &HORIZONTAL, 0)?,
         "hopper" => {
             let enabled = property_index(entry, "enabled", &BOOL, 0)?;
@@ -433,6 +441,39 @@ fn section(b: &mut Vec<u8>, y: i32, states: &[i32]) -> io::Result<()> {
                     ],
                 );
             }
+            16003 | 16005 | 16007 | 16075 | 16077 | 16079 | 16099 | 16101 | 16103 => {
+                let base = state_id(state_name(state).ok_or_else(bad)?).ok_or_else(bad)?;
+                properties(
+                    b,
+                    &[
+                        (
+                            "type",
+                            ["top", "bottom", "double"][((state - base + 2) / 2) as usize],
+                        ),
+                        ("waterlogged", "false"),
+                    ],
+                )
+            }
+            5464..=5534 | 7336..=7406 => {
+                let base = state_id(state_name(state).ok_or_else(bad)?).ok_or_else(bad)?;
+                let n = (state - base + 10) as usize;
+                properties(
+                    b,
+                    &[
+                        ("facing", HORIZONTAL[n / 20]),
+                        (
+                            "half",
+                            if n.is_multiple_of(20) {
+                                "top"
+                            } else {
+                                "bottom"
+                            },
+                        ),
+                        ("shape", "straight"),
+                        ("waterlogged", "false"),
+                    ],
+                )
+            }
             7308 | 7310 | 7312 | 7314 => properties(
                 b,
                 &[
@@ -598,6 +639,12 @@ mod tests {
         let mut blocks = vec![
             ([-1, 64, -1], 1),
             ([-2, 64, -1], 95),
+            ([-2, 65, -1], 16003),
+            ([-2, 66, -1], 16079),
+            ([-2, 67, -1], 16101),
+            ([-2, 68, -1], 5464),
+            ([-2, 69, -1], 7406),
+            ([-2, 70, -1], 7312),
             ([-3, 64, -1], 113),
             ([-512, 319, -512], 1),
             ([-16, 79, -16], 1),

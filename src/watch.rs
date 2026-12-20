@@ -3,10 +3,12 @@
 //! sanctions. Thresholds indicate events worth reviewing, not proof.
 use super::Player;
 use crate::ui;
+#[path = "watch_patterns.rs"]
+mod patterns;
 
 const COOLDOWN: u64 = 10_000;
 const LAG_MS: u64 = 350;
-const MAX_PENDING: usize = 9;
+const MAX_PENDING: usize = 15;
 const CLICK_SAMPLES: usize = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,6 +22,12 @@ enum Check {
     Hover,
     Impulse,
     Pitch,
+    AimAssist,
+    KillAura,
+    Timer,
+    Scaffold,
+    NoSlow,
+    Fly,
 }
 
 struct Evidence {
@@ -139,10 +147,21 @@ struct Frame {
     yaw: f32,
     pitch: f32,
     hp: f32,
+    ping: u64,
+    ground: bool,
 }
 
 #[derive(Default)]
 pub struct Watch {
+    patterns: patterns::Patterns,
+    lag_until: u64,
+    last_review: Option<u64>,
+    last_ping: Option<u64>,
+    jitter: u64,
+    tick_gap: u64,
+    queue: u64,
+    cps: u64,
+    move_rate: u64,
     frames: std::collections::VecDeque<Frame>,
     alerts: bool,
     next_alert: u64,
@@ -160,6 +179,40 @@ pub struct Watch {
 }
 
 impl Watch {
+    pub(super) fn queued(&mut self, ms: u64, now: u64) {
+        self.queue = ms;
+        if ms >= 200 {
+            self.lag_until = self
+                .lag_until
+                .max(now.saturating_add(ms).saturating_add(1000));
+        }
+    }
+    fn link(&mut self, now: u64, ping: u64) {
+        self.tick_gap = self
+            .last_review
+            .replace(now)
+            .map_or(0, |t| now.saturating_sub(t));
+        let change = self
+            .last_ping
+            .replace(ping)
+            .filter(|&last| last != 0 && ping != 0)
+            .map_or(0, |last| last.abs_diff(ping));
+        if change != 0 {
+            self.jitter = change;
+        } else if now >= self.lag_until {
+            self.jitter = 0;
+        }
+        if ping >= LAG_MS || self.tick_gap > 200 || change >= 100 {
+            self.lag_until = self.lag_until.max(now.saturating_add(1000));
+        }
+    }
+    pub(super) fn last_time(&self) -> u64 {
+        self.last_review.unwrap_or_default()
+    }
+    pub(super) fn metrics(&self, now: u64) -> serde_json::Value {
+        serde_json::json!({"eventMs":now,"tickGapMs":self.tick_gap,"jitterMs":self.jitter,"queueMs":self.queue,
+        "lagGrace":now<self.lag_until,"cps":self.cps,"moveRate":self.move_rate})
+    }
     pub(super) fn frames(&self) -> serde_json::Value {
         serde_json::json!(&self.frames)
     }
@@ -173,13 +226,16 @@ impl Watch {
     pub fn toggle(&mut self) -> String {
         self.set_alerts(!self.alerts);
         (if self.alerts {
-            "Watch alerts enabled (review only)"
+            "Watch-Hinweise aktiviert. Fälle manuell prüfen."
         } else {
-            "Watch alerts disabled"
+            "Watch-Hinweise deaktiviert."
         })
         .into()
     }
     fn report(&mut self, check: Check, now: u64, detail: impl FnOnce() -> String) {
+        if check != Check::Spam && now < self.lag_until {
+            return;
+        }
         let next = &mut self.cooldown[check as usize];
         if now < *next || self.pending.len() >= MAX_PENDING {
             return;
@@ -207,10 +263,13 @@ impl Watch {
             let frame = std::mem::take(t);
             let span = elapsed.max(1000);
             let rate = |count: u32| u64::from(count) * 1000 / span;
+            self.cps = rate(frame.attacks).max(rate(frame.swings));
+            self.move_rate = rate(frame.moves);
+            self.clock_sample(self.move_rate, elapsed, now);
             if rate(frame.total) > 240 || rate(frame.moves) > 90 {
                 self.report(Check::Spam, now, || {
                     format!(
-                        "{} packets in {elapsed}ms moves={} attacks={} swings={} (bursts possible)",
+                        "{} Pakete in {elapsed} ms · Bewegung {} · Angriffe {} · Schwünge {} · Paketstau prüfen",
                         frame.total, frame.moves, frame.attacks, frame.swings
                     )
                 });
@@ -218,7 +277,7 @@ impl Watch {
             if rate(frame.attacks) > 26 || rate(frame.swings) > 32 {
                 self.report(Check::ClickRate, now, || {
                     format!(
-                        "attacks={} swings={} in {elapsed}ms (legacy rapid clicks enabled)",
+                        "{} Angriffe und {} Schwünge in {elapsed} ms · schnelles Klicken ist erlaubt",
                         frame.attacks, frame.swings
                     )
                 });
@@ -227,7 +286,7 @@ impl Watch {
         if kind == 1
             && let Some((mean, sigma)) = self.clicks.sample(now)
         {
-            self.report(Check::Cadence,now,||format!("{CLICK_SAMPLES} attack intervals mean={mean:.1}ms sd={sigma:.1}ms (clock quantization possible)"));
+            self.report(Check::Cadence,now,||format!("{CLICK_SAMPLES} Angriffsintervalle · Mittel {mean:.1} ms · Streuung {sigma:.1} ms · Tickraster prüfen"));
         }
     }
 
@@ -238,22 +297,23 @@ impl Watch {
             || !limit.is_finite()
             || distance < 0.
             || limit <= 0.
-            || ping > LAG_MS
+            || ping >= LAG_MS
+            || now < self.lag_until
         {
             self.reach = Runs::default();
             self.aim = Runs::default();
             return;
         }
         let slack = 0.25 + ping as f64 * 0.002;
-        if distance > limit + slack {
+        if on_target && distance > limit + slack {
             if self.reach.add(now, 2500, 4) {
-                self.report(Check::Reach,now,||format!("4 long attempts in 2.5s, last={distance:.2} limit={limit:.2} allowance={slack:.2} ping={ping}ms on_ray={on_target}"));
+                self.report(Check::Reach,now,||format!("4 zu weite Angriffe in 2,5 s · Abstand ca. {distance:.2} · Limit {limit:.2} + {slack:.2} Toleranz · {ping} ms"));
             }
-        } else if !on_target && distance > 0.6 {
+        } else if !on_target && distance > 0.6 && distance <= limit + slack {
             if self.aim.add(now, 1500, 8) {
-                self.report(Check::Aim,now,||format!("8 ray/hitbox misses in 1.5s, last={distance:.2} limit={limit:.2} ping={ping}ms (target movement possible)"));
+                self.report(Check::Aim,now,||format!("8 Angriffe neben der Hitbox in 1,5 s · Abstand ca. {distance:.2} · {ping} ms · Zielbewegung prüfen"));
             }
-        } else if on_target {
+        } else {
             self.aim = Runs::default();
             self.reach = Runs::default();
         }
@@ -268,11 +328,12 @@ impl Watch {
         if pitch.is_finite() && pitch.abs() <= 90.01 {
             self.pitch = Runs::default();
         } else if self.pitch.add(now, 1500, 3) {
-            self.report(Check::Pitch,now,||format!("3 pitch samples outside +/-90 degrees in 1.5s, last={pitch:.2} (check client mods)"));
+            self.report(Check::Pitch,now,||format!("3 Blickwinkel außerhalb ±90° in 1,5 s · zuletzt {pitch:.2}° · Client-Mods prüfen"));
         }
     }
 
     pub fn reset_motion(&mut self) {
+        self.patterns = patterns::Patterns::default();
         self.pending.retain(|e| e.check == Check::Spam);
         self.frames.clear();
         self.clicks = Cadence::default();
@@ -284,6 +345,7 @@ impl Watch {
     }
     pub fn context(&mut self, fast: bool, special: bool) {
         if special || fast != self.fast || special != self.special {
+            self.patterns = patterns::Patterns::default();
             self.motion = Motion::default();
         }
         self.fast = fast;
@@ -313,7 +375,11 @@ impl Watch {
     }
 
     pub fn movement(&mut self, from: [f64; 3], to: [f64; 3], ground: bool, now: u64, ping: u64) {
-        if self.special || ping > LAG_MS || !from.iter().chain(&to).all(|n| n.is_finite()) {
+        if self.special
+            || ping >= LAG_MS
+            || now < self.lag_until
+            || !from.iter().chain(&to).all(|n| n.is_finite())
+        {
             self.motion = Motion::default();
             return;
         }
@@ -327,6 +393,7 @@ impl Watch {
         {
             self.motion = Motion::default();
         }
+        self.traversal(from, to, ground, now, ping);
         self.motion.last = Some(now);
         if let Some(response) = &mut self.motion.impulse {
             // The input timestamp was captured on receipt, not when this
@@ -351,7 +418,7 @@ impl Watch {
             {
                 if elapsed <= 900 && v.samples >= 4 && v.traveled < 0.08 && v.rise < 0.07 {
                     if self.motion.weak.add(now, 12000, 3) {
-                        self.report(Check::Impulse,now,||format!("3 weak responses in 12s, impulse xz={:.2} y={:.2} moved={:.2} rose={:.2} over {elapsed}ms ping={ping}ms (walls or ceiling possible)",v.horizontal,v.vertical,v.traveled,v.rise));
+                        self.report(Check::Impulse,now,||format!("3 schwache Reaktionen in 12 s · Impuls XZ {:.2}, Y {:.2} · Weg {:.2}, Höhe {:.2} in {elapsed} ms · {ping} ms · Wände und Decke prüfen",v.horizontal,v.vertical,v.traveled,v.rise));
                     }
                 } else {
                     self.motion.weak = Runs::default();
@@ -405,10 +472,10 @@ impl Watch {
             }
         }
         if let Some((bps, limit, count)) = speed_event {
-            self.report(Check::Speed,now,||format!("2 fast windows, last={bps:.1} blocks/s threshold={limit:.1}, samples={count} ping={ping}ms (check ice and boosts)"));
+            self.report(Check::Speed,now,||format!("2 schnelle Abschnitte · {bps:.1} Blöcke/s bei Schwelle {limit:.1} · {count} Messungen · {ping} ms · Eis und Effekte prüfen"));
         }
         if let Some((time, count, path)) = hover_event {
-            self.report(Check::Hover,now,||format!("level airborne motion for {time}ms, path={path:.1} samples={count} ping={ping}ms (check edges and special blocks)"));
+            self.report(Check::Hover,now,||format!("Gleiche Höhe ohne Bodenkontakt für {time} ms · Weg {path:.1} · {count} Messungen · {ping} ms · Blockkanten prüfen"));
         }
     }
 }
@@ -422,8 +489,9 @@ pub(super) fn review(
     players: &mut [Player],
     now: u64,
     moderation: &mut super::moderation::Moderation,
-    replay: impl Fn(i32) -> Option<String>,
+    replay: impl Fn(i32) -> Option<(String, u64)>,
 ) {
+    super::diagnostics::sample(players, now, &replay);
     moderation.refresh_staff(players);
     drain(players, now, Some(moderation), replay)
 }
@@ -432,21 +500,21 @@ fn drain(
     players: &mut [Player],
     now: u64,
     moderation: Option<&super::moderation::Moderation>,
-    replay: impl Fn(i32) -> Option<String>,
+    replay: impl Fn(i32) -> Option<(String, u64)>,
 ) {
     use std::io::Write;
     let mut first = None;
     let mut count = 0usize;
     for p in players.iter_mut() {
+        p.watch.link(now, p.latency);
         let interrupted = p.pending || p.dead || !p.ready || p.spectating || p.celebrating;
-        if interrupted {
-            p.watch.frames.clear();
-            p.watch.rotated = false;
+        if interrupted || now < p.watch.lag_until {
+            p.watch.reset_motion();
         } else {
             p.watch.rotation(p.pitch, now);
             let frames = &mut p.watch.frames;
-            if frames.back().is_none_or(|f| now.saturating_sub(f.t) >= 200) {
-                if frames.len() >= 12 {
+            if frames.back().is_none_or(|f| now.saturating_sub(f.t) >= 100) {
+                if frames.len() >= 40 {
                     frames.pop_front();
                 }
                 frames.push_back(Frame {
@@ -457,6 +525,8 @@ fn drain(
                     yaw: p.yaw,
                     pitch: p.pitch,
                     hp: p.hp,
+                    ground: p.ground,
+                    ping: p.latency,
                 });
             }
         }
@@ -474,7 +544,13 @@ fn drain(
                 continue;
             }
             if let Some(store) = moderation {
-                store.flag(p, &format!("{:?}", e.check), &e.detail, replay(p.id));
+                store.flag(
+                    p,
+                    &format!("{:?}", e.check),
+                    &e.detail,
+                    replay(p.id),
+                    e.time,
+                );
             }
             let summary = format!("{} #{} {:?} | {}", p.name, p.id, e.check, e.detail);
             // Context is sampled when the simulation drains the report.
@@ -503,11 +579,11 @@ fn drain(
     }
     let Some(summary) = first else { return };
     let extra = if count > 1 {
-        format!(" (+{} more in log)", count - 1)
+        format!(" (+{} weitere im Protokoll)", count - 1)
     } else {
         String::new()
     };
-    let packet = ui::chat(&format!("[Watch] Review {summary}{extra}"));
+    let packet = ui::notice(&format!("Watch · Bitte prüfen · {summary}{extra}"));
     for p in players {
         if (p.admin || p.staff_access)
             && p.watch.alerts
@@ -528,6 +604,86 @@ mod tests {
     use super::*;
     fn raised(w: &Watch, c: Check) -> bool {
         w.pending.iter().any(|e| e.check == c)
+    }
+    #[test]
+    fn attack_patterns_require_repetition_and_ignore_yaw_wrap() {
+        let mut w = Watch::default();
+        for n in 0..15 {
+            w.contact(
+                (n % 2) as i32,
+                if n % 2 == 0 { 179. } else { -179. },
+                0.,
+                n * 60,
+                40,
+            );
+        }
+        assert!(!raised(&w, Check::KillAura));
+        for n in 0..8 {
+            w.contact(
+                (n % 2) as i32,
+                if n % 2 == 0 { 100. } else { 0. },
+                0.,
+                1200 + n * 60,
+                40,
+            );
+        }
+        assert!(raised(&w, Check::KillAura));
+        for n in 0..16 {
+            w.contact(3, n as f32 * 2., n as f32, 2000 + n * 70, 40);
+        }
+        assert!(raised(&w, Check::AimAssist));
+    }
+
+    #[test]
+    fn sustained_traversal_and_placement_only() {
+        let mut w = Watch::default();
+        for n in 0..20 {
+            w.movement([0.; 3], [0., 0.24, 0.], false, n * 50, 40);
+        }
+        assert!(!raised(&w, Check::Fly)); // repeated displacements without altitude gain
+        w.reset_motion();
+        for n in 0..20 {
+            let y = n as f64 * 0.25;
+            w.movement([0., y, 0.], [0., y + 0.25, 0.], false, n * 50, 40);
+        }
+        assert!(raised(&w, Check::Fly));
+        w.slow(true);
+        for n in 20..40 {
+            w.movement([0.; 3], [0.29, 0., 0.], true, n * 50, 40);
+        }
+        assert!(raised(&w, Check::NoSlow));
+        for n in 0..10 {
+            w.place([n as f64, 65., 0.], [n, 64, 0], 70., n as u64 * 100, 30);
+        }
+        assert!(!raised(&w, Check::Scaffold));
+        for n in 0..10 {
+            w.place(
+                [n as f64, 65., 0.],
+                [n, 64, 0],
+                5.,
+                1200 + n as u64 * 100,
+                30,
+            );
+        }
+        assert!(raised(&w, Check::Scaffold));
+    }
+    #[test]
+    fn timer_grace_discards_queued_motion_and_ping_spikes() {
+        let mut w = Watch::default();
+        w.link(0, 40);
+        w.link(50, 180);
+        assert_eq!(w.lag_until, 1050);
+        w.queued(250, 100);
+        for t in [300, 600, 900] {
+            w.clock_sample(30, 1000, t)
+        }
+        assert!(!raised(&w, Check::Timer));
+        for t in [2500, 3500, 4500] {
+            w.clock_sample(30, 1000, t)
+        }
+        assert!(raised(&w, Check::Timer));
+        w.link(6000, 180);
+        assert_eq!(w.lag_until, 7000);
     }
     #[test]
     fn pitch_needs_distinct_updates_and_accepts_vertical_look() {
@@ -653,8 +809,8 @@ mod tests {
         for n in 0..80 {
             tick(std::slice::from_mut(&mut p), n * 50);
         }
-        assert_eq!(p.watch.frames.len(), 12);
-        assert_eq!(p.watch.frames.front().unwrap().t, 1600);
+        assert_eq!(p.watch.frames.len(), 40);
+        assert_eq!(p.watch.frames.front().unwrap().t, 0);
         p.watch.report(Check::Reach, 4000, String::new);
         p.watch.reset_motion();
         assert!(p.watch.frames.is_empty());

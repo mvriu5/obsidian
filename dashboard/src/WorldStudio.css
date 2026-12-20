@@ -1,0 +1,23 @@
+.ws{display:grid;gap:14px;min-width:0}
+.ws>.flex,.wsMap>.flex{flex-wrap:wrap}
+.wsGrid{display:grid;gap:15px;grid-template-columns:minmax(0,1fr) minmax(210px,25%)}
+.wsGrid>aside{display:flex;flex-direction:column;gap:12px;min-width:0;position:static;width:auto;background:none;padding:0}
+.wsGrid>.camera,.wsMap{border-radius:13px;overflow:hidden}
+.wsGrid .viewport{flex:1}
+.wsList,.wsTargets{overflow:auto;display:flex;gap:6px;max-height:245px}
+.wsList{flex-direction:column}
+.wsTargets{flex-wrap:wrap;max-height:130px}
+.wsList button{display:flex;align-items:center;gap:10px;padding:8px;text-align:left;border-radius:8px}
+.wsList small{display:block;font-variant-numeric:tabular-nums}
+.wsGrid [draggable=true]{cursor:grab}
+.wsGrid button[aria-pressed=true],.wsList button:hover{background:#a177f32e;box-shadow:inset 0 0 0 1px #b19cf0}
+.wsMap{background:radial-gradient(#32294c,#12111d);display:grid;justify-items:center;gap:10px;padding-bottom:12px}
+.wsPlane{position:relative;overflow:hidden;width:min(100%,52vh);aspect-ratio:1;cursor:grab;touch-action:none;background:linear-gradient(#b3aff014 1px,transparent 1px),linear-gradient(90deg,#b3aff014 1px,transparent 1px);background-size:10% 10%}
+.wsPlane>*{position:absolute}
+.wsPlane canvas{inset:0;width:100%;height:100%}
+.wsPlane img{max-width:none;pointer-events:none}
+.wsPlane i,.wsPlane button{transform:translate(-50%,-50%)}
+.wsPlane i{width:12px;height:12px;background:#ffe975;border:2px solid #fff;rotate:45deg;transform-origin:top left}
+.wsPlane button{background:#121224cc;border-radius:8px;padding:3px}
+.wsPlane button:is(:hover,[aria-pressed=true]){z-index:1;outline:2px solid #77ffd8}
+@media(max-width:900px){.wsGrid{grid-template-columns:minmax(0,1fr)}}

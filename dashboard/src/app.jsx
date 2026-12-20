@@ -1,3 +1,5 @@
+import {Configuration,Plugins,Restore} from './Management'
+import {Settings,Blocks,ArchiveRestore} from 'lucide-react'
 import React,{useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Console,Roles,AntiCheat,Storage,Tasks,Comparisons,Profiler} from './Operations'
@@ -17,6 +19,7 @@ import {Head} from './Head'
 const pages={
  home:['Übersicht',LayoutDashboard,Overview],matches:['Matches',Swords,Matches],players:['Spieler',Users,Players],replays:['Replays',Film,Replays],
  practice:['Practice',SlidersHorizontal,Practice],worlds:['Welten',Globe2,Worlds],server:['Server',Machine,Server],
+ configuration:['Konfiguration',Settings,Configuration],plugins:['Plugins',Blocks,Plugins],restore:['Backups',ArchiveRestore,Restore],
  performance:['Performance',ChartNoAxesCombined,Performance],profiler:['Profiler',Cpu,Profiler],comparisons:['Vergleiche',ChartSpline,Comparisons],combat:['Combat',Crosshair,CombatLab],
  console:['Live-Konsole',Terminal,Console],anticheat:['Anti-Cheat',ShieldCheck,AntiCheat],roles:['Rollen',UserCog,Roles],storage:['Speicher',Database,Storage],tasks:['Aufgaben',CalendarClock,Tasks],events:['Ereignisse',ScrollText,Events]
 }
@@ -70,34 +73,46 @@ function Events({data,compact=false,go}){
 }
 function Overview({data,go}){
  const [metric,set]=useState('mspt')
- const metricKeys=['players','tps','cpu','ram']
+ const groups={spot:'Fokus',metrics:'Messwerte',plot:'Verlauf',queue:'Warteschlangen',games:'Matches',roster:'Spieler',events:'Ereignisse'}
+ const [layout,update]=useState(()=>{
+   try{const x=JSON.parse(localStorage.getItem('obsidian-layout-v1'));if(x?.hidden?.every?.(k=>Object.hasOwn(groups,k))&&Array.isArray(x.keys)&&x.keys.length===4&&new Set(x.keys).size===4&&x.keys.every(k=>Object.hasOwn(series,k)))return x}catch{}
+   return {hidden:[],keys:['players','tps','cpu','ram']}
+ })
+ const show=k=>!layout.hidden.includes(k)
+ const save=x=>{update(x);try{localStorage.setItem('obsidian-layout-v1',JSON.stringify(x))}catch{}}
+ const metricKeys=layout.keys
+ const swap=(i,k)=>{const a=[...metricKeys],j=a.indexOf(k);if(j>=0)a[j]=a[i];a[i]=k;save({...layout,keys:a})}
  const waiting=data.queues.reduce((s,q)=>s+q.waiting,0)
  const directory=new Map(data.players.map(p=>[p.id,p]))
  return <div className="home">
- <Spotlight data={data} go={go} directory={directory} duration={duration}/>
- <div className="tiles">{metricKeys.map(k=>{
+ <details className="customize"><summary>Widgets anpassen</summary>
+ <div>{Object.entries(groups).map(([k,name])=><label key={k}><input type="checkbox" checked={show(k)} onChange={()=>save({...layout,hidden:show(k)?[...layout.hidden,k]:layout.hidden.filter(x=>x!==k)})}/>{name}</label>)}</div>
+ {show('metrics')&&<div>{metricKeys.map((k,i)=><label key={i}>Kachel {i+1}<select value={k} onChange={e=>swap(i,e.target.value)}>{Object.entries(series).map(([v,[name]])=><option key={v} value={v}>{name}</option>)}</select></label>)}</div>}
+ <button className="link" onClick={()=>save({hidden:[],keys:['players','tps','cpu','ram']})}>Standard wiederherstellen</button></details>
+ {show('spot')&&<Spotlight data={data} go={go} directory={directory} duration={duration}/>}
+ {show('metrics')&&<div className="tiles">{metricKeys.map(k=>{
  const [title,unit,Icon,color]=series[k]
  return <button className="pane tile" key={k} style={{'--tone':color}} onClick={()=>go(k==='players'?'players':'performance')}>
  <div className="flex"><Icon size={17}/>{title}<ArrowUpRight className="push" size={14}/></div>
  <strong>{format(k==='players'?data.players.length:data.history.at(-1)?.[k],k==='ram'?0:1)} <small>{k==='players'?'/ '+data.maxPlayers:unit}</small></strong>
- <Plot small history={data.history.slice(-45)} metric={k}/></button>})}</div>
+ <Plot small history={data.history.slice(-45)} metric={k}/></button>})}</div>}
  <div className="homegrid">
  <div className="stack">
- <div className="pane groupchart"><div className="flex"><ChartNoAxesCombined size={18}/><h3>Performance</h3><select className="push" aria-label="Messwert" value={metric} onChange={e=>set(e.target.value)}>{Object.entries(series).map(([k,[v]])=><option key={k} value={k}>{v}</option>)}</select></div><Graph data={data} metric={metric}/></div>
- <section className="pane queue"><div className="flex"><Layers size={18}/><h3>Warteschlangen</h3><span className="pill push">{waiting}</span></div>
+ {show('plot')&&<div className="pane groupchart"><div className="flex"><ChartNoAxesCombined size={18}/><h3>Performance</h3><select className="push" aria-label="Messwert" value={metric} onChange={e=>set(e.target.value)}>{Object.entries(series).map(([k,[v]])=><option key={k} value={k}>{v}</option>)}</select></div><Graph data={data} metric={metric}/></div>}
+ {show('queue')&&<section className="pane queue"><div className="flex"><Layers size={18}/><h3>Warteschlangen</h3><span className="pill push">{waiting}</span></div>
  {data.queues.filter(q=>q.waiting).sort((a,b)=>b.waiting-a.waiting).slice(0,5).map(q=><div className="qrow" key={q.kit+q.ranked}>{q.kit} · {q.ranked?'Ranked':'Unranked'}<b>{q.waiting}</b></div>)}
- {!waiting&&<p className="muted">Niemand wartet auf ein Duell.</p>}<button className="link" onClick={()=>go('practice')}>Practice verwalten <ArrowRight size={15}/></button></section>
+ {!waiting&&<p className="muted">Niemand wartet auf ein Duell.</p>}<button className="link" onClick={()=>go('practice')}>Practice verwalten <ArrowRight size={15}/></button></section>}
  </div>
- <div className="stack"><section className="pane duels"><div className="flex"><Swords size={19}/><h3>Live-Matches</h3><span className="pill">{data.matches.length}</span><button className="link push" onClick={()=>go('matches')}>Alle <ArrowRight size={15}/></button></div>
+ <div className="stack">{show('games')&&<section className="pane duels"><div className="flex"><Swords size={19}/><h3>Live-Matches</h3><span className="pill">{data.matches.length}</span><button className="link push" onClick={()=>go('matches')}>Alle <ArrowRight size={15}/></button></div>
  {data.matches.length===0?<p>Keine laufenden Matches.</p>:
  data.matches.slice(0,5).map(m=>{return <button key={m.id} className="duel" onClick={()=>go('matches',m.id)}>
  <img src={'/maps/'+(m.mapIndex+1)+'.png'} alt=""/><span><b>{m.map}</b><small>{m.players.map(id=>directory.get(id)?.name).filter(Boolean).slice(0,2).join(" vs ")||m.kit}</small></span>
  <small className="dueltime">{m.phase==='end'?'Ende':m.phase==='countdown'?m.countdown+' …':duration(m.seconds).replace(/^00:/,'')}</small><ChevronRight size={16}/></button>
- })}</section>
- <section className="pane roster"><div className="flex"><Users size={18}/><h3>Spieler online</h3><button className="link push" onClick={()=>go('players')}>Alle <ArrowRight size={15}/></button></div>
+ })}</section>}
+ {show('roster')&&<section className="pane roster"><div className="flex"><Users size={18}/><h3>Spieler online</h3><button className="link push" onClick={()=>go('players')}>Alle <ArrowRight size={15}/></button></div>
  {data.players.slice(0,5).map(p=><button key={p.id} onClick={()=>go('players',p.id)} className="person"><Head name={p.name} size={29}/><span>{p.name}<small>{p.world}</small></span><small className="push">{p.ping} ms</small></button>)}
- {!data.players.length&&<p className="muted">Noch keine Spieler verbunden.</p>}</section>
- <Events data={data} compact go={go}/></div>
+ {!data.players.length&&<p className="muted">Noch keine Spieler verbunden.</p>}</section>}
+ {show('events')&&<Events data={data} compact go={go}/>}</div>
  </div></div>
 }
 function route(){

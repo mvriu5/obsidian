@@ -47,6 +47,13 @@
 .ox-track,.ox-graph{padding:12px;border-radius:10px;background-color:#12111d;background-image:linear-gradient(#ffffff09 1px,transparent 1px),linear-gradient(90deg,#ffffff09 1px,transparent 1px);background-size:24px 24px}
 .ox-track svg,.ox-track input,.ox-graph svg{display:block;width:100%;accent-color:var(--accent)}
 .ox-track svg{max-height:180px}
+.ox-track{display:grid;gap:10px;min-width:0}
+.ox-track input[type=range]{padding:0;cursor:pointer}
+.ox-track .ox-hits{max-height:168px}
+.ox-track .ox-row select{padding:5px 7px;font-size:12px}
+.ox-signal{display:grid;grid-template-columns:repeat(auto-fit,minmax(85px,1fr));gap:7px}
+.ox-signal>div{display:grid;gap:3px;padding:8px 10px;background:#141320;border:1px solid var(--line);border-radius:8px}
+.ox-signal>[data-alert=true]{color:#ffcb83;border-color:#ffc06d50;background:#ffc06d0c}
 .ox-graph svg{height:208px}
 @media(max-width:1100px){.ox-three{grid-template-columns:1fr}.ox-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:850px){.ox-two{grid-template-columns:minmax(0,1fr)}.ox-tools{margin-left:0}}

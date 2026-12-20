@@ -15,6 +15,10 @@ const AIR_DRAG: f64 = 0.91;
 const INPUT_DAMPING: f64 = 0.98;
 const STOP_THRESHOLD: f64 = 0.003;
 
+fn discontinuity(a: Vec3, b: Vec3) -> bool {
+    (a[0] - b[0]).hypot(a[2] - b[2]) > 5. || (a[1] - b[1]).abs() > 5.
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Miss {
     Invalid,
@@ -266,7 +270,15 @@ impl Motion {
         {
             return;
         }
-        if self.history.back().is_some_and(|&(t, ..)| t == now) {
+        // Never allow pre-warp samples to form a valid bracket after a
+        // discontinuity, even if the player immediately returns nearby.
+        if self
+            .history
+            .back()
+            .is_some_and(|&(_, p, _)| discontinuity(p, pos))
+        {
+            self.history.clear();
+        } else if self.history.back().is_some_and(|&(t, ..)| t == now) {
             self.history.pop_back();
         }
         self.history.push_back((now, pos, sneak));
@@ -750,20 +762,20 @@ impl Motion {
             // Never fabricate a target while interpolating a teleport or
             // a movement segment that crosses solid terrain.
             let body = |[x, y, z]: Vec3| [x, y + 0.75, z];
-            if (a[0] - b[0]).hypot(a[2] - b[2]) > 5.
-                || (a[1] - b[1]).abs() > 5.
+            let weight = (expected - t0) as f64 / (t1 - t0) as f64;
+            let point = std::array::from_fn(|i| a[i] + weight * (b[i] - a[i]));
+            if discontinuity(a, b)
+                || discontinuity(point, target)
                 || !blocks.clear(world, body(a), body(b))
             {
                 return Err(current);
             }
-            let weight = (expected - t0) as f64 / (t1 - t0) as f64;
-            return intersects(std::array::from_fn(|i| a[i] + weight * (b[i] - a[i])), pose)
-                .map(|d| (d, now - expected));
+            return intersects(point, pose).map(|d| (d, now - expected));
         }
         // With missing samples, never turn a stale pose into additional
         // rewind time. Accept only the next pose within half a game tick.
         let (t, p, pose) = after.filter(|(t, ..)| *t - expected <= 25).ok_or(current)?;
-        if (p[0] - target[0]).hypot(p[2] - target[2]) > 5. || (p[1] - target[1]).abs() > 5. {
+        if discontinuity(p, target) {
             return Err(current);
         }
         intersects(p, pose).map(|d| (d, now - t))
@@ -1028,6 +1040,34 @@ mod tests {
             assert_eq!(rewind, latency);
             assert!((distance - 2.7).abs() < EPS);
         }
+    }
+
+    #[test]
+    fn rewind_cannot_resurrect_a_crossing_before_a_warp() {
+        let b = Blocks::default();
+        let mut m = Motion::default();
+        m.record(850, [-0.5, 64., 3.], false);
+        m.record(900, [0.5, 64., 3.], false);
+        let hit = |motion: &Motion, x| {
+            motion.hit(
+                &b,
+                "main",
+                [x, 64., 3.],
+                false,
+                ORIGIN,
+                0.,
+                0.,
+                false,
+                3.,
+                1000,
+                125,
+            )
+        };
+        assert!(hit(&m, 1.).is_ok());
+        assert_eq!(hit(&m, 8.), Err(Miss::Aim));
+        m.record(925, [8., 64., 3.], false);
+        m.record(950, [1., 64., 3.], false);
+        assert_eq!(hit(&m, 1.), Err(Miss::Aim));
     }
 
     #[test]

@@ -19,9 +19,59 @@ const ARMOR: [Item; 4] = [
 ];
 
 #[derive(Default, Clone)]
-struct Drag {
+pub(crate) struct Drag {
     right: bool,
     slots: Vec<usize>,
+}
+
+impl Drag {
+    // Both menus use the same three-packet gesture. Do not mutate any
+    // stack until the matching end arrives. Only count eligible slots.
+    pub(crate) fn update(
+        active: &mut Option<Self>,
+        button: u8,
+        target: Option<(usize, Stack, bool)>,
+        cursor: Stack,
+    ) -> Option<(Vec<usize>, u8)> {
+        let right = button & 4 != 0;
+        if cursor.is_empty() {
+            *active = None;
+            return None;
+        }
+        match (button, target) {
+            (0 | 4, None) => {
+                *active = Some(Self {
+                    right,
+                    slots: vec![],
+                })
+            }
+            (1 | 5, Some((i, cell, accepts))) => {
+                let d = active.as_mut()?;
+                if d.right != right {
+                    *active = None;
+                } else if accepts
+                    && !d.slots.contains(&i)
+                    && d.slots.len() < usize::from(cursor.count)
+                    && (cell.is_empty() || same(cell, cursor) && cell.count < cell.max_stack())
+                {
+                    d.slots.push(i);
+                }
+            }
+            (2 | 6, None) => {
+                let d = active.take()?;
+                if d.right == right && !d.slots.is_empty() {
+                    let amount = if right {
+                        1
+                    } else {
+                        cursor.count / d.slots.len() as u8
+                    };
+                    return Some((d.slots, amount));
+                }
+            }
+            _ => *active = None,
+        }
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -909,6 +959,9 @@ impl Inventory {
     pub(crate) fn state_id(&self) -> i32 {
         self.state
     }
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
     pub(crate) fn changed(&mut self) {
         self.after_swap(self.state);
     }
@@ -1101,6 +1154,12 @@ impl Inventory {
             }
         }
     }
+    /// Container quick-move scans the menu backwards, unlike ground pickups.
+    /// The caller commits the inventory and container revisions together.
+    pub(crate) fn insert_from_container(&mut self, mut stack: Stack) -> Stack {
+        self.fill(&mut stack, (9..OFF).rev());
+        stack
+    }
     pub fn insert(&mut self, mut stack: Stack) -> Stack {
         let before = stack.count;
         self.fill(&mut stack, (MAIN..OFF).chain(9..MAIN));
@@ -1225,48 +1284,11 @@ impl Inventory {
         }
     }
     fn drag(&mut self, i: usize, button: u8) {
-        if self.cursor.is_empty() || button > 6 {
-            self.drag = None;
-            return;
-        }
-        let right = button & 4 != 0;
-        match button & 3 {
-            0 => {
-                self.drag = Some(Drag {
-                    right,
-                    slots: vec![],
-                })
+        let target = self.slots.get(i).map(|&s| (i, s, accepts(i, self.cursor)));
+        if let Some((slots, amount)) = Drag::update(&mut self.drag, button, target, self.cursor) {
+            for dst in slots {
+                transfer(&mut self.cursor, &mut self.slots[dst], amount);
             }
-            1 => {
-                if !accepts(i, self.cursor) {
-                    return;
-                }
-                let s = self.slots[i];
-                if let Some(d) = &mut self.drag
-                    && d.right == right
-                    && !d.slots.contains(&i)
-                    && d.slots.len() < usize::from(self.cursor.count)
-                    && (s.is_empty() || same(s, self.cursor) && s.count < s.max_stack())
-                {
-                    d.slots.push(i);
-                }
-            }
-            2 => {
-                if let Some(d) = self.drag.take()
-                    && d.right == right
-                    && !d.slots.is_empty()
-                {
-                    let amount = if right {
-                        1
-                    } else {
-                        self.cursor.count / d.slots.len() as u8
-                    };
-                    for dst in d.slots {
-                        transfer(&mut self.cursor, &mut self.slots[dst], amount);
-                    }
-                }
-            }
-            _ => self.drag = None,
         }
     }
     fn collect(&mut self, reverse: bool) {
@@ -1650,6 +1672,19 @@ mod tests {
         let [a, b] = slot.to_be_bytes();
         inv.click(&[inv.window(), inv.state as u8, a, b, button, mode, 0, 0])
             .unwrap()
+    }
+    #[test]
+    fn changing_drag_button_mid_gesture_cancels_the_whole_transaction() {
+        let mut inv = Inventory {
+            cursor: Stack::new(Item::Stone, 12),
+            ..Inventory::default()
+        };
+        for (slot, button) in [(-999, 0), (9, 1), (10, 5), (-999, 2)] {
+            click(&mut inv, slot, button, 5);
+        }
+        assert_eq!(inv.cursor.count, 12);
+        assert!(inv.slots[9].is_empty() && inv.slots[10].is_empty());
+        assert!(!inv.dragging());
     }
     #[test]
     fn cursor_splits_drag_collect_and_drop_preserve_count() {

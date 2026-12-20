@@ -38,6 +38,10 @@ For UI changes, run `npm ci` and `npm run build` in `dashboard/`, commit the upd
 
 See [roles, commands and scheduled tasks](docs/operations.md), [moderation](docs/moderation.md), [performance history](docs/profiler.md), [automatic match archives](docs/replays.md) and [skin lookup](docs/skins.md). Start.cmd enables public skin lookups by default. Set OBSIDIAN_OFFLINE_SKINS=0 to disable them. Performance history includes 7-day and 30-day comparisons.
 
+### Operations
+
+Use [Linux and Docker](docs/linux.md) for deployment, [operator checks](docs/readiness.md) for startup and recovery, and [the benchmark suite](docs/load-test.md) and [local 25/50-client measurements](docs/local-results.md) to compare builds. The dashboard includes live world maps, inventory and plugin administration, verified restore copies, configurable widgets and combat evidence.
+
 ### Server core
 
 See [world rules and schematics](docs/world-engine.md), [combat and movement](docs/combat.md), [network scheduling](docs/network.md), [simulation and chunk caching](docs/scaling.md), [database writes](docs/database.md), [startup checks and recovery](docs/security.md) and the [plugin API](plugins/API.md).

@@ -14,6 +14,9 @@ const FORMAT: &str = "obsidian-backup-v1";
 const DB: &str = "worlds/practice.sqlite3";
 const MANIFEST: &str = "manifest.json";
 const MAX_MANIFEST: usize = 32 * 1024 * 1024;
+#[path = "backup_recovery.rs"]
+mod recovery;
+pub(super) use recovery::{catalog, recover};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -49,6 +52,10 @@ fn checksum(mut src: impl Read, mut dst: impl Write) -> io::Result<(u64, String)
 
 fn plain(path: &Path) -> io::Result<fs::Metadata> {
     let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+        return Err(io::Error::other("reparse point in backup path"));
+    }
     if !meta.is_dir() && !meta.is_file() || meta.is_symlink() {
         return Err(io::Error::other(format!(
             "unsupported link or special file: {}",
@@ -433,6 +440,15 @@ mod tests {
         let files = Images::from([(PathBuf::from("worlds/obsidian.json"), b"new".to_vec())]);
         let live = base.join(snapshot_with(&base, files, |p| fs::write(p, b"db"))?);
         assert_eq!(fs::read(live.join("worlds/obsidian.json"))?, b"new");
+        let restored = base.join(recovery::restore(
+            &base,
+            live.file_name().unwrap().to_str().unwrap(),
+        )?);
+        assert_eq!(fs::read(restored.join("worlds/obsidian.json"))?, b"new");
+        assert_eq!(fs::read(restored.join(DB))?, b"db");
+        fs::write(live.join(DB), b"invalid")?;
+        assert!(recovery::restore(&base, live.file_name().unwrap().to_str().unwrap()).is_err());
+        fs::write(live.join(DB), b"db")?;
         assert_eq!(fs::read(worlds.join("obsidian.json"))?, b"{}");
         fs::create_dir(root.join("unrelated"))?;
         for _ in 0..KEEP + 2 {

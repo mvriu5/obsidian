@@ -5,6 +5,9 @@ use crate::settings::WorldRules;
 use crate::stack::{Item, Stack};
 use crate::ui::Sound;
 
+const CONSUME_MS: u64 = 32 * 50;
+const BITE_INTERVAL_MS: u64 = 4 * 50;
+
 fn nutrition(item: Item) -> Option<(i32, f32)> {
     Some(match item {
         Item::GoldenApple => (4, 9.6),
@@ -226,6 +229,19 @@ impl Player {
         self.emit(packet.clone());
         self.broadcast(others, vec![packet]);
     }
+    fn item_particles(&mut self, others: &mut [Player], effect: ui::Effect) {
+        let [x, y, z] = self.pos;
+        let packet = ui::particles([x, y + 1.1, z], effect);
+        if self.social.particles {
+            self.emit(packet.clone());
+        }
+        for p in others
+            .iter_mut()
+            .filter(|p| p.social.particles && p.sees(self))
+        {
+            p.emit(packet.clone());
+        }
+    }
     pub(super) fn vitals(&self) -> Packet {
         let mut b = self.hp.to_be_bytes().to_vec();
         var(&mut b, self.items.food);
@@ -372,6 +388,7 @@ impl Player {
             return false;
         }
         self.hp = (self.hp + 7.).min(20.);
+        self.item_particles(others, ui::Effect::Heal);
         self.item_sound(others, Sound::Burp);
         self.emit(self.vitals());
         true
@@ -413,7 +430,7 @@ impl Player {
                     slot: self.inventory.selected_slot(),
                     start: now,
                 });
-                self.items.next_bite = now + 400;
+                self.items.next_bite = now + 2 * BITE_INTERVAL_MS;
                 return false;
             }
             _ if item.armor_slot().is_some() => {
@@ -625,6 +642,9 @@ impl Player {
                 for stack in dropped {
                     self.drop_stack(stack, rt);
                 }
+                // Gesture start and slot selection do not alter any stack.
+                // The final event or a rejected gesture sends the full snapshot.
+                sync = !self.inventory.dragging();
             }
             54 => {
                 let slot = i16::from_be_bytes(bytes(&mut r)?);
@@ -697,7 +717,7 @@ impl Player {
                         };
                     let packet = (kind, body.to_vec());
                     sync = false;
-                    if let Some(change) = rt.blocks.interact(
+                    if let Some(change) = rt.blocks.interact_facing(
                         &self.world,
                         &packet,
                         self.pos,
@@ -706,6 +726,7 @@ impl Player {
                         &occupied,
                         self.id,
                         now,
+                        self.yaw,
                     )? {
                         self.batch(change.reply);
                         self.broadcast(others, change.broadcast);
@@ -736,6 +757,13 @@ impl Player {
                             }
                             self.batch(frames);
                         } else if change.placed {
+                            self.watch.place(
+                                self.pos,
+                                change.destination,
+                                self.pitch,
+                                now,
+                                self.latency,
+                            );
                             self.broadcast(
                                 others,
                                 vec![ui::sound(
@@ -769,7 +797,9 @@ impl Player {
                                 self.inventory.damage(0, 1);
                             }
                             if let Some(item) = change.drop_item {
-                                self.collect_or_drop(item, rt);
+                                for _ in 0..change.drop_count {
+                                    self.collect_or_drop(item, rt);
+                                }
                             }
                             sync = true;
                         } else if kind == 66 && held.is_placeable() {
@@ -858,6 +888,8 @@ impl Player {
             return;
         };
         if !self.action_valid(a) || (self.items.food >= 20 && a.item != Item::GoldenApple) {
+            self.batch(self.inventory.resync());
+            self.emit(self.vitals());
             return;
         }
         let head =
@@ -876,6 +908,7 @@ impl Player {
         self.items.food = (self.items.food + food).min(20);
         self.items.saturation = (self.items.saturation + saturation).min(self.items.food as f32);
         if apple {
+            self.item_particles(others, ui::Effect::Heal);
             let duration = if head { 10000 } else { 5000 };
             self.items.regen = self.items.regen.max(now + duration);
             self.items.next_regen = now + 1250;
@@ -983,7 +1016,7 @@ impl Player {
             if !self.action_valid(a) {
                 self.cancel_use();
             } else if a.item == Item::MilkBucket {
-                if now.saturating_sub(a.start) >= 1600 {
+                if now.saturating_sub(a.start) >= CONSUME_MS {
                     if self
                         .inventory
                         .replace_hand(a.hand, Stack::new(Item::Bucket, 1))
@@ -1003,15 +1036,15 @@ impl Player {
                     }
                     self.cancel_use();
                 } else if now >= self.items.next_bite {
-                    self.items.next_bite = now + 400;
+                    self.items.next_bite = now + BITE_INTERVAL_MS;
                     self.item_sound(others, Sound::Drink);
                 }
             } else if nutrition(a.item).is_some() {
-                if now.saturating_sub(a.start) >= 1600 {
+                if now.saturating_sub(a.start) >= CONSUME_MS {
                     self.finish_food(a, now, others);
                     self.cancel_use();
                 } else if now >= self.items.next_bite {
-                    self.items.next_bite = now + 400;
+                    self.items.next_bite = now + BITE_INTERVAL_MS;
                     self.item_sound(others, Sound::Eat);
                 }
             }
@@ -1087,6 +1120,7 @@ impl Player {
         if self.items.poison > now && now >= self.items.next_poison {
             self.items.next_poison = now + 1250;
             damage += (self.hp - damage - 1.).clamp(0., 1.);
+            self.item_particles(others, ui::Effect::Poison);
         }
         damage
     }
@@ -1322,6 +1356,43 @@ mod tests {
             .replace_hand(0, Stack::new(Item::DiamondSword, 1));
         assert!(!p.blocking());
         p.item_tick(50, &Blocks::default(), &mut []);
+        assert!(!p.using_item());
+    }
+
+    #[test]
+    fn milk_consumes_once_and_clears_all_live_potion_timers() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+        let mut p = Player::new(1, [0; 16], "Milk".into(), tx, [0., 64., 0.]);
+        p.pending = false;
+        p.inventory.replace_hand(1, Stack::new(Item::MilkBucket, 1));
+        p.splash(Item::SplashPoison, 0, 1.);
+        p.splash(Item::SplashSpeed, 0, 1.);
+        p.items.regen = 10_000;
+        p.items.golden = 10_000;
+        p.items.hearts = 4.;
+        p.items.active = Some(Action {
+            item: Item::MilkBucket,
+            hand: 1,
+            slot: 0,
+            start: 0,
+        });
+        let blocks = Blocks::default();
+        p.item_tick(CONSUME_MS - 1, &blocks, &mut []);
+        assert_eq!(p.inventory.held(1).item, Item::MilkBucket);
+        assert!(p.items.swift > 0 && p.items.poison > 0);
+        p.item_tick(CONSUME_MS, &blocks, &mut []);
+        p.item_tick(CONSUME_MS + 50, &blocks, &mut []);
+        assert_eq!(p.inventory.held(1), Stack::new(Item::Bucket, 1));
+        assert_eq!(
+            (
+                p.items.swift,
+                p.items.poison,
+                p.items.regen,
+                p.items.golden,
+                p.items.hearts
+            ),
+            (0, 0, 0, 0, 0.)
+        );
         assert!(!p.using_item());
     }
 

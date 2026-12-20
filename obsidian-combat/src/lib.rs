@@ -133,6 +133,18 @@ impl Config {
     }
 }
 
+/// Java input bits. A consumed sprint needs a new forward edge. Repeated
+/// packets with sprint held (including a strafe change) cannot rearm it.
+/// W+S cancels forward motion and releasing S counts as a fresh forward edge.
+pub fn sprint_input(flags: u8, was_forward: bool, sprinting: bool, eligible: bool) -> (bool, bool) {
+    let forward = flags & 3 == 1;
+    let start = !was_forward && flags & 64 != 0;
+    (
+        forward,
+        forward && flags & 32 == 0 && eligible && (sprinting || start),
+    )
+}
+
 /// One reciprocal swing may arrive up to one tick after the first lethal hit.
 /// The caller consumes the option before invoking this, even for an invalid target.
 pub fn trade_allowed(trade: Option<(i32, u64)>, target: i32, now: u64) -> bool {
@@ -208,6 +220,39 @@ impl HurtResistance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_combo_with_w_tap_s_tap_block_and_replacement() {
+        const W: u8 = 1 | 64;
+        let c = Config::default();
+        let damage = c.damage("diamond_sword", false, 0);
+        let mut victim = HurtResistance::default();
+        let input = |flags, (forward, sprint)| sprint_input(flags, forward, sprint, true);
+        let mut state = input(W, (false, false));
+        let push = |sprint| c.knockback([0.; 3], [1., 0.], sprint, 0);
+        assert_eq!(victim.hit_ms(&c, 1000, damage), Some((8., true)));
+        assert_eq!(push(state.1), [0.9, 0.5, 0.]);
+        state.1 = false; // first sprint was consumed
+        state = input(W | 4, state);
+        assert_eq!(push(state.1), [0.4, 0.4, 0.]);
+        state = input(W, input(64, state));
+        assert_eq!(victim.hit_ms(&c, 1499, damage), None);
+        assert_eq!(
+            victim.hit_ms(&c, 1500, block_damage(damage)),
+            Some((4.5, true))
+        );
+        assert_eq!(push(state.1), [0.9, 0.5, 0.]);
+        state.1 = false;
+        state = input(W, input(W | 2, state));
+        assert_eq!(victim.hit_ms(&c, 1600, damage), Some((3.5, false)));
+        assert_eq!(victim.hit_ms(&c, 2000, damage), Some((8., true)));
+        assert_eq!(push(state.1), [0.9, 0.5, 0.]);
+        for flags in [4, 2, W | 32, W | 2] {
+            assert!(!input(flags, state).1);
+        }
+        assert!(!sprint_input(W, false, false, false).1);
+        assert!(!sprint_input(W, true, true, false).1);
+    }
+
     #[test]
     fn trade_window_spans_tick_boundary_but_rejects_stale_swing() {
         let hit = Some((42, 99));

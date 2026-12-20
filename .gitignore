@@ -23,3 +23,7 @@
 /replays/
 
 soak-*.jsonl
+/restores/
+/dashboard/dist/lobby-export.pdb
+/deploy/__pycache__/
+/benchmark-*/
