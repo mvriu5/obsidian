@@ -2,6 +2,7 @@
 use super::*;
 use crate::blocks::Medium;
 use crate::stack::{Item, Stack};
+use crate::ui::Sound;
 
 fn nutrition(item: Item) -> Option<(i32, f32)> {
     Some(match item {
@@ -10,6 +11,8 @@ fn nutrition(item: Item) -> Option<(i32, f32)> {
         Item::Apple => (4, 2.4),
         Item::CookedBeef | Item::CookedPorkchop => (8, 12.8),
         Item::Carrot => (3, 3.6),
+        Item::GoldenCarrot => (6, 14.4),
+        Item::MushroomStew => (6, 7.2),
         Item::MelonSlice => (2, 1.2),
         _ => return None,
     })
@@ -27,24 +30,28 @@ fn block_cell(data: &mut &[u8]) -> io::Result<[i32; 3]> {
 #[derive(Clone, Copy)]
 struct Action {
     hand: i32,
+    slot: u8,
     item: Item,
     start: u64,
 }
 
 pub(super) struct State {
     active: Option<Action>,
+    use_dirty: bool,
     pub(super) food: i32,
     pub(super) saturation: f32,
     pub(super) exhaustion: f32,
     next_food: u64,
     next_heal: u64,
     next_starve: u64,
+    wet: bool,
     air: i32,
     next_burn: u64,
     burning_until: u64,
     flame_flags: u8,
     workbench_world: Option<String>,
     next_throw: u64,
+    next_bite: u64,
     next_pearl: u64,
     poison: u64,
     next_poison: u64,
@@ -59,18 +66,21 @@ impl Default for State {
     fn default() -> Self {
         Self {
             active: None,
+            use_dirty: false,
             food: 20,
             saturation: 5.,
             exhaustion: 0.,
             next_food: 0,
             next_heal: 0,
             next_starve: 0,
+            wet: false,
             air: 300,
             next_burn: 0,
             burning_until: 0,
             flame_flags: 0,
             workbench_world: None,
             next_throw: 0,
+            next_bite: 0,
             next_pearl: 0,
             poison: 0,
             next_poison: 0,
@@ -84,9 +94,14 @@ impl Default for State {
     }
 }
 impl State {
-    pub(super) fn blocking(&self) -> bool {
-        self.active
-            .is_some_and(|a| a.item == Item::Shield || a.item.is_sword())
+    pub(super) fn ignite(&mut self, now: u64, level: u8) {
+        if level == 0 {
+            return;
+        }
+        if now >= self.burning_until {
+            self.next_burn = now + 1000;
+        }
+        self.burning_until = self.burning_until.max(now + 4000 * u64::from(level.min(2)));
     }
     pub(super) fn can_sprint(&self) -> bool {
         self.food > 6
@@ -96,7 +111,7 @@ impl State {
             return false;
         }
         self.next_food = now + 50;
-        self.exhaustion -= 4.;
+        self.exhaustion = self.exhaustion.min(40.) - 4.;
         if self.saturation > 0. {
             self.saturation = (self.saturation - 1.).max(0.);
         } else {
@@ -134,7 +149,7 @@ impl State {
         if lava { 4. } else { 1. }
     }
     pub(super) fn travel(&mut self, delta: [f64; 3], sprint: bool, ground: bool) {
-        if !ground {
+        if !ground || !delta.iter().all(|v| v.is_finite()) {
             return;
         }
         if delta[1] > 0. {
@@ -142,6 +157,7 @@ impl State {
         } else {
             self.exhaustion += (if sprint { 0.1 } else { 0.01 }) * delta[0].hypot(delta[2]) as f32;
         }
+        self.exhaustion = self.exhaustion.min(40.);
     }
     pub(super) fn speed(&self) -> bool {
         self.swift != 0
@@ -168,6 +184,45 @@ fn hand(r: &mut &[u8]) -> io::Result<i32> {
     }
 }
 impl Player {
+    fn action_valid(&self, a: Action) -> bool {
+        !self.dead
+            && !self.pending
+            && self.menu == 0
+            && !self.inventory.is_open()
+            && self.inventory.selected_slot() == a.slot
+            && self.inventory.held(a.hand).item == a.item
+    }
+    pub(super) fn blocking(&self) -> bool {
+        self.items
+            .active
+            .is_some_and(|a| (a.item.is_sword() || a.item == Item::Shield) && self.action_valid(a))
+    }
+    pub(super) fn damage_shield(&mut self, damage: f32) -> bool {
+        let Some(a) = self.items.active else {
+            return false;
+        };
+        if a.item != Item::Shield || damage < 1.5 || !self.action_valid(a) {
+            return false;
+        }
+        self.inventory.damage(a.hand, 1 + damage.floor() as u16);
+        let broken = self.inventory.held(a.hand).is_empty();
+        if broken {
+            self.cancel_use()
+        }
+        self.batch(self.inventory.resync());
+        broken
+    }
+    pub(super) fn cancel_use(&mut self) {
+        if self.items.active.take().is_some() {
+            self.items.use_dirty = true;
+            self.emit(self.use_flags());
+        }
+    }
+    fn item_sound(&mut self, others: &mut [Player], sound: Sound) {
+        let packet = ui::sound(self.pos, sound);
+        self.emit(packet.clone());
+        self.broadcast(others, vec![packet]);
+    }
     pub(super) fn vitals(&self) -> Packet {
         let mut b = self.hp.to_be_bytes().to_vec();
         var(&mut b, self.items.food);
@@ -262,27 +317,42 @@ impl Player {
             _ => (),
         }
     }
-    fn release_bow(&mut self, now: u64, rt: &mut Runtime) {
+    fn release_bow(&mut self, now: u64, rt: &mut Runtime, others: &mut [Player]) {
         if let Some(a) = self.items.active.take() {
             let stack = self.inventory.held(a.hand);
             let power = charge(now.saturating_sub(a.start));
             if a.item == Item::Bow
-                && stack.item == Item::Bow
+                && self.action_valid(a)
                 && power >= 0.1
-                && self.inventory.take_arrow()
+                && now >= self.items.next_throw
+                && self.inventory.has_arrow()
             {
-                self.inventory.damage(a.hand, 1);
+                let before = rt.events.len();
                 self.launch(stack, power, rt);
+                if rt.events.len() == before {
+                    return;
+                }
+                self.inventory.take_arrow();
+                self.items.next_throw = now + 100;
+                self.inventory.damage(a.hand, 1);
+                self.item_sound(others, Sound::Bow);
+                if self.inventory.held(a.hand).is_empty() {
+                    self.item_sound(others, Sound::Break)
+                }
             }
         }
     }
-    fn use_held(&mut self, h: i32, now: u64, rt: &mut Runtime) -> bool {
+    fn use_held(&mut self, h: i32, now: u64, rt: &mut Runtime, others: &mut [Player]) -> bool {
         if self.items.active.is_some() {
             return false;
         }
         let stack = self.inventory.held(h);
         let item = stack.item;
         match item {
+            Item::Bow if !self.inventory.has_arrow() => {
+                self.emit(self.use_flags());
+                return true;
+            }
             _ if nutrition(item).is_some()
                 && self.items.food >= 20
                 && item != Item::GoldenApple =>
@@ -291,21 +361,40 @@ impl Player {
             }
             _ if nutrition(item).is_some()
                 || item.is_sword()
-                || matches!(item, Item::Bow | Item::Shield) =>
+                || matches!(item, Item::Bow | Item::Shield | Item::MilkBucket) =>
             {
                 self.items.active = Some(Action {
                     item,
                     hand: h,
+                    slot: self.inventory.selected_slot(),
                     start: now,
                 });
+                self.items.next_bite = now + 400;
                 return false;
             }
-            _ if item.armor_slot().is_some() => return self.inventory.equip(h),
+            _ if item.armor_slot().is_some() => {
+                let changed = self.inventory.equip(h);
+                if changed {
+                    self.item_sound(others, Sound::Equip);
+                }
+                return changed;
+            }
             Item::FishingRod => {
                 if now >= self.items.next_throw {
                     self.items.next_throw = now + 150;
+                    let cost = rt.projectiles.rod_cost(self.id);
+                    let before = rt.events.len();
                     self.launch(stack, 1., rt);
-                    self.inventory.damage(h, 1);
+                    if let Some(first) = rt.events.get(before) {
+                        let reel = matches!(first, projectiles::Event::Packet(_, (79, _)));
+                        self.item_sound(others, if reel { Sound::Reel } else { Sound::Cast });
+                        if cost > 0 {
+                            self.inventory.damage(h, cost);
+                            if self.inventory.held(h).is_empty() {
+                                self.item_sound(others, Sound::Break)
+                            }
+                        }
+                    }
                 }
             }
             Item::SplashSpeed
@@ -316,13 +405,27 @@ impl Player {
             | Item::Snowball => {
                 if now >= self.items.next_throw
                     && (item != Item::EnderPearl || now >= self.items.next_pearl)
-                    && self.inventory.consume(h, 1)
+                    && !stack.is_empty()
                 {
+                    let before = rt.events.len();
+                    self.launch(Stack::new(item, 1), 1., rt);
+                    if rt.events.len() == before {
+                        return true;
+                    }
+                    self.inventory.consume(h, 1);
                     self.items.next_throw = now + 100;
                     if item == Item::EnderPearl {
                         self.items.next_pearl = now + 1000;
                     }
-                    self.launch(Stack::new(item, 1), 1., rt);
+                    self.item_sound(
+                        others,
+                        match item {
+                            Item::EnderPearl => Sound::Pearl,
+                            Item::Egg => Sound::Egg,
+                            Item::Snowball => Sound::Snowball,
+                            _ => Sound::PotionThrow,
+                        },
+                    );
                 }
             }
             _ => return false,
@@ -376,6 +479,7 @@ impl Player {
     // Close the menu even when it is the player's personal 2x2 grid. Overflow
     // from a full inventory must become item entities, not silently vanish.
     pub(super) fn close_workbench(&mut self, rt: &mut Runtime) {
+        self.close_container(rt);
         let (packets, overflow) = self.inventory.close_packets();
         self.items.workbench_world = None;
         self.batch(packets);
@@ -415,6 +519,7 @@ impl Player {
         self.check_workbench(rt);
         let mut r = body;
         let old = self.items.active.is_some();
+        let had_rod = (0..=1).any(|h| self.inventory.held(h).item == Item::FishingRod);
         let mut sync = true;
         match kind {
             18 | 19 => {
@@ -455,9 +560,13 @@ impl Player {
                     self.emit((108, vec![self.inventory.selected_slot()]));
                     return Ok(true);
                 }
+                let changed = slot != i16::from(self.inventory.selected_slot());
                 self.inventory.select(slot)?;
                 rt.blocks.cancel(self.id);
-                self.items.active = None;
+                if changed {
+                    self.items.active = None;
+                }
+                sync = changed;
             }
             41 | 66 => {
                 let op = int(&mut r)?;
@@ -503,7 +612,7 @@ impl Player {
                         &packet,
                         self.pos,
                         allowed,
-                        held,
+                        self.inventory.held(h),
                         &occupied,
                         self.id,
                         now,
@@ -518,6 +627,13 @@ impl Player {
                             }
                             self.batch(frames);
                         } else if change.placed {
+                            self.broadcast(
+                                others,
+                                vec![ui::sound(
+                                    clicked.map(|n| f64::from(n) + 0.5),
+                                    Sound::StonePlace,
+                                )],
+                            );
                             match held {
                                 Item::FlintAndSteel => self.inventory.damage(h, 1),
                                 Item::WaterBucket | Item::LavaBucket => {
@@ -529,7 +645,15 @@ impl Player {
                             }
                             sync = true;
                         } else if change.broken {
-                            self.items.exhaustion += 0.025;
+                            self.broadcast(
+                                others,
+                                vec![ui::sound(
+                                    clicked.map(|n| f64::from(n) + 0.5),
+                                    Sound::StoneBreak,
+                                )],
+                            );
+                            self.break_container(rt, clicked);
+                            self.items.exhaustion = (self.items.exhaustion + 0.025).min(40.);
                             if held.is_pickaxe() {
                                 self.inventory.damage(0, 1);
                             }
@@ -563,7 +687,7 @@ impl Player {
                                 self.drop_stack(stack, rt);
                             }
                         }
-                        6 => self.release_bow(now, rt),
+                        6 => self.release_bow(now, rt, others),
                         7 => (),
                         8 => self.inventory.swap_hands(),
                         9 => return Ok(true),
@@ -592,10 +716,13 @@ impl Player {
                 } else if matches!(item, Item::Bucket | Item::WaterBucket | Item::LavaBucket) {
                     self.bucket(h, item, others, rt);
                 } else {
-                    sync = self.use_held(h, now, rt);
+                    sync = self.use_held(h, now, rt, others);
                 }
             }
             _ => unreachable!(),
+        }
+        if had_rod && !(0..=1).any(|h| self.inventory.held(h).item == Item::FishingRod) {
+            rt.events.extend(rt.projectiles.cancel_rod(self.id));
         }
         if sync {
             self.sync_items(others);
@@ -603,16 +730,27 @@ impl Player {
         if old != self.items.active.is_some() {
             self.emit(self.use_flags());
             self.broadcast(others, vec![self.use_flags()]);
+            self.items.use_dirty = false;
         }
         Ok(true)
     }
-    fn finish_food(&mut self, a: Action, now: u64) {
+    fn finish_food(&mut self, a: Action, now: u64, others: &mut [Player]) {
         let Some((food, saturation)) = nutrition(a.item) else {
             return;
         };
-        if !self.inventory.consume(a.hand, 1) {
+        if !self.action_valid(a) || (self.items.food >= 20 && a.item != Item::GoldenApple) {
             return;
         }
+        let eaten = if a.item == Item::MushroomStew {
+            self.inventory
+                .replace_hand(a.hand, Stack::new(Item::Bowl, 1))
+        } else {
+            self.inventory.consume(a.hand, 1)
+        };
+        if !eaten {
+            return;
+        }
+        self.item_sound(others, Sound::Burp);
         let apple = a.item == Item::GoldenApple;
         self.items.food = (self.items.food + food).min(20);
         self.items.saturation = (self.items.saturation + saturation).min(self.items.food as f32);
@@ -651,9 +789,23 @@ impl Player {
         }
         let touches = |kind| physics::touches(blocks, &self.world, self.pos, self.sneak, kind);
         let wet = underwater || touches(Medium::Water);
+        let extinguish = wet && self.items.burning_until > now;
         let damage = self
             .items
             .burn(now, wet, touches(Medium::Lava), touches(Medium::Fire));
+        if wet && !self.items.wet && self.velocity[1] < -0.15 {
+            self.item_sound(others, Sound::Splash);
+            let fx = ui::particles(self.pos, ui::Effect::Splash);
+            self.emit(fx.clone());
+            self.broadcast(others, vec![fx]);
+        }
+        self.items.wet = wet;
+        if extinguish {
+            let smoke = ui::particles(self.pos, ui::Effect::Smoke);
+            self.emit(smoke.clone());
+            self.broadcast(others, vec![smoke]);
+            self.item_sound(others, Sound::Extinguish);
+        }
         let flags = if self.items.burning_until > now {
             1 | (u8::from(self.sneak) << 1) | (u8::from(self.sprint) << 3)
         } else {
@@ -671,16 +823,49 @@ impl Player {
         drowning + damage
     }
     pub(super) fn item_tick(&mut self, now: u64, blocks: &Blocks, others: &mut [Player]) -> f32 {
+        // Cancellations outside the input loop (teleport/menu) also reach observers.
+        if self.items.use_dirty {
+            self.broadcast(others, vec![self.use_flags()]);
+        }
         if let Some(a) = self.items.active {
-            if self.inventory.held(a.hand).item != a.item {
-                self.items.active = None;
-                self.emit(self.use_flags());
-            } else if nutrition(a.item).is_some() && now.saturating_sub(a.start) >= 1600 {
-                self.items.active = None;
-                self.finish_food(a, now);
-                self.emit(self.use_flags());
+            if !self.action_valid(a) {
+                self.cancel_use();
+            } else if a.item == Item::MilkBucket {
+                if now.saturating_sub(a.start) >= 1600 {
+                    if self
+                        .inventory
+                        .replace_hand(a.hand, Stack::new(Item::Bucket, 1))
+                    {
+                        self.items.poison = 0;
+                        self.items.regen = 0;
+                        self.items.swift = 0;
+                        self.items.golden = 0;
+                        self.items.hearts = 0.;
+                        for id in [0, 9, 18, 21] {
+                            self.effect(id, 0, 0)
+                        }
+                        let mut b = self.id.to_be_bytes().to_vec();
+                        b.push(9);
+                        self.emit((35, b));
+                        self.batch(self.inventory.resync());
+                    }
+                    self.cancel_use();
+                } else if now >= self.items.next_bite {
+                    self.items.next_bite = now + 400;
+                    self.item_sound(others, Sound::Drink);
+                }
+            } else if nutrition(a.item).is_some() {
+                if now.saturating_sub(a.start) >= 1600 {
+                    self.finish_food(a, now, others);
+                    self.cancel_use();
+                } else if now >= self.items.next_bite {
+                    self.items.next_bite = now + 400;
+                    self.item_sound(others, Sound::Eat);
+                }
             }
         }
+        // The simulation already broadcasts item_tick transitions.
+        self.items.use_dirty = false;
         if self.items.golden <= now {
             self.items.hearts = 0.;
         }
@@ -691,12 +876,16 @@ impl Player {
             self.items.swift = 0;
         }
         let old = self.hp;
-        if self.items.regen != 0
-            && now >= self.items.next_regen
-            && self.items.next_regen <= self.items.regen
-        {
-            self.hp = (self.hp + 1.).min(20.);
-            self.items.next_regen += 1250;
+        if self.items.regen != 0 && now >= self.items.next_regen {
+            // Catch up delayed ticks once. Do not heal for a past pulse after
+            // a new hit if the update loop stalled.
+            let until = now.min(self.items.regen);
+            let pulses = 1 + until.saturating_sub(self.items.next_regen) / 1250;
+            self.hp = (self.hp + pulses.min(4) as f32).min(20.);
+            self.items.next_regen += 1250 * pulses;
+            if self.items.next_regen > self.items.regen {
+                self.items.regen = 0;
+            }
         }
         if self.items.spend_exhaustion(now) {
             self.emit(self.vitals());
@@ -711,7 +900,7 @@ impl Player {
         } else if now >= self.items.next_heal {
             self.items.next_heal = now + 4000;
             self.hp = (self.hp + 1.).min(20.);
-            self.items.exhaustion += 3.;
+            self.items.exhaustion = (self.items.exhaustion + 3.).min(40.);
         }
         if self.hp != old {
             self.emit(self.vitals());
@@ -826,19 +1015,111 @@ mod tests {
     }
     #[test]
     fn active_hand_controls_blocking() {
-        let mut s = State::default();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(32);
+        let mut p = Player::new(1, [0; 16], "item".into(), tx, [0., 64., 0.]);
+        p.pending = false;
         for (item, blocks) in [
             (Item::DiamondSword, true),
             (Item::Shield, true),
             (Item::Bow, false),
         ] {
-            s.active = Some(Action {
+            assert!(p.inventory.replace_hand(1, Stack::new(item, 1)));
+            p.items.active = Some(Action {
                 item,
                 hand: 1,
+                slot: p.inventory.selected_slot(),
                 start: 0,
             });
-            assert_eq!(s.blocking(), blocks);
+            assert_eq!(p.blocking(), blocks);
+            p.inventory.swap_hands();
+            assert!(!p.blocking());
+            p.inventory.swap_hands();
+            p.cancel_use();
+            assert!(!p.blocking());
         }
         assert!(hand(&mut &[2][..]).is_err());
+    }
+    #[test]
+    fn switching_between_identical_swords_invalidates_blocking() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(32);
+        let mut p = Player::new(1, [0; 16], "item".into(), tx, [0., 64., 0.]);
+        p.pending = false;
+        p.inventory.sword();
+        p.items.active = Some(Action {
+            item: Item::DiamondSword,
+            hand: 0,
+            slot: 0,
+            start: 0,
+        });
+        assert!(p.blocking());
+        p.inventory.select(1).unwrap();
+        p.inventory
+            .replace_hand(0, Stack::new(Item::DiamondSword, 1));
+        assert!(!p.blocking());
+        p.item_tick(50, &Blocks::default(), &mut []);
+        assert!(!p.using_item());
+    }
+
+    #[test]
+    fn stew_finishes_once_and_returns_bowl() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(32);
+        let mut p = Player::new(1, [0; 16], "item".into(), tx, [0., 64., 0.]);
+        p.pending = false;
+        p.items.food = 12;
+        p.inventory
+            .replace_hand(0, Stack::new(Item::MushroomStew, 1));
+        p.items.active = Some(Action {
+            item: Item::MushroomStew,
+            hand: 0,
+            slot: 0,
+            start: 10,
+        });
+        let blocks = Blocks::default();
+        p.item_tick(1609, &blocks, &mut []);
+        assert_eq!(p.items.food, 12);
+        p.item_tick(1610, &blocks, &mut []);
+        p.item_tick(1650, &blocks, &mut []);
+        assert_eq!(p.items.food, 18);
+        assert_eq!(p.inventory.held(0), Stack::new(Item::Bowl, 1));
+        assert!(!p.using_item());
+    }
+
+    #[test]
+    fn golden_apple_regenerates_four_and_caps_absorption() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(32);
+        let mut p = Player::new(1, [0; 16], "item".into(), tx, [0., 64., 0.]);
+        p.pending = false;
+        p.hp = 10.;
+        p.items.food = 8;
+        p.inventory
+            .replace_hand(0, Stack::new(Item::GoldenApple, 1));
+        p.items.active = Some(Action {
+            item: Item::GoldenApple,
+            hand: 0,
+            slot: 0,
+            start: 0,
+        });
+        let blocks = Blocks::default();
+        p.item_tick(1600, &blocks, &mut []);
+        assert_eq!(p.items.hearts, 4.);
+        p.item_tick(2849, &blocks, &mut []);
+        assert_eq!(p.hp, 10.);
+        p.item_tick(2850, &blocks, &mut []);
+        assert_eq!(p.hp, 11.);
+        p.item_tick(6600, &blocks, &mut []);
+        assert_eq!(p.hp, 14.);
+        p.item_tick(121600, &blocks, &mut []);
+        assert_eq!((p.hp, p.items.hearts), (14., 0.));
+    }
+    #[test]
+    fn fire_aspect_refresh_does_not_postpone_damage() {
+        let mut s = State::default();
+        s.ignite(100, 2);
+        s.ignite(900, 1);
+        assert_eq!(s.burning_until, 8100);
+        assert_eq!(s.burn(1099, false, false, false), 0.);
+        assert_eq!(s.burn(1100, false, false, false), 1.);
+        assert_eq!(s.burn(1110, true, false, false), 0.);
+        assert_eq!(s.burn(2100, false, false, false), 0.);
     }
 }

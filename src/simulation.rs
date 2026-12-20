@@ -9,6 +9,11 @@ impl Player {
         Target {
             id: self.id,
             pos: self.pos,
+            velocity: self.velocity,
+            ground: self.ground,
+            sneak: self.sneak,
+            holding_rod: (0..=1)
+                .any(|hand| self.inventory.held(hand).item == crate::stack::Item::FishingRod),
             world: self.world.clone(),
         }
     }
@@ -75,8 +80,13 @@ impl Player {
     }
     pub(super) fn land(&mut self, damage: f32, others: &mut [Player]) {
         if damage > 0. {
-            // Falls bypass base armor and durability, but respect Protection.
-            let protection = self.inventory.protection().min(20);
+            // Fall-specific protection contributes three points per level,
+            // sharing the same cap as general Protection.
+            let protection = self
+                .inventory
+                .protection()
+                .saturating_add(3 * self.inventory.feather_falling())
+                .min(20);
             self.environment(damage * f32::from(25 - protection) / 25., others);
         }
     }
@@ -85,8 +95,14 @@ impl Player {
             return;
         }
         self.take_damage(damage);
-        self.emit(p::hurt(self.id));
-        self.broadcast(others, vec![p::hurt(self.id)]);
+        let [x, y, z] = self.pos;
+        let fx = vec![
+            p::hurt(self.id),
+            ui::sound(self.pos, ui::Sound::Hurt),
+            ui::particles([x, y + 1., z], ui::Effect::Damage),
+        ];
+        self.batch(fx.clone());
+        self.broadcast(others, fx);
         if self.hp <= 0. {
             self.die("You died")
         } else {
@@ -94,7 +110,7 @@ impl Player {
         }
     }
     pub(super) fn correct(&mut self) {
-        self.ticket += 1;
+        self.ticket = self.ticket.wrapping_add(1);
         self.pending = true;
         self.diagnostics.corrections += 1;
         self.emit(join::correction(
@@ -105,8 +121,6 @@ impl Player {
         ))
     }
     fn step(&mut self, others: &mut [Player], rt: &mut Runtime, now: u64) {
-        let chunks = self.chunks.poll(&rt.blocks, &self.world, self.pos);
-        self.batch(chunks);
         if self.closed || !self.ready || self.dead {
             return;
         }
@@ -133,7 +147,10 @@ impl Player {
             self.emit(visuals::speed(self.id, self.sprint, self.fast))
         }
         self.ground = physics::grounded(&rt.blocks, &self.world, self.pos);
-        if !self.pending && !self.ground && now.saturating_sub(self.last_move) > 1000 {
+        if !self.pending
+            && !self.ground
+            && self.physics.recover_idle(now, self.last_move, self.latency)
+        {
             // A stale client displacement isn't an instruction to keep flying
             // forward. Resolve idle falls vertically within the world border.
             let vertical = self.velocity[1].min(-0.0784);
@@ -152,7 +169,12 @@ impl Player {
             self.ground = s.ground;
             self.velocity = s.velocity;
             if moved {
+                // Allow the client time to resume movement after an absolute
+                // correction. Do not send a new teleport on every ACK.
                 self.correct();
+                if !self.ground {
+                    self.emit(p::velocity(self.id, self.velocity));
+                }
                 self.broadcast(others, self.movement());
             }
             self.land(s.damage, others);
@@ -235,8 +257,11 @@ impl Player {
         b.mitigate(applied);
         let mut fx = vec![b.inventory.full_equipment(target)];
         if fresh {
-            fx.push(p::hurt(target));
-            fx.push(ui::hit_sound(b.pos, false));
+            let [x, y, z] = b.pos;
+            fx.push(p::hurt_from(target, b.pos, b.yaw, [x - v[0], y, z - v[2]]));
+            fx.push(ui::sound(b.pos, ui::Sound::ArrowHit));
+            fx.push(ui::sound(b.pos, ui::Sound::Hurt));
+            fx.push(ui::particles([x, y + 1., z], ui::Effect::Damage));
         }
         if b.hp <= 0. {
             self.knockout(others, target, rt, &mut fx)
@@ -265,6 +290,7 @@ fn with_player(players: &mut [Player], id: i32, f: impl FnOnce(&mut Player, &mut
 
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
     rt.blocks.next_tick();
+    super::containers::tick(players, rt);
     let active: std::collections::BTreeSet<_> = players.iter().map(|a| a.world.clone()).collect();
     let limit = 32 / active.len().max(1);
     for w in active {
@@ -324,7 +350,14 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
                 }
                 if rt.worlds.inside(&a.world, pos) && !rt.blocks.collides(&a.world, pos) {
                     a.close_workbench(rt);
+                    let fx = vec![
+                        ui::particles(a.pos, ui::Effect::Portal),
+                        ui::particles(pos, ui::Effect::Portal),
+                        ui::sound(pos, ui::Sound::Teleport),
+                    ];
                     a.teleport(pos);
+                    a.batch(fx.clone());
+                    a.broadcast(others, fx);
                     a.broadcast(others, a.movement());
                     a.environment(5., others)
                 }
@@ -338,17 +371,26 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
                 if let Some(b) = players.iter_mut().find(|a| !a.dead && a.id == target)
                     && (owner == target || rt.rules(&b.world).0)
                 {
-                    b.splash(item, now, strength)
+                    b.splash(item, now, strength);
+                    let [x, y, z] = b.pos;
+                    let fx = match item {
+                        crate::stack::Item::SplashHealing => ui::Effect::Heal,
+                        crate::stack::Item::SplashPoison => ui::Effect::Poison,
+                        _ => ui::Effect::Cloud,
+                    };
+                    b.emit(ui::particles([x, y + 1., z], fx));
                 }
             }
             Flight::Pickup { id, player, stack } => with_player(players, player, |a, others| {
                 let mut inventory = a.inventory.clone();
-                if inventory.insert(stack).is_empty() {
-                    let events = rt.projectiles.collect(id, player);
+                let accepted = stack.count.saturating_sub(inventory.insert(stack).count);
+                if accepted > 0 {
+                    let events = rt.projectiles.collect(id, player, accepted);
                     if !events.is_empty() {
                         queue.extend(events);
                         a.inventory = inventory;
                         a.batch(a.inventory.resync());
+                        a.emit(ui::sound(a.pos, ui::Sound::Pickup));
                         a.broadcast(others, vec![a.inventory.full_equipment(a.id)])
                     }
                 }
@@ -395,6 +437,19 @@ mod tests {
             assert_eq!(last.damage, if teleport { 0. } else { 3. });
         }
     }
+    #[test]
+    fn feather_falling_applies_to_boots_after_equipping_only() {
+        let (out, _rx) = std::sync::mpsc::sync_channel(256);
+        let mut a = Player::new(1, [0; 16], "Test".into(), out, [0., 64., 0.]);
+        a.inventory.insert(Stack::new(Item::DiamondBoots, 1));
+        assert!(a.inventory.enchant("feather_falling", 4));
+        a.land(1., &mut []);
+        assert_eq!(a.hp, 19.);
+        assert!(a.inventory.equip(0));
+        a.land(1., &mut []);
+        assert!((a.hp - 18.48).abs() < 0.00001);
+    }
+
     #[test]
     fn fall_protection_ignores_base_armor() {
         let (out, _rx) = std::sync::mpsc::sync_channel(256);

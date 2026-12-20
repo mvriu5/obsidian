@@ -1,10 +1,10 @@
-# Obsidian 0.5.0
+# Obsidian 0.6.0
 
 Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Die Standardwelt ist flach. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.5.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.6.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
@@ -54,11 +54,17 @@ obsidian ban NAME | unban NAME
 
 ## Spielerprofile und PvP
 
-Inventar, Rüstung, Nebenhand, ausgewählter Slot, Gegenstandsdaten, Leben, Hunger, Sättigung, Erschöpfung und XP landen in `worlds/players`. Beim Verlassen, Speichern und sauberen Stoppen schreibt Obsidian die Profile. Alle 60 Sekunden läuft zusätzlich ein automatischer Speichervorgang. Bei einem Wiederbeitritt werden offene Crafting-Gitter und Cursor zurück ins Inventar gelegt. Überzählige Gegenstände landen am Spawn. Ein beschädigtes Profil verhindert den Beitritt und bleibt zur Reparatur erhalten. Nach dem Tod bleiben die Gegenstände erhalten, XP gehen verloren. Der Spieler erscheint nach erneutem Login am Spawn. Position, laufende Effekte und Spielmodus-Fortschritt sind nicht Teil des Profils.
+Inventar, Rüstung, Nebenhand, ausgewählter Slot, Gegenstandsdaten, Leben, Hunger, Sättigung, Erschöpfung und XP landen in `worlds/players`. Beim Verlassen, Speichern und sauberen Stoppen schreibt Obsidian die Profile. Alle 60 Sekunden läuft zusätzlich ein automatischer Speichervorgang. Bei einem Wiederbeitritt werden offene Crafting-Gitter und Cursor zurück ins Inventar gelegt. Überzählige Gegenstände landen am Spawn. Ein beschädigtes Profil verhindert den Beitritt und bleibt zur Reparatur erhalten. Nach dem Tod bleiben die Gegenstände erhalten, XP gehen verloren. Welt, Position und Blickrichtung werden gespeichert. Nach dem Tod oder bei unsicherer Position wird der Spawn verwendet. Laufende Effekte und Spielmodus-Fortschritt sind nicht Teil des Profils.
 
 Direkte Offline-Verbindungen nutzen die vom Client gelieferte UUID und den kleingeschriebenen Namen. Diese Werte sind ungeprüft. Kontowechsel oder geänderte UUIDs führen zu anderen Profilen. Direkte Online-Anmeldung und mit Velocity weitergeleitete Profile verwenden die UUID in einem getrennten Bereich. Im Betrieb muss ein vertrauenswürdiger Proxy die Konten prüfen. Zum Sichern den Server sauber stoppen und den gesamten Ordner `worlds` kopieren.
 
 Der Grundrückstoß wirkt entlang der Verbindung zwischen den Spielern. Sprint- und Verzauberungsbonus folgen der Blickrichtung. `/obsidian combat debug` zeigt die Entfernung bis zum Schnittpunkt mit der Trefferbox, die berücksichtigte Latenz in ms, HP-Verlust und Impuls. Gleich starke Treffer innerhalb des Schutzfensters erzeugen keinen zusätzlichen Impuls. Für einen Spieltest erst mit und dann ohne Sprint schlagen, danach seitlich ausweichen und die Trefferboxen mit `/obsidian hitbox debug` vergleichen.
+
+## Neu in 0.6
+
+Für die Luftwerte gibt es `air_vertical` und `air_horizontal`. Beide übernehmen ohne Angabe den Bodenwert. Die Reibung lässt sich über `friction_horizontal` und `friction_vertical` getrennt einstellen. `attacker_slowdown` bestimmt die verbleibende horizontale Geschwindigkeit beim Bonustreffer. `sprint_reset` steuert den Sprint-Reset. Das [Beispiel für eine einzelne Welt](../README.md#tune-one-world) zeigt die Konfiguration. Die bisherige flache Schreibweise bleibt gültig.
+
+Truhen und Öfen speichern ihre Inhalte unter `worlds/containers.json`. Vor dem Zurücksetzen oder Importieren den gesamten Weltordner sichern. Vorlagen enthalten nur Blöcke. Der Amboss unterstützt Umbenennen und ausgewählte Reparaturen für eine Erfahrungsstufe. Es gibt noch keine Doppeltruhen oder automatischen Trichter. Öfen und Werkbänke unterstützen eine Auswahl an Rezepten.
 
 ## Welten und Daten
 
@@ -91,6 +97,7 @@ cargo clippy --workspace --locked --all-targets
 node tools/check.mjs target/debug/obsidian.exe
 node tools/plugin-test.mjs target/debug/obsidian.exe
 node tools/terrain-test.mjs target/debug/obsidian.exe
+node tools/container-test.mjs target/debug/obsidian.exe
 node tools/verify-server.mjs target/debug/obsidian.exe 10 45
 node tools/persistence-test.mjs target/debug/obsidian.exe
 node tools/velocity-test.mjs target/debug/obsidian.exe

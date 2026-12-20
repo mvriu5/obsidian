@@ -1,18 +1,32 @@
 //! Java 779 player presentation and local debug overlays.
 use crate::wire::{Packet, string, var};
 
+/// Java 779 simple particles have no extra options after the registry ID.
+/// Spread and initial velocity have separate XYZ components.
+pub(crate) fn simple_particles(
+    id: i32,
+    pos: [f64; 3],
+    spread: [f32; 3],
+    speed: [f32; 3],
+    count: u8,
+) -> Packet {
+    let mut data = Vec::with_capacity(53);
+    var(&mut data, id);
+    data.extend([0, 0]); // Respect the client's limiter and visibility settings.
+    data.extend(pos.into_iter().flat_map(f64::to_be_bytes));
+    data.extend(spread.into_iter().chain(speed).flat_map(f32::to_be_bytes));
+    var(&mut data, i32::from(count));
+    data.push(0); // Default randomization
+    (49, data)
+}
+
 /// One marker at each corner. Only send to the observer requesting debug mode.
 pub fn hitbox([x, y, z]: [f64; 3], sneak: bool) -> Vec<Packet> {
     let mut packets = Vec::with_capacity(8);
     for cy in [y, y + if sneak { 1.5 } else { 1.8 }] {
         for cx in [x - 0.3, x + 0.3] {
             for cz in [z - 0.3, z + 0.3] {
-                let mut data = Vec::with_capacity(53);
-                data.extend([27, 0, 0]); // End rod, respect client particle limits.
-                data.extend([cx, cy, cz].into_iter().flat_map(f64::to_be_bytes));
-                data.extend([0; 24]); // Zero spread and velocity on all three axes.
-                data.extend([1, 0]); // One particle, default randomization.
-                packets.push((49, data));
+                packets.push(simple_particles(27, [cx, cy, cz], [0.; 3], [0.; 3], 1));
             }
         }
     }

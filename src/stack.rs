@@ -28,6 +28,26 @@ macro_rules! catalog {
 }
 
 catalog! {
+    Ice => (423,"ice",64,0),
+    PackedIce => (614,"packed_ice",64,0),
+    BlueIce => (808,"blue_ice",64,0),
+    SoulSand => (450,"soul_sand",64,0),
+    OakFence => (433,"oak_fence",64,0),
+    OakDoor => (912,"oak_door",64,0),
+    OakTrapdoor => (934,"oak_trapdoor",64,0),
+    StoneSlab => (367,"stone_slab",64,0),
+    CobblestoneSlab => (372,"cobblestone_slab",64,0),
+    CobblestoneStairs => (421,"cobblestone_stairs",64,0),
+    IronBars => (480,"iron_bars",64,0),
+    GlassPane => (498,"glass_pane",64,0),
+    EnchantingTable => (524,"enchanting_table",64,0),
+    EnderChest => (530,"ender_chest",64,0),
+    RedstoneTorch => (848,"redstone_torch",64,0),
+    Hopper => (857,"hopper",64,0),
+    Lever => (862,"lever",64,0),
+    Compass => (1175,"compass",64,0),
+    Clock => (1211,"clock",64,0),
+    Gunpowder => (1087,"gunpowder",64,0),
     Stone => (1, "stone", 64, 0),
     Granite => (2, "granite", 64, 0),
     PolishedGranite => (3, "polished_granite", 64, 0),
@@ -192,6 +212,7 @@ catalog! {
     Flint => (1119, "flint", 64, 0),
     CookedPorkchop => (1121, "cooked_porkchop", 64, 0),
     GoldenApple => (1123, "golden_apple", 64, 0),
+    MilkBucket => (1158,"milk_bucket",1,0),
     Bucket => (1151, "bucket", 16, 0),
     WaterBucket => (1152, "water_bucket", 1, 0),
     LavaBucket => (1153, "lava_bucket", 1, 0),
@@ -314,6 +335,12 @@ pub struct Stack {
     pub sharpness: u8,
     pub knockback: u8,
     pub protection: u8,
+    pub efficiency: u8,
+    pub feather_falling: u8,
+    pub fire_aspect: u8,
+    pub power: u8,
+    pub punch: u8,
+    pub unbreaking: u8,
     pub(crate) label: Option<[u8; 48]>,
 }
 
@@ -328,6 +355,18 @@ pub(crate) struct SavedStack {
     sharpness: u8,
     knockback: u8,
     protection: u8,
+    #[serde(default)]
+    efficiency: u8,
+    #[serde(default)]
+    feather_falling: u8,
+    #[serde(default)]
+    fire_aspect: u8,
+    #[serde(default)]
+    power: u8,
+    #[serde(default)]
+    punch: u8,
+    #[serde(default)]
+    unbreaking: u8,
     name: Option<String>,
 }
 
@@ -351,6 +390,12 @@ impl SavedStack {
             sharpness: stack.sharpness,
             knockback: stack.knockback,
             protection: stack.protection,
+            efficiency: stack.efficiency,
+            feather_falling: stack.feather_falling,
+            fire_aspect: stack.fire_aspect,
+            power: stack.power,
+            punch: stack.punch,
+            unbreaking: stack.unbreaking,
             name: stack.custom_name().map(str::to_owned),
         };
         // Avoid silently discarding unusual in-memory component data.
@@ -385,6 +430,18 @@ impl SavedStack {
             protection: self.protection,
             ..Stack::new(item, self.count)
         };
+        for (kind, level) in [
+            ("efficiency", self.efficiency),
+            ("feather_falling", self.feather_falling),
+            ("fire_aspect", self.fire_aspect),
+            ("power", self.power),
+            ("punch", self.punch),
+            ("unbreaking", self.unbreaking),
+        ] {
+            if level != 0 && !stack.enchant(kind, level) {
+                return Err("invalid inventory enchantments".into());
+            }
+        }
         if let Some(name) = &self.name {
             if name.is_empty() || name.len() > 48 || name.contains('\0') {
                 return Err("invalid inventory item name".into());
@@ -406,6 +463,12 @@ impl Stack {
             sharpness: 0,
             knockback: 0,
             protection: 0,
+            efficiency: 0,
+            feather_falling: 0,
+            fire_aspect: 0,
+            power: 0,
+            punch: 0,
+            unbreaking: 0,
             label: None,
         }
     }
@@ -430,12 +493,80 @@ impl Stack {
         self.count == 0 || matches!(self.item, Item::Air)
     }
 
+    pub fn enchant(&mut self, kind: &str, level: u8) -> bool {
+        let item = self.item;
+        let field = match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+            "sharpness" if item.is_sword() && level <= 5 => &mut self.sharpness,
+            "knockback" if item.is_sword() && level <= 2 => &mut self.knockback,
+            "fire_aspect" if item.is_sword() && level <= 2 => &mut self.fire_aspect,
+            "power" if item == Item::Bow && level <= 5 => &mut self.power,
+            "punch" if item == Item::Bow && level <= 2 => &mut self.punch,
+            "efficiency"
+                if level <= 5 && (item == Item::Shears || item.tier() > 0 && !item.is_sword()) =>
+            {
+                &mut self.efficiency
+            }
+            "feather_falling" if item.armor_slot() == Some(8) && level <= 4 => {
+                &mut self.feather_falling
+            }
+            "protection" if item.armor_slot().is_some() && level <= 4 => &mut self.protection,
+            "unbreaking" if item.durability() > 0 && level <= 3 => &mut self.unbreaking,
+            _ => return false,
+        };
+        *field = level;
+        true
+    }
+
+    pub fn repair(&mut self, amount: u16) -> bool {
+        if self.item.durability() == 0 || self.damage == 0 || amount == 0 {
+            return false;
+        }
+        self.damage = self.damage.saturating_sub(amount);
+        true
+    }
+    pub fn merge_enchantments(&mut self, other: Stack) -> bool {
+        if self.item != other.item || self.item.durability() == 0 {
+            return false;
+        }
+        let before = *self;
+        let merge = |a: u8, b: u8, cap: u8| {
+            if a == b && b != 0 {
+                a.saturating_add(1).min(cap)
+            } else {
+                a.max(b).min(cap)
+            }
+        };
+        self.sharpness = merge(self.sharpness, other.sharpness, 5);
+        self.knockback = merge(self.knockback, other.knockback, 2);
+        self.protection = merge(self.protection, other.protection, 4);
+        self.efficiency = merge(self.efficiency, other.efficiency, 5);
+        self.feather_falling = merge(self.feather_falling, other.feather_falling, 4);
+        self.fire_aspect = merge(self.fire_aspect, other.fire_aspect, 2);
+        self.power = merge(self.power, other.power, 5);
+        self.punch = merge(self.punch, other.punch, 2);
+        self.unbreaking = merge(self.unbreaking, other.unbreaking, 3);
+        before != *self
+    }
+
     /// Returns true only for the hit that breaks the item.
     pub fn damage(&mut self, amount: u16) -> bool {
         let limit = self.item.durability();
         if self.is_empty() || limit == 0 {
             return false;
         }
+        let amount = if self.unbreaking == 0 {
+            amount
+        } else {
+            use rand::Rng;
+            let mut rng = rand::thread_rng();
+            let chance = 1. / (1. + f64::from(self.unbreaking));
+            let chance = if self.item.armor_slot().is_some() {
+                0.6 + 0.4 * chance
+            } else {
+                chance
+            };
+            (0..amount).filter(|_| rng.gen_bool(chance)).count() as u16
+        };
         self.damage = self.damage.saturating_add(amount);
         if self.damage < limit {
             return false;
@@ -454,9 +585,15 @@ impl Stack {
 
         // Enchantment holder IDs follow the dynamic registry order in registry.rs.
         let enchants = [
+            (8, self.efficiency),
+            (9, self.feather_falling),
+            (10, self.fire_aspect),
             (17, self.knockback),
+            (26, self.power),
             (28, self.protection),
+            (29, self.punch),
             (33, self.sharpness),
+            (40, self.unbreaking),
         ];
         let levels = enchants.iter().filter(|(_, l)| *l != 0).count();
         let worn = self.damage > 0 && self.item.durability() > 0;
@@ -645,6 +782,28 @@ mod tests {
             s.with_name(&"🪨".repeat(20)).custom_name().unwrap().len(),
             48
         );
+    }
+
+    #[test]
+    fn anvil_merges_supported_enchantments_and_preserves_wire_ids() {
+        let mut bow = Stack::new(Item::Bow, 1);
+        assert!(!bow.enchant("fire_aspect", 1));
+        assert!(!bow.enchant("power", 6));
+        assert!(bow.enchant("minecraft:power", 4));
+        assert!(bow.enchant("unbreaking", 3));
+        let mut other = bow;
+        assert!(other.enchant("punch", 2));
+        assert!(bow.merge_enchantments(other));
+        assert_eq!(bow.power, 5);
+        assert_eq!(bow.unbreaking, 3);
+        assert_eq!(bow.punch, 2);
+        let bytes = encoded(bow);
+        assert!(bytes.ends_with(&[13, 3, 26, 5, 29, 2, 40, 3]));
+        assert_eq!(SavedStack::snapshot(bow).unwrap().restore().unwrap(), bow);
+        assert!(!bow.merge_enchantments(Stack::new(Item::DiamondSword, 1)));
+        bow.damage = 200;
+        assert!(bow.repair(127));
+        assert_eq!(bow.damage, 73);
     }
 
     #[test]

@@ -39,6 +39,7 @@ pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), Str
     for name in rt.worlds.names().filter(|n| !worlds.contains(n)) {
         rt.spawns.remove(name);
         rt.blocks.remove(name);
+        rt.containers.remove(name);
         rt.projectiles.remove_world(name)
     }
     rt.worlds = worlds;
@@ -101,14 +102,33 @@ fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
             reach = value;
             format!("{world}: reach {value}")
         }
+        ["knockback", "sprint_reset", v] => {
+            let Ok(value) = v.parse::<bool>() else {
+                return "sprint_reset true | false".into();
+            };
+            rules.sprint_reset = value;
+            format!("{world}: sprint reset {value}")
+        }
         ["knockback", axis, v] => {
             let Ok(value) = v.parse() else {
                 return "Knockback: 0..2".into();
             };
-            if !(0.0..=2.).contains(&value) {
-                return "Knockback: 0..2".into();
+            let range = match *axis {
+                "friction_horizontal" | "friction_vertical" => 1.0..=10.0,
+                "attacker_slowdown" => 0.0..=1.0,
+                _ => 0.0..=2.0,
+            };
+            if !range.contains(&value) {
+                return format!("Knockback: {range:?}");
             }
             match *axis {
+                "air_horizontal" => rules.air_horizontal = Some(value),
+                "air_vertical" => rules.air_vertical = Some(value),
+                "vertical_limit" => rules.vertical_limit = value,
+                "sprint_vertical" => rules.sprint_vertical = value,
+                "friction_horizontal" => rules.friction_horizontal = Some(value),
+                "friction_vertical" => rules.friction_vertical = Some(value),
+                "attacker_slowdown" => rules.attacker_slowdown = value,
                 "horizontal" => rules.horizontal = value,
                 "vertical" => {
                     rules.vertical = value;
@@ -121,11 +141,17 @@ fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
         }
         _ => {
             return format!(
-                "{world}: reach {reach}, horizontal {}, vertical {}, sprint {}, immunity {} ms",
+                "{world}: reach {reach}, horizontal {}, vertical {}, sprint {}, immunity {} ms, air {}/{}, friction {}/{}, slowdown {}, reset {}",
                 rules.horizontal,
                 rules.vertical,
                 rules.sprint_horizontal,
-                rules.hurt_resistance_ticks * 50
+                rules.hurt_resistance_ticks * 50,
+                rules.air_horizontal.unwrap_or(rules.horizontal),
+                rules.air_vertical.unwrap_or(rules.vertical),
+                rules.friction_horizontal.unwrap_or(rules.friction),
+                rules.friction_vertical.unwrap_or(rules.friction),
+                rules.attacker_slowdown,
+                rules.sprint_reset
             );
         }
     };

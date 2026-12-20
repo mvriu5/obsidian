@@ -149,6 +149,56 @@ impl Default for Inventory {
         }
     }
 }
+/// Protocol 779 uses optional stack hashes, not complete stacks. Parse the
+/// whole tail before committing a click, but never trust predicted contents.
+pub(crate) fn validate_predictions(mut data: &[u8], slot_count: usize) -> io::Result<()> {
+    fn prediction(data: &mut &[u8]) -> io::Result<()> {
+        match bytes::<1>(data)?[0] {
+            0 => return Ok(()),
+            1 => (),
+            _ => return Err(invalid()),
+        }
+        if !(1..=1685).contains(&int(data)?) || !(1..=99).contains(&int(data)?) {
+            return Err(invalid());
+        }
+        let mut components = 0u128;
+        for added in [true, false] {
+            let count = int(data)?;
+            if !(0..=123).contains(&count) {
+                return Err(invalid());
+            }
+            for _ in 0..count {
+                let id = int(data)?;
+                if !(0..=122).contains(&id) || components & (1u128 << id) != 0 {
+                    return Err(invalid());
+                }
+                components |= 1u128 << id;
+                if added {
+                    bytes::<4>(data)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let changes = int(&mut data)?;
+    if !(0..=128).contains(&changes) || changes as usize > slot_count {
+        return Err(invalid());
+    }
+    let mut changed = [false; 128];
+    for _ in 0..changes {
+        let slot = u16::from_be_bytes(bytes(&mut data)?) as usize;
+        if slot >= slot_count || slot >= changed.len() || changed[slot] {
+            return Err(invalid());
+        }
+        changed[slot] = true;
+        prediction(&mut data)?;
+    }
+    prediction(&mut data)?;
+    if !data.is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
+}
 fn armor_slot(item: Item) -> Option<usize> {
     item.armor_slot()
 }
@@ -156,13 +206,13 @@ fn accepts(slot: usize, s: Stack) -> bool {
     (1..55).contains(&slot)
         && (!(5..=8).contains(&slot) || s.is_empty() || armor_slot(s.item) == Some(slot))
 }
-fn same(a: Stack, b: Stack) -> bool {
+pub(crate) fn same(a: Stack, b: Stack) -> bool {
     Stack {
         count: b.count,
         ..a
     } == b
 }
-fn split(s: &mut Stack, n: u8) -> Stack {
+pub(crate) fn split(s: &mut Stack, n: u8) -> Stack {
     let count = s.count.min(n);
     if count == 0 {
         return Stack::default();
@@ -174,7 +224,7 @@ fn split(s: &mut Stack, n: u8) -> Stack {
     }
     taken
 }
-fn transfer(from: &mut Stack, to: &mut Stack, limit: u8) {
+pub(crate) fn transfer(from: &mut Stack, to: &mut Stack, limit: u8) {
     if from.is_empty() {
         return;
     }
@@ -188,7 +238,24 @@ fn transfer(from: &mut Stack, to: &mut Stack, limit: u8) {
 }
 // Each matching recipe consumes exactly one item from every occupied cell.
 // This excludes recipes with reusable containers and special component copying.
+fn repair_recipe(grid: &[Stack]) -> Option<Stack> {
+    let mut inputs = grid.iter().filter(|s| !s.is_empty());
+    let a = inputs.next()?;
+    let b = inputs.next()?;
+    if inputs.next().is_some() || a.item != b.item || a.item.durability() == 0 {
+        return None;
+    }
+    // Unlike the anvil, the crafting grid strips enchantments and custom names.
+    let mut result = Stack::new(a.item, 1);
+    let limit = a.item.durability();
+    result.damage = (a.damage + b.damage).saturating_sub(limit + limit / 20);
+    Some(result)
+}
+
 fn recipe(grid: &[Stack]) -> Stack {
+    if let Some(result) = repair_recipe(grid) {
+        return result;
+    }
     use Item::*;
     let [a, b, c, d] = std::array::from_fn(|i| grid[i].item);
     let mut ingredients = [Air; 4];
@@ -233,6 +300,8 @@ fn recipe(grid: &[Stack]) -> Stack {
                 (OakPlanks, OakPlanks) if horizontal => (OakPressurePlate, 1),
                 (Stone, Stone) if horizontal => (StonePressurePlate, 1),
                 (Coal | Charcoal, Stick) if vertical => (Torch, 4),
+                (Redstone, Stick) if vertical => (RedstoneTorch, 1),
+                (Stick, Cobblestone) if vertical => (Lever, 1),
                 (CarvedPumpkin, Torch) if vertical => (JackOLantern, 1),
                 (IronIngot, IronIngot) if !vertical && !horizontal => (Shears, 1),
                 (IronIngot, Flint) | (Flint, IronIngot) => (FlintAndSteel, 1),
@@ -282,6 +351,9 @@ fn recipe(grid: &[Stack]) -> Stack {
 /// Crop the occupied rectangle so recipes work in any valid position.
 /// Never flatten shaped ingredients across a row boundary.
 fn workbench_recipe(grid: &[Stack]) -> Stack {
+    if let Some(result) = repair_recipe(grid) {
+        return result;
+    }
     use Item::*;
     let mut occupied = grid.iter().enumerate().filter(|(_, s)| !s.is_empty());
     let Some((first, _)) = occupied.next() else {
@@ -335,9 +407,144 @@ fn workbench_recipe(grid: &[Stack]) -> Stack {
             Wheat => (Bread, 1),
             SugarCane => (Paper, 3),
             OakPlanks => (OakSlab, 6),
+            Cobblestone => (CobblestoneSlab, 6),
+            Stone => (StoneSlab, 6),
             _ => return Stack::default(),
         },
         [Flint, Air, Air, Stick, Air, Air, Feather, Air, Air] => (Arrow, 4),
+        [
+            IronBlock,
+            IronBlock,
+            IronBlock,
+            Air,
+            IronIngot,
+            Air,
+            IronIngot,
+            IronIngot,
+            IronIngot,
+        ] => (Anvil, 1),
+        [
+            IronIngot,
+            Air,
+            IronIngot,
+            IronIngot,
+            Chest,
+            IronIngot,
+            Air,
+            IronIngot,
+            Air,
+        ] => (Hopper, 1),
+        [
+            OakPlanks,
+            OakPlanks,
+            Air,
+            OakPlanks,
+            OakPlanks,
+            Air,
+            OakPlanks,
+            OakPlanks,
+            Air,
+        ] => (OakDoor, 3),
+        [
+            OakPlanks,
+            OakPlanks,
+            OakPlanks,
+            OakPlanks,
+            OakPlanks,
+            OakPlanks,
+            Air,
+            Air,
+            Air,
+        ] => (OakTrapdoor, 2),
+        [
+            OakPlanks,
+            Stick,
+            OakPlanks,
+            OakPlanks,
+            Stick,
+            OakPlanks,
+            Air,
+            Air,
+            Air,
+        ] => (OakFence, 3),
+        [
+            IronIngot,
+            IronIngot,
+            IronIngot,
+            IronIngot,
+            IronIngot,
+            IronIngot,
+            Air,
+            Air,
+            Air,
+        ] => (IronBars, 16),
+        [Glass, Glass, Glass, Glass, Glass, Glass, Air, Air, Air] => (GlassPane, 16),
+        [
+            IronIngot,
+            Air,
+            IronIngot,
+            IronIngot,
+            Stick,
+            IronIngot,
+            IronIngot,
+            Air,
+            IronIngot,
+        ] => (Rail, 16),
+        [
+            Air,
+            Book,
+            Air,
+            Diamond,
+            Obsidian,
+            Diamond,
+            Obsidian,
+            Obsidian,
+            Obsidian,
+        ] => (EnchantingTable, 1),
+        [
+            Air,
+            IronIngot,
+            Air,
+            IronIngot,
+            Redstone,
+            IronIngot,
+            Air,
+            IronIngot,
+            Air,
+        ] => (Compass, 1),
+        [
+            Air,
+            GoldIngot,
+            Air,
+            GoldIngot,
+            Redstone,
+            GoldIngot,
+            Air,
+            GoldIngot,
+            Air,
+        ] => (Clock, 1),
+        [
+            Obsidian,
+            Obsidian,
+            Obsidian,
+            Obsidian,
+            EnderEye,
+            Obsidian,
+            Obsidian,
+            Obsidian,
+            Obsidian,
+        ] => (EnderChest, 1),
+        [
+            Gunpowder,
+            Sand,
+            Gunpowder,
+            Sand,
+            Gunpowder,
+            Sand,
+            Gunpowder,
+            Sand,
+            Gunpowder,
+        ] => (Tnt, 1),
         [Air, Stick, String, Stick, Air, String, Air, Stick, String]
         | [String, Stick, Air, String, Air, Stick, String, Stick, Air] => (Bow, 1),
         [Air, Air, Stick, Air, Stick, String, Stick, Air, String]
@@ -415,6 +622,8 @@ fn workbench_recipe(grid: &[Stack]) -> Stack {
             Redstone => (RedstoneBlock, 1),
             Wheat => (HayBlock, 1),
             SlimeBall => (SlimeBlock, 1),
+            Ice => (PackedIce, 1),
+            PackedIce => (BlueIce, 1),
             MelonSlice => (Melon, 1),
             IronNugget => (IronIngot, 1),
             GoldNugget => (GoldIngot, 1),
@@ -490,6 +699,9 @@ fn workbench_recipe(grid: &[Stack]) -> Stack {
                     return Stack::new(tools[i], 1);
                 }
             }
+            if material == Cobblestone && matches(b"M..MM.MMM") {
+                return Stack::new(CobblestoneStairs, 4);
+            }
             if material == OakPlanks && matches(b"M..MM.MMM") {
                 return Stack::new(OakStairs, 4);
             }
@@ -541,6 +753,7 @@ impl Inventory {
         // Up to 64 recipe executions. Check output capacity before consuming.
         for _ in 0..64 {
             let mut product = self.slots[0];
+            let original = product.item;
             if product.is_empty() {
                 break;
             }
@@ -585,13 +798,32 @@ impl Inventory {
                 split(s, 1);
             }
             self.preview();
-            if mode != 1 && !(mode == 4 && button == 1) {
+
+            if self.slots[0].item != original || mode != 1 && !(mode == 4 && button == 1) {
                 break;
             }
         }
         drops
     }
-    fn changed(&mut self) {
+    pub(crate) fn player_slots(&self) -> &[Stack] {
+        &self.slots[9..OFF]
+    }
+    pub(crate) fn player_slots_mut(&mut self) -> &mut [Stack] {
+        &mut self.slots[9..OFF]
+    }
+    pub(crate) fn cursor(&self) -> Stack {
+        self.cursor
+    }
+    pub(crate) fn cursor_mut(&mut self) -> &mut Stack {
+        &mut self.cursor
+    }
+    pub(crate) fn offhand_mut(&mut self) -> &mut Stack {
+        &mut self.slots[OFF]
+    }
+    pub(crate) fn state_id(&self) -> i32 {
+        self.state
+    }
+    pub(crate) fn changed(&mut self) {
         self.state = (self.state + 1) & 0x7fff;
         self.drag = None;
     }
@@ -671,6 +903,12 @@ impl Inventory {
         self.changed();
         true
     }
+    pub fn has_arrow(&self) -> bool {
+        self.slots[9..=OFF].iter().any(|s| s.item == Item::Arrow)
+    }
+    pub fn feather_falling(&self) -> u8 {
+        self.slots[8].feather_falling
+    }
     pub fn take_arrow(&mut self) -> bool {
         for i in [OFF, self.selected].into_iter().chain(9..OFF) {
             if self.slots[i].item == Item::Arrow {
@@ -708,12 +946,8 @@ impl Inventory {
         }
     }
     pub fn enchant(&mut self, kind: &str, level: u8) -> bool {
-        let s = &mut self.slots[self.selected];
-        match kind {
-            "sharpness" if s.item.is_sword() && level <= 5 => s.sharpness = level,
-            "knockback" if s.item.is_sword() && level <= 2 => s.knockback = level,
-            "protection" if armor_slot(s.item).is_some() && level <= 4 => s.protection = level,
-            _ => return false,
+        if !self.slots[self.selected].enchant(kind, level) {
+            return false;
         }
         self.changed();
         true
@@ -825,6 +1059,14 @@ impl Inventory {
             self.slots[dst] = stack;
             return;
         }
+        if !self.is_open()
+            && (9..OFF).contains(&i)
+            && stack.item == Item::Shield
+            && self.slots[OFF].is_empty()
+        {
+            self.slots[OFF] = stack;
+            return;
+        }
         match i {
             9..=35 => self.fill(&mut stack, MAIN..OFF),
             36..=44 => self.fill(&mut stack, 9..MAIN),
@@ -929,12 +1171,7 @@ impl Inventory {
         let slot = i16::from_be_bytes(bytes(&mut data)?);
         let [button] = bytes(&mut data)?;
         let mode = int(&mut data)?;
-        let changes = int(&mut data)?;
-        // Each prediction includes at least a short index and a presence byte.
-        // Predicted hashes are opaque. They never authorize item changes.
-        if !(0..=128).contains(&changes) || data.len() < changes as usize * 3 + 1 {
-            return Err(invalid());
-        }
+        validate_predictions(data, 46)?;
         if container != i32::from(self.window()) || state != self.state {
             self.drag = None;
             return Ok(vec![]);
@@ -966,14 +1203,14 @@ impl Inventory {
                 } else {
                     MAIN + button as usize
                 };
-                if accepts(i, self.slots[dst]) {
+                if i != dst && accepts(i, self.slots[dst]) && accepts(dst, self.slots[i]) {
                     self.slots.swap(i, dst)
                 }
             }
             4 if self.cursor.is_empty() && button <= 1 => {
                 drop = split(&mut self.slots[i], if button == 0 { 1 } else { u8::MAX })
             }
-            6 if button <= 1 => self.collect(button == 1),
+            6 if button <= 1 && self.slots[i].is_empty() => self.collect(button == 1),
             _ => (),
         }
         if before != (self.slots, self.cursor) {
@@ -1343,6 +1580,77 @@ mod tests {
         assert_eq!(
             result([Air, Air, Air, Wheat, Wheat, Wheat, Air, Air, Air]).item,
             Bread
+        );
+    }
+
+    #[test]
+    fn validate_complete_predictions_before_mutating() {
+        let mut inv = Inventory::default();
+        inv.sword();
+        let start = inv.snapshot().unwrap();
+        // One predicted empty slot, then a cursor holding one stone with
+        // one added component hash and an empty set of removed components.
+        let mut body = vec![
+            0, 1, 0, 36, 0, 0, 1, 0, 36, 0, 1, 1, 1, 1, 3, 12, 34, 56, 78, 0,
+        ];
+        for end in 0..body.len() {
+            assert!(inv.click(&body[..end]).is_err());
+            assert_eq!(inv.snapshot().unwrap(), start);
+        }
+        body.push(99);
+        assert!(inv.click(&body).is_err());
+        body.pop();
+        assert!(inv.click(&body).unwrap().is_empty());
+        // The real server slot wins even when client-side prediction differs.
+        assert_eq!(inv.cursor().item, Item::DiamondSword);
+        assert!(validate_predictions(&[2, 0, 4, 0, 0, 4, 0, 0], 46).is_err());
+        assert!(validate_predictions(&[1, 0, 46, 0, 0], 46).is_err());
+    }
+
+    #[test]
+    fn shift_and_number_keys_respect_equipment_and_collection_order() {
+        let mut inv = Inventory::default();
+        inv.slots[9] = Stack::new(Item::Shield, 1);
+        click(&mut inv, 9, 0, 1);
+        assert_eq!(inv.held(1).item, Item::Shield);
+        inv.slots[36] = Stack::new(Item::DiamondHelmet, 1);
+        click(&mut inv, 5, 0, 2);
+        assert_eq!(inv.armor(), 3);
+        inv.slots[36] = Stack::new(Item::Bread, 64);
+        click(&mut inv, 5, 0, 2);
+        assert_eq!(inv.armor(), 3);
+        inv.slots[9] = Stack::new(Item::Bread, 6).with_name("custom");
+        inv.slots[11] = Stack::new(Item::Bread, 40);
+        inv.slots[12] = Stack::new(Item::Bread, 40);
+        inv.cursor = Stack::new(Item::Bread, 4);
+        click(&mut inv, 10, 1, 6);
+        assert_eq!(inv.cursor.count, 64);
+        assert_eq!(inv.slots[11].count, 20);
+        assert!(inv.slots[12].is_empty());
+        assert_eq!(inv.slots[9].count, 6);
+        assert_eq!(inv.slots[36].count, 64);
+    }
+
+    #[test]
+    fn crafting_repair_and_anvil_recipe() {
+        use Item::*;
+        let mut inv = Inventory::default();
+        let mut item = Stack::new(IronSword, 1).with_name("Test");
+        item.damage = 200;
+        assert!(item.enchant("sharpness", 3));
+        inv.slots[1] = item;
+        inv.slots[3] = item;
+        inv.preview();
+        click(&mut inv, 0, 0, 2);
+        assert_eq!(inv.held(0).damage, 138);
+        assert_eq!(inv.held(0).sharpness, 0);
+        assert!(inv.held(0).custom_name().is_none());
+        let recipe = [
+            IronBlock, IronBlock, IronBlock, Air, IronIngot, Air, IronIngot, IronIngot, IronIngot,
+        ];
+        assert_eq!(
+            workbench_recipe(&recipe.map(|i| Stack::new(i, 1))).item,
+            Anvil
         );
     }
 

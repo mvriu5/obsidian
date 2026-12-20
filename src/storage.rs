@@ -13,7 +13,7 @@ pub(super) struct Access {
     whitelist: BTreeSet<String>,
     banned: BTreeSet<String>,
 }
-fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
     let mut file = fs::File::create(&tmp)?;
@@ -88,6 +88,99 @@ struct Profile {
     saturation: f32,
     exhaustion: f32,
     inventory: crate::inventory::SavedInventory,
+    #[serde(default)]
+    location: Option<Location>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Location {
+    world: String,
+    pos: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+}
+
+fn safe_location(worlds: &Worlds, blocks: &Blocks, world: &str, pos: [f64; 3]) -> bool {
+    use crate::blocks::Medium;
+    if !worlds.inside(world, pos) || blocks.collides(world, pos) {
+        return false;
+    }
+    let [x, y, z] = pos;
+    if !blocks.collides(world, [x, y - 1e-5, z]) {
+        return false;
+    }
+    for bx in (x - 0.3).floor() as i32..=(x + 0.3).floor() as i32 {
+        for by in y.floor() as i32..=(y + 1.8).floor() as i32 {
+            for bz in (z - 0.3).floor() as i32..=(z + 0.3).floor() as i32 {
+                if matches!(
+                    blocks.medium(world, [bx, by, bz]),
+                    Medium::Lava | Medium::Fire
+                ) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+impl Location {
+    fn snapshot(a: &Player) -> Option<Self> {
+        if a.dead
+            || a.hp <= 0.
+            || !a.pos.iter().all(|n| n.is_finite())
+            || !a.yaw.is_finite()
+            || !(-90.0..=90.0).contains(&a.pitch)
+        {
+            return None;
+        }
+        Some(Self {
+            world: a.world.clone(),
+            pos: a.pos,
+            yaw: a.yaw,
+            pitch: a.pitch,
+        })
+    }
+    fn restore(self, a: &mut Player, worlds: &Worlds, blocks: &Blocks, home: [f64; 3]) {
+        // A missing instance must never translate saved coordinates to a different world.
+        if !safe_location(worlds, blocks, &self.world, home) {
+            return;
+        }
+        a.world = self.world;
+        a.home = home;
+        a.ground = true;
+        if self.yaw.is_finite()
+            && (-90.0..=90.0).contains(&self.pitch)
+            && safe_location(worlds, blocks, &a.world, self.pos)
+        {
+            a.pos = self.pos;
+            a.yaw = self.yaw;
+            a.pitch = self.pitch;
+        } else {
+            a.pos = home;
+        }
+    }
+}
+
+/// The respawn compass refers to home. Chunk streaming and the initial
+/// teleport must instead refer to the restored position, even many chunks away.
+pub(super) fn join_packets(a: &Player, max: usize, online: bool) -> Vec<Packet> {
+    let [x, y, z] = a.home;
+    let mut frames = join::packets(a.id, x, z, y, max, online);
+    for (id, body) in &mut frames {
+        match *id {
+            0x61 => {
+                body.clear();
+                for v in [a.pos[0], a.pos[2]] {
+                    var(body, (v.floor() as i32).div_euclid(16))
+                }
+            }
+            0x4a => *body = join::correction(a.pos, a.ticket, a.yaw, a.pitch).1,
+            _ => (),
+        }
+    }
+    frames
 }
 const MAX_PROFILE: usize = 512 * 1024;
 type Profiles = Vec<(PathBuf, Vec<u8>)>;
@@ -104,8 +197,25 @@ fn player_path(uuid: [u8; 16], name: &str, verified: bool) -> PathBuf {
 fn verified(cfg: &Settings) -> bool {
     cfg.network.online_mode || std::env::var_os("OBSIDIAN_VELOCITY_SECRET").is_some()
 }
-pub(super) fn load_player(a: &mut Player, cfg: &Settings) -> Result<bool, String> {
-    let path = player_path(a.uuid, &a.name, verified(cfg));
+pub(super) fn load_player(a: &mut Player, rt: &Runtime) -> Result<bool, String> {
+    // Validate the default destination too, including old and deceased profiles.
+    // A configured spawn may now hang over a void or intersect a changed block.
+    if !safe_location(&rt.worlds, &rt.blocks, &a.world, a.home) {
+        let fallback = [a.original_home, [8.5, 64., 8.5], [0.5, 64., 0.5]]
+            .into_iter()
+            .map(|[x, _, z]| {
+                let mut y = 64.;
+                while y < 320. && rt.blocks.collides(&a.world, [x, y, z]) {
+                    y += 1.
+                }
+                [x, y, z]
+            })
+            .find(|&p| safe_location(&rt.worlds, &rt.blocks, &a.world, p))
+            .ok_or("No safe spawn in default world")?;
+        a.home = fallback;
+        a.pos = fallback;
+    }
+    let path = player_path(a.uuid, &a.name, verified(&rt.cfg));
     let file = match fs::File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -116,7 +226,7 @@ pub(super) fn load_player(a: &mut Player, cfg: &Settings) -> Result<bool, String
     }
     let s: Profile =
         serde_json::from_reader(io::BufReader::new(file)).map_err(|e| e.to_string())?;
-    if s.version != 1
+    if !matches!(s.version, 1 | 2)
         || s.uuid != a.uuid
         || !(0..=10_000_000).contains(&s.xp)
         || !(s.hp > 0. && s.hp <= 20.)
@@ -132,6 +242,12 @@ pub(super) fn load_player(a: &mut Player, cfg: &Settings) -> Result<bool, String
     a.items.food = s.food;
     a.items.saturation = s.saturation;
     a.items.exhaustion = s.exhaustion;
+    if s.version == 2
+        && let Some(location) = s.location
+    {
+        let home = rt.spawn_point(&location.world, a.original_home);
+        location.restore(a, &rt.worlds, &rt.blocks, home);
+    }
     Ok(true)
 }
 fn profiles(players: &[Player], cfg: &Settings) -> Result<Profiles, String> {
@@ -141,7 +257,8 @@ fn profiles(players: &[Player], cfg: &Settings) -> Result<Profiles, String> {
         .map(|a| {
             let dead = a.dead || a.hp <= 0.;
             let s = Profile {
-                version: 1,
+                version: 2,
+                location: Location::snapshot(a),
                 uuid: a.uuid,
                 xp: if dead { 0 } else { a.xp },
                 hp: if dead { 20. } else { a.hp },
@@ -224,6 +341,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
 impl Runtime {
     pub(super) fn restore(&mut self) -> Result<(), String> {
         fs::create_dir_all("worlds/players").map_err(|e| e.to_string())?;
+        self.containers = containers::Store::load().map_err(|e| e.to_string())?;
         let path = Path::new(FILE);
         if !path.try_exists().map_err(|e| e.to_string())? {
             return Ok(());
@@ -277,6 +395,7 @@ impl Runtime {
         };
         let accounts = profiles(players, &self.cfg).and_then(store_profiles);
         store(&self.snapshot())?;
+        self.containers.save().map_err(|e| e.to_string())?;
         accounts.and(plugins)
     }
     pub(super) fn autosave(&mut self, players: &[Player]) {
@@ -287,9 +406,12 @@ impl Runtime {
             eprintln!("Autosave: {e}")
         }
         let save = self.snapshot();
+        let containers = self.containers.clone();
         let accounts = profiles(players, &self.cfg);
         self.writer.0 = Some(std::thread::spawn(move || {
-            store(&save).and(accounts.and_then(store_profiles))
+            store(&save)?;
+            containers.save().map_err(|e| e.to_string())?;
+            accounts.and_then(store_profiles)
         }));
     }
     pub(super) fn spawn_point(&self, w: &str, default: [f64; 3]) -> [f64; 3] {
@@ -382,6 +504,7 @@ pub(super) fn manage(
     if !rt.worlds.contains(world) {
         return Err("Unknown world".into());
     }
+    let mut imported_region = None;
     let cells: Cells = match args {
         ["reset", _, name] => read(&template(name)?)?,
         ["import" | "export", _, x, z] => {
@@ -397,6 +520,7 @@ pub(super) fn manage(
                 return Ok("Region exported".into());
             }
             let mut cells = rt.blocks.snapshot(world);
+            imported_region = Some((rx, rz));
             cells.retain(|([x, _, z], _)| x.div_euclid(512) != rx || z.div_euclid(512) != rz);
             cells.extend(crate::anvil::read_region(&path).map_err(|e| e.to_string())?);
             cells
@@ -415,6 +539,11 @@ pub(super) fn manage(
     )
     .map_err(|e| e.to_string())?;
     rt.blocks.restore(world, &cells)?;
+    if let Some((rx, rz)) = imported_region {
+        rt.containers.remove_region(world, rx, rz);
+    } else {
+        rt.containers.remove(world);
+    }
     rt.projectiles.remove_world(world);
     Ok(format!("World updated: {} blocks", cells.len()))
 }
@@ -422,6 +551,86 @@ pub(super) fn manage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn player() -> Player {
+        let (out, _) = std::sync::mpsc::sync_channel(5);
+        Player::new(1, [2; 16], "Alex".into(), out, [1., 64., 1.])
+    }
+    #[test]
+    fn legacy_profile_still_deserializes() {
+        let p = player();
+        let data = serde_json::json!({"version":1,"uuid":p.uuid,"xp":12,"hp":18.,
+            "food":17,"exhaustion":0.,"saturation":4.,"inventory":p.inventory.snapshot().unwrap()});
+        let profile: Profile = serde_json::from_value(data).unwrap();
+        assert!(profile.location.is_none());
+    }
+    #[test]
+    fn saved_location_and_rotation_preserve_spawn() {
+        let mut worlds = Worlds::default();
+        assert!(worlds.create("pit"));
+        let mut source = player();
+        source.world = "pit".into();
+        source.pos = [-17.5, 64., 33.];
+        source.yaw = -127.;
+        source.pitch = 36.5;
+        let home = [3.5, 64., 4.];
+        let saved = serde_json::to_vec(&Location::snapshot(&source).unwrap()).unwrap();
+        let mut dest = player();
+        serde_json::from_slice::<Location>(&saved).unwrap().restore(
+            &mut dest,
+            &worlds,
+            &Blocks::default(),
+            home,
+        );
+        assert_eq!(dest.home, home);
+        assert_eq!(dest.world, "pit");
+        assert_eq!(dest.pos, source.pos);
+        let packets = join_packets(&dest, 8, false);
+        let mut center = packets.iter().find(|p| p.0 == 0x61).unwrap().1.as_slice();
+        assert_eq!(
+            (int(&mut center).unwrap(), int(&mut center).unwrap()),
+            (-2, 2)
+        );
+        assert!(packets.contains(&join::correction(source.pos, 1, source.yaw, source.pitch)));
+        source.dead = true;
+        assert!(Location::snapshot(&source).is_none());
+    }
+    #[test]
+    fn unsafe_profile_uses_home() {
+        let mut worlds = Worlds::default();
+        assert!(worlds.create("pit"));
+        assert!(worlds.set_border("pit", 16.));
+        let mut blocks = Blocks::default();
+        blocks.restore("pit", &[([4, 64, 5], 1)]).unwrap();
+        let mut dest = player();
+        let home = [3., 64., 3.];
+        Location {
+            world: "removed".into(),
+            pos: [2., 64., 2.],
+            yaw: 8.,
+            pitch: 1.,
+        }
+        .restore(&mut dest, &worlds, &blocks, home);
+        assert_eq!(dest.world, "world");
+        for pos in [
+            [4.5, 64., 5.5],
+            [16., 64., 8.],
+            [2., 79., 2.],
+            [f64::NAN, 64., 2.],
+        ] {
+            Location {
+                world: "pit".into(),
+                pos,
+                yaw: 8.,
+                pitch: 1.,
+            }
+            .restore(&mut dest, &worlds, &blocks, home);
+            assert_eq!(dest.world, "pit");
+            assert_eq!(dest.pos, home);
+        }
+        worlds.set_void("pit", true);
+        blocks.set_void("pit", true);
+        assert!(!safe_location(&worlds, &blocks, "pit", [-5., 64., -5.]));
+    }
     #[test]
     fn deny_overrides_allow() {
         let mut a = Access {

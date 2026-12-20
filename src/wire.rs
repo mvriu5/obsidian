@@ -10,12 +10,17 @@ pub fn invalid() -> Error {
     Error::new(ErrorKind::InvalidData, "invalid Java packet")
 }
 pub fn var(b: &mut Vec<u8>, i: i32) {
-    let mut n = i as u32;
+    b.extend_from_slice(encoded(i as u32, &mut [0; 5]));
+}
+fn encoded(mut n: u32, buffer: &mut [u8; 5]) -> &[u8] {
+    let mut used = 0;
     while n >= 128 {
-        b.push((n as u8) | 128);
+        buffer[used] = (n as u8) | 128;
+        used += 1;
         n >>= 7;
     }
-    b.push(n as u8);
+    buffer[used] = n as u8;
+    &buffer[..=used]
 }
 pub fn string(b: &mut Vec<u8>, s: &str) {
     var(b, s.len() as i32);
@@ -79,7 +84,6 @@ pub fn receive(r: &mut impl Read, threshold: Option<usize>) -> io::Result<Packet
     let mut buf = vec![0; n];
     r.read_exact(&mut buf)?;
     let mut rest = buf.as_slice();
-    let mut unpacked;
     if let Some(min) = threshold {
         let size = usize::try_from(int(&mut rest)?).map_err(|_| invalid())?;
         if size == 0 {
@@ -91,7 +95,7 @@ pub fn receive(r: &mut impl Read, threshold: Option<usize>) -> io::Result<Packet
                 return Err(invalid());
             }
             // A spare byte lets the inflater read the checksum and exposes overflow.
-            unpacked = vec![0; size + 1];
+            let mut unpacked = vec![0; size + 1];
             let mut z = Decompress::new(true);
             let status = z
                 .decompress(rest, &mut unpacked, FlushDecompress::Finish)
@@ -102,59 +106,163 @@ pub fn receive(r: &mut impl Read, threshold: Option<usize>) -> io::Result<Packet
             {
                 return Err(invalid());
             }
-            rest = &unpacked[..size];
+            unpacked.truncate(size);
+            buf = unpacked;
+            rest = &buf;
         }
     }
     let id = int(&mut rest)?;
     if id < 0 {
         return Err(invalid());
     }
-    Ok((id, rest.to_vec()))
+    // Reuse the receive allocation, including for inflated frames.
+    let len = rest.len();
+    let offset = buf.len() - len;
+    buf.copy_within(offset.., 0);
+    buf.truncate(len);
+    Ok((id, buf))
+}
+
+/// Check the 779 packet envelope before handing a frame to the game thread.
+/// Fields of variable-length messages remain the responsibility of their handler.
+pub fn validate_play((id, body): &Packet) -> io::Result<()> {
+    if !(0..=68).contains(id) {
+        return Err(invalid());
+    }
+    let size = match *id {
+        13 | 16 | 44 | 46 => 0,
+        28 | 38 => 8,
+        30 => 25,
+        31 => 33,
+        32 => 9,
+        33 | 43 => 1,
+        54 => 2,
+        _ => return Ok(()),
+    };
+    if body.len() != size {
+        return Err(invalid());
+    }
+    if matches!(*id, 30..=33) && body[size - 1] & !3 != 0 {
+        return Err(invalid());
+    }
+    // Validate the entire movement before any part can change authoritative state.
+    let mut fields = body.as_slice();
+    if matches!(*id, 30 | 31) {
+        for _ in 0..3 {
+            if !f64::from_be_bytes(bytes(&mut fields)?).is_finite() {
+                return Err(invalid());
+            }
+        }
+    }
+    if matches!(*id, 31 | 32) {
+        for _ in 0..2 {
+            if !f32::from_be_bytes(bytes(&mut fields)?).is_finite() {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
 }
 pub fn send(w: &mut impl Write, packet: Packet) -> io::Result<()> {
     transmit(w, packet, None)
 }
 
-pub fn transmit(
-    w: &mut impl Write,
+pub fn transmit(w: &mut impl Write, packet: Packet, threshold: Option<usize>) -> io::Result<()> {
+    let mut frame = Vec::with_capacity(packet.1.len().saturating_add(12).min(MAX_FRAME));
+    append_frame(&mut frame, packet, threshold)?;
+    w.write_all(&frame)
+}
+
+// Append one frame without allocating temporary buffers for the packet ID and
+// length fields. Compressed frames reserve three bytes for an unknown length.
+pub fn append_frame(
+    frame: &mut Vec<u8>,
     (id, body): Packet,
     threshold: Option<usize>,
 ) -> io::Result<()> {
     if id < 0 || body.len() >= MAX_FRAME {
         return Err(invalid());
     }
-    let mut header = Vec::with_capacity(5);
-    var(&mut header, id);
-    let size = header.len() + body.len();
-    let mut frame = Vec::with_capacity(size + 8);
-    // Reserve room for the outer length until the encoded size is known.
-    frame.extend([0; 3]);
+    let mut header = [0; 5];
+    let id = encoded(id as u32, &mut header);
+    let size = id.len() + body.len();
     if threshold.is_some_and(|min| size >= min) {
-        var(&mut frame, size as i32);
-        let mut z = ZlibEncoder::new(&mut frame, Compression::fast());
-        z.write_all(&header)?;
+        let start = frame.len();
+        frame.extend([0; 3]);
+        var(frame, size as i32);
+        let mut z = ZlibEncoder::new(&mut *frame, Compression::fast());
+        z.write_all(id)?;
         z.write_all(&body)?;
         z.finish()?;
+        let n = frame.len() - start - 3;
+        if n > MAX_FRAME {
+            frame.truncate(start);
+            return Err(invalid());
+        }
+        let mut prefix = [0; 5];
+        let length = encoded(n as u32, &mut prefix);
+        let count = length.len();
+        if count < 3 {
+            frame.copy_within(start + 3.., start + count);
+            frame.truncate(start + count + n);
+        }
+        frame[start..start + count].copy_from_slice(length);
     } else {
+        let n = size + usize::from(threshold.is_some());
+        if n > MAX_FRAME {
+            return Err(invalid());
+        }
+        frame.reserve(n + 3);
+        var(frame, n as i32);
         if threshold.is_some() {
             frame.push(0);
         }
-        frame.extend(header);
+        frame.extend_from_slice(id);
         frame.extend(body);
     }
-    let n = frame.len() - 3;
-    if n > MAX_FRAME {
-        return Err(invalid());
-    }
-    let mut prefix = Vec::with_capacity(3);
-    var(&mut prefix, n as i32);
-    let offset = 3 - prefix.len();
-    frame[offset..3].copy_from_slice(&prefix);
-    w.write_all(&frame[offset..])
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn movement_must_be_valid_before_dispatch() {
+        let mut pos_rot = vec![0; 33];
+        pos_rot[32] = 3;
+        assert!(validate_play(&(31, pos_rot.clone())).is_ok());
+        pos_rot[32] = 4;
+        assert!(validate_play(&(31, pos_rot.clone())).is_err());
+        pos_rot[32] = 0;
+        pos_rot[28..32].copy_from_slice(&f32::INFINITY.to_be_bytes());
+        assert!(validate_play(&(31, pos_rot)).is_err());
+        let mut position = vec![0; 25];
+        position[..8].copy_from_slice(&f64::NAN.to_be_bytes());
+        assert!(validate_play(&(30, position)).is_err());
+        assert!(validate_play(&(28, vec![0; 7])).is_err());
+        assert!(validate_play(&(69, vec![])).is_err());
+    }
+    #[test]
+    fn concatenated_frame_boundaries() {
+        // Deterministic incompressible bytes exercise the three-byte length prefix.
+        use rand::{RngCore, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(779);
+        for compression in [None, Some(0), Some(256)] {
+            let mut encoded = vec![];
+            let mut packets = vec![];
+            for n in [0, 1, 125, 126, 127, 128, 255, 256, 16383, 16384, 60000] {
+                let mut payload = vec![0; n];
+                rng.fill_bytes(&mut payload);
+                let p = (n as i32, payload);
+                append_frame(&mut encoded, p.clone(), compression).unwrap();
+                packets.push(p);
+            }
+            let mut stream = encoded.as_slice();
+            for p in packets {
+                assert_eq!(receive(&mut stream, compression).unwrap(), p);
+            }
+            assert!(stream.is_empty());
+        }
+    }
     #[test]
     fn threshold_includes_packet_id() {
         for threshold in [None, Some(0), Some(4), Some(5)] {

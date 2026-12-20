@@ -22,7 +22,7 @@ try {
     const c = await join('Load' + i);
     c.motion = c.swings = 0;
     c.onPacket = (id, data) => {
-      if (id === 36) c.motion++;
+      if ([36,55,56,58].includes(id)) c.motion++;
       if (id === 124) c.swings++;
       if (id === 125 && i === 0 && data[0] === 8) {
         const text = data.toString('utf8', 3, 3 + data.readUInt16BE(1));

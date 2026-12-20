@@ -60,10 +60,12 @@ impl Metrics {
     pub(super) fn report(&self) -> String {
         let mem = MEMORY.load(Relaxed);
         format!(
-            "TPS {:.2} | MSPT {:.3} | peak loop {:.2} ms | RAM {} | {} players | {} packets",
+            "TPS {:.2} | MSPT {:.3} | peak loop {:.2} ms | queue {:.2} ms | tick late {:.2} ms | RAM {} | {} players | {} packets",
             self.tps,
             self.mspt,
             self.peak,
+            self.queue_ms,
+            self.tick_late_ms,
             if mem == 0 {
                 "n/a".to_string()
             } else {
@@ -124,8 +126,12 @@ fn xp_level(total: i32) -> (i32, f32) {
 }
 impl Player {
     pub(super) fn gain(&mut self, n: i32) {
+        let old = xp_level(self.xp).0;
         self.xp = self.xp.saturating_add(n).clamp(0, 10_000_000);
         let (level, progress) = xp_level(self.xp);
+        if level > old {
+            self.emit(ui::sound(self.pos, ui::Sound::LevelUp));
+        }
         self.emit(ui::xp(progress, level, self.xp));
     }
     pub(super) fn take_damage(&mut self, damage: f32) {
@@ -143,6 +149,7 @@ impl Player {
         if self.dead {
             return;
         }
+        self.cancel_use();
         self.hp = 0.;
         self.dead = true;
         self.diagnostics.death_sent = false;
@@ -172,6 +179,7 @@ impl Player {
     ) -> io::Result<bool> {
         if self.dead && kind == 12 && int(&mut r)? == 0 && r.is_empty() {
             if !self.diagnostics.death_sent {
+                self.cancel_use();
                 self.close_workbench(rt);
                 rt.plugins.event(16, self.id, 0, 0);
                 rt.blocks.cancel(self.id);
@@ -305,7 +313,18 @@ impl Player {
     }
 }
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
+    let deaths: Vec<_> = players
+        .iter()
+        .filter(|a| a.dead && !a.diagnostics.death_sent)
+        .map(|a| (a.world.clone(), a.pos))
+        .collect();
     for a in players.iter_mut() {
+        for (world, pos) in &deaths {
+            if *world == a.world {
+                a.emit(ui::sound(*pos, ui::Sound::Death));
+                a.emit(ui::particles(*pos, ui::Effect::Death));
+            }
+        }
         if a.dead && !a.diagnostics.death_sent {
             a.close_workbench(rt);
             a.diagnostics.death_sent = true;

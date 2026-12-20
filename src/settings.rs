@@ -93,7 +93,53 @@ impl Settings {
         Ok(cfg)
     }
     fn parse(s: &str) -> Result<Self, String> {
-        let cfg: Self = toml::from_str(s).map_err(|e| e.to_string())?;
+        // Accept the original flat profile as well as a grouped knockback table.
+        fn normalize(t: &mut toml::Table) -> Result<(), String> {
+            let Some(c) = t.get_mut("combat").and_then(toml::Value::as_table_mut) else {
+                return Ok(());
+            };
+            if let Some(v) = c.remove("knockback") {
+                let toml::Value::Table(kb) = v else {
+                    return Err("Expected knockback table".into());
+                };
+                for (key, value) in kb {
+                    if !matches!(
+                        key.as_str(),
+                        "horizontal"
+                            | "vertical"
+                            | "vertical_limit"
+                            | "friction"
+                            | "friction_horizontal"
+                            | "friction_vertical"
+                            | "sprint_horizontal"
+                            | "sprint_vertical"
+                            | "air_horizontal"
+                            | "air_vertical"
+                            | "attacker_slowdown"
+                            | "sprint_reset"
+                    ) || c.insert(key.clone(), value).is_some()
+                    {
+                        return Err(format!("Invalid or duplicate knockback setting {key}"));
+                    }
+                }
+            }
+            Ok(())
+        }
+        let mut table = toml::from_str::<toml::Table>(s).map_err(|e| e.to_string())?;
+        normalize(&mut table)?;
+        if let Some(instances) = table
+            .get_mut("instances")
+            .and_then(toml::Value::as_table_mut)
+        {
+            for (_, instance) in instances.iter_mut() {
+                if let Some(t) = instance.as_table_mut() {
+                    normalize(t)?
+                }
+            }
+        }
+        let cfg: Self = toml::Value::Table(table)
+            .try_into()
+            .map_err(|e: toml::de::Error| e.to_string())?;
         let n = &cfg.network;
         if !n.online_mode && !n.bind.is_loopback() {
             return Err("Offline mode requires a loopback address".into());
@@ -118,6 +164,8 @@ impl Settings {
     fn validate(c: Config, reach: f64) -> Result<(), String> {
         if ![
             c.horizontal,
+            c.air_horizontal.unwrap_or(c.horizontal),
+            c.air_vertical.unwrap_or(c.vertical),
             c.vertical,
             c.vertical_limit,
             c.sprint_horizontal,
@@ -125,7 +173,14 @@ impl Settings {
         ]
         .into_iter()
         .all(|n| (0.0..=2.0).contains(&n))
-            || !(1.0..=10.0).contains(&c.friction)
+            || ![
+                c.friction,
+                c.friction_horizontal.unwrap_or(c.friction),
+                c.friction_vertical.unwrap_or(c.friction),
+            ]
+            .into_iter()
+            .all(|v| (1.0..=10.0).contains(&v))
+            || !(0.0..=1.0).contains(&c.attacker_slowdown)
             || !(0.1..=5.0).contains(&c.damage_scale)
             || !(1.0..=5.0).contains(&c.critical_multiplier)
             || c.hurt_resistance_ticks > 100
@@ -140,6 +195,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grouped_knockback() {
+        let text = "port=25565\n[combat.knockback]\nair_vertical=0.35\nsprint_reset=false\n[instances.duel]\nradius=64\n[instances.duel.combat.knockback]\nfriction_horizontal=3.0";
+        let cfg = Settings::parse(text).unwrap();
+        assert_eq!(cfg.combat.air_vertical, Some(0.35));
+        assert!(!cfg.combat.sprint_reset);
+        assert_eq!(cfg.rules("duel").2.friction_horizontal, Some(3.0));
+        assert!(Settings::parse(&text.replace("3.0", "0.0")).is_err());
+    }
     #[test]
     fn instances() {
         let cfg=Settings::parse("port=25565\n[combat]\n[instances.spawn]\nradius=32\npvp=false\n[instances.spawn.combat]\nhorizontal=0.25").unwrap();

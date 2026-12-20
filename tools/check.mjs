@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {createServer} from 'node:net';
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
-const exe=resolve(process.argv[2]??'obsidian-0.5.exe');
+const exe=resolve(process.argv[2]??'obsidian-0.6.exe');
 async function check(mode,compression){
  const reserve=createServer();reserve.listen(0,'127.0.0.1');await once(reserve,'listening');
  const port=reserve.address().port;reserve.close();await once(reserve,'close');
@@ -35,7 +35,7 @@ async function check(mode,compression){
   }
   async function run(file,...args){
    const test=spawn(process.execPath,['tools/'+file+'.mjs',...args],{stdio:['ignore','inherit','inherit','ipc'],windowsHide:true,timeout:30000});
-   if(['items-test','fall-test','world-test'].includes(file)) test.on('message', line=>child.stdin.write('obsidian '+line+'\n'));
+   if(['items-test','classic-test','fall-test','world-test'].includes(file)) test.on('message', line=>child.stdin.write('obsidian '+line+'\n'));
    const [code]=await once(test,'close');assert.equal(code,0,log);
   }
   await start();
@@ -90,6 +90,7 @@ async function check(mode,compression){
   rmSync(folder,{recursive:true,force:true,maxRetries:3});
  }
 }
+await check('classic-test',256);
 await check('fall-test',256);
 await check('core',256);
 await check('core',-1);

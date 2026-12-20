@@ -11,6 +11,12 @@ pub struct Config {
     pub vertical: f64,
     pub vertical_limit: f64,
     pub friction: f64,
+    pub friction_horizontal: Option<f64>,
+    pub friction_vertical: Option<f64>,
+    pub air_horizontal: Option<f64>,
+    pub air_vertical: Option<f64>,
+    pub attacker_slowdown: f64,
+    pub sprint_reset: bool,
     pub sprint_horizontal: f64,
     pub sprint_vertical: f64,
     pub hurt_resistance_ticks: u64,
@@ -26,6 +32,12 @@ impl Default for Config {
             vertical: 0.4,
             vertical_limit: 0.4,
             friction: 2.0,
+            friction_horizontal: None,
+            friction_vertical: None,
+            air_horizontal: None,
+            air_vertical: None,
+            attacker_slowdown: 0.6,
+            sprint_reset: true,
             sprint_horizontal: 0.5,
             sprint_vertical: 0.1,
             hurt_resistance_ticks: 10,
@@ -34,6 +46,14 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Missing air values follow the configured ground profile.
+    pub fn for_target(mut self, ground: bool) -> Self {
+        if !ground {
+            self.horizontal = self.air_horizontal.unwrap_or(self.horizontal);
+            self.vertical = self.air_vertical.unwrap_or(self.vertical);
+        }
+        self
+    }
     /// Full hit damage in health points, before mitigation. New materials
     /// are mapped onto legacy tiers. Unrecognized items count as fists.
     pub fn damage(&self, item: &str, critical: bool, sharpness: u8) -> f32 {
@@ -97,8 +117,9 @@ impl Config {
         };
         let bonus = self.sprint_horizontal * levels;
         let [x, y, z] = velocity;
-        let friction = self.friction.max(1.0);
-        let vertical = (y / friction + self.vertical).min(self.vertical_limit);
+        let friction = self.friction_horizontal.unwrap_or(self.friction).max(1.0);
+        let v_friction = self.friction_vertical.unwrap_or(self.friction).max(1.0);
+        let vertical = (y / v_friction + self.vertical).min(self.vertical_limit);
         [
             x / friction + dx / distance * self.horizontal + fx * bonus,
             vertical
@@ -161,6 +182,21 @@ mod tests {
         for (got, expected) in v.into_iter().zip([0.24, 0.5, 0.82]) {
             assert!((got - expected).abs() < 1e-9);
         }
+    }
+    #[test]
+    fn air_and_ground_friction_are_independent() {
+        let c = Config {
+            air_horizontal: Some(0.25),
+            air_vertical: Some(0.15),
+            friction_horizontal: Some(4.),
+            friction_vertical: Some(2.),
+            ..Config::default()
+        };
+        let v = c
+            .for_target(false)
+            .knockback([1., 0.2, 0.], [1., 0.], false, 0);
+        assert_eq!(v, [0.5, 0.25, 0.]);
+        assert_eq!(c.for_target(true).horizontal, 0.4);
     }
     #[test]
     fn tiers_and_fallback() {

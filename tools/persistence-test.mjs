@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const exe = resolve(process.argv[2] ?? 'obsidian-0.5.exe');
+const exe = resolve(process.argv[2] ?? 'obsidian-0.6.exe');
 const reservation = createServer();
 reservation.listen(0, '127.0.0.1');
 await once(reservation, 'listening');
@@ -58,6 +58,10 @@ async function login(name, identity) {
     const inventory = client.onPacket;
     client.onPacket = (id, body) => {
       inventory(id, body);
+      if (id===74 && body[0]===1) client.spawn = [
+        body.readDoubleBE(1),body.readDoubleBE(9),body.readDoubleBE(17),
+        body.readFloatBE(49),body.readFloatBE(53)
+      ];
       if (id === 106) {
         // For the 0 and 7 XP cases, both level and total are one-byte VarInts.
         assert.equal(body.length, 6);
@@ -137,6 +141,15 @@ try {
   assert.equal(victim.hp.at(-1),20,'death should not be persisted as zero HP');
   restored.socket.write(restored.hit(victim));
   await until(()=>victim.hp.at(-1)===9.5,'wounded survivor');
+  const movement=Buffer.alloc(33);
+  movement.writeDoubleBE(8.15);
+  movement.writeDoubleBE(64,8);
+  movement.writeDoubleBE(9.25,16);
+  movement.writeFloatBE(168,24);
+  movement.writeFloatBE(-12,28);
+  movement[32]=1;
+  victim.socket.write(Buffer.concat([victim.packet(31,movement),victim.packet(46)]));
+  await until(()=>restored.lastSwing===victim.id,'position delivered before save');
   await stop();
   console.log('PASS restart with active player, latest inventory, XP and same-name UUID isolation');
   const file=join(profiles,'local-'+uuid+'-'+owner.toLowerCase()+'.json');
@@ -144,6 +157,7 @@ try {
   await start();
   const survivor=await login('PersistBravo', stranger);
   assert.equal(survivor.hp.at(-1),9.5,'prior health restored');
+  assert.deepEqual(survivor.spawn,[8.15,64,9.25,168,-12],'safe position and look restored');
   await assert.rejects(login(owner,uuid),/Play disconnect|closed in play/);
   await stop();
   assert(log.includes('Cannot load player '+owner));

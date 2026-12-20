@@ -274,6 +274,14 @@ impl Write for Writer {
     }
 }
 impl Writer {
+    /// The caller discards the batch after sending, so encryption may mutate it.
+    /// A failed write is terminal, because the session cipher is continuous.
+    pub fn write_batch(&mut self, data: &mut [u8]) -> io::Result<()> {
+        if let Some(cipher) = &mut self.1 {
+            cipher.encrypt(data);
+        }
+        self.0.write_all(data)
+    }
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         self.0.shutdown(how)
     }
@@ -413,7 +421,10 @@ mod tests {
             for n in [3, 256, 4096] {
                 let frame = receive(&mut rx, Some(256))?;
                 assert_eq!(frame, (42, vec![77; n]));
-                transmit(&mut tx, (43, vec![31; n]), Some(256))?;
+                let mut batch = vec![];
+                crate::wire::append_frame(&mut batch, (43, vec![31; n]), Some(256))?;
+                crate::wire::append_frame(&mut batch, (44, vec![]), Some(256))?;
+                tx.write_batch(&mut batch)?;
             }
             Ok::<_, io::Error>(hash)
         });
@@ -474,6 +485,7 @@ mod tests {
         for n in [3, 256, 4096] {
             transmit(&mut tx, (42, vec![77; n]), Some(256))?;
             assert_eq!(receive(&mut rx, Some(256))?, (43, vec![31; n]));
+            assert_eq!(receive(&mut rx, Some(256))?, (44, vec![]));
         }
         let key = expand::<32>(&prk, "authenticate;a=;b=Alex".into())?;
         let mut auth = hmac::Context::with_key(&hmac::Key::new(hmac::HMAC_SHA256, &key));

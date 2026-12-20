@@ -187,8 +187,19 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) try {
   assert.equal(a.slots[44].count, 16, 'Bread consumed with full hunger');
   console.log('PASS place, break, inventory swap and shield');
 
+  const inbound = a.onPacket;
+  const arrows=[];
+  a.onPacket=(id,body)=>{
+    inbound(id,body);
+    const n=a.slots[9]?.count;
+    if(n!==arrows.at(-1))arrows.push(n);
+  };
   await projectile(1,6,true);
-  assert.equal(a.slots[9].count, 63);
+  await until(()=>arrows.includes(63)&&arrows.at(-1)===64,'recover embedded arrow');
+  assert.deepEqual(arrows.filter(n=>n!==64),[63]);
+  assert.equal(a.slots.filter(s=>s?.item===1032).reduce((n,s)=>n+s.count,0),67,
+    'one full arrow stack and the three overflow arrows');
+  a.onPacket=inbound;
   assert.equal(a.slots[37].damage, 1);
   await projectile(2,162);
   use();

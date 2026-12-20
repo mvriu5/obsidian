@@ -1,3 +1,5 @@
+#[path = "containers.rs"]
+mod containers;
 #[path = "control.rs"]
 mod control;
 #[path = "features.rs"]
@@ -35,7 +37,7 @@ pub enum Event {
         properties: Vec<p::Property>,
         out: SyncSender<Packet>,
     },
-    Input(i32, Packet),
+    Input(i32, Packet, Instant),
     Leave(i32),
     Command(String),
 }
@@ -52,6 +54,9 @@ struct Player {
     diagnostics: features::Diagnostics,
     dead: bool,
     xp: i32,
+    container: Option<containers::Window>,
+    step_distance: f64,
+    trade: Option<(i32, u64)>,
     menu: usize,
     menu_frames: Vec<Packet>,
     npc: bool,
@@ -69,6 +74,7 @@ struct Player {
     pitch: f32,
     ground: bool,
     sprint: bool,
+    forward: bool,
     inventory: Inventory,
     hp: f32,
     immunity: HurtResistance,
@@ -106,6 +112,9 @@ impl Player {
             diagnostics: Default::default(),
             dead: false,
             xp: 0,
+            container: None,
+            step_distance: 0.,
+            trade: None,
             menu: 0,
             menu_frames: Vec::new(),
             npc: false,
@@ -123,6 +132,7 @@ impl Player {
             pitch: 0.,
             ground: true,
             sprint: false,
+            forward: false,
             inventory: Inventory::default(),
             hp: 20.,
             immunity: HurtResistance::default(),
@@ -167,6 +177,10 @@ impl Player {
         p::movement(self.id, self.pos, self.yaw, self.pitch, self.ground)
     }
     fn teleport(&mut self, pos: [f64; 3]) {
+        self.cancel_use();
+        self.forward = false;
+        self.step_distance = 0.;
+        self.trade = None;
         self.ticket += 1;
         self.pending = true;
         self.physics = Default::default();
@@ -194,7 +208,16 @@ impl Player {
     }
     fn attack(&mut self, others: &mut [Player], target: i32, now: u64, rt: &mut Runtime) {
         let (pvp, reach, c) = rt.rules(&self.world);
-        if !pvp || !self.ready || self.pending {
+        if !pvp
+            || !self.ready
+            || self.pending
+            || self.container.is_some()
+            || self.inventory.is_open()
+            || self.menu != 0
+        {
+            if self.debug {
+                self.chat("Miss | PvP disabled, busy or waiting for teleport");
+            }
             return;
         }
         let Some(b) = others.iter_mut().find(|b| {
@@ -202,7 +225,7 @@ impl Player {
         }) else {
             return;
         };
-        let Some((distance, rewind)) = b.physics.hit(
+        let (distance, rewind) = match b.physics.hit(
             &rt.blocks,
             &self.world,
             b.pos,
@@ -214,14 +237,17 @@ impl Player {
             reach,
             now,
             self.latency,
-        ) else {
-            if self.debug {
-                self.chat(&format!(
-                    "Miss | max {reach:.2} | aim or obstruction | ping {} ms",
-                    self.latency
-                ));
+        ) {
+            Ok(hit) => hit,
+            Err(reason) => {
+                if self.debug {
+                    self.chat(&format!(
+                        "Miss | {reason} | max {reach:.2} | ping {} ms",
+                        self.latency
+                    ));
+                }
+                return;
             }
-            return;
         };
         let dx = b.pos[0] - self.pos[0];
         let dz = b.pos[2] - self.pos[2];
@@ -231,10 +257,14 @@ impl Player {
             && now.saturating_sub(self.last_move) < 150;
         let weapon = self.inventory.held(0);
         let mut raw = c.damage(self.inventory.weapon(), crit, weapon.sharpness);
-        if b.items.blocking() {
+        let blocked = b.blocking();
+        if blocked {
             raw = (raw + 1.) * 0.5
         }
         if rt.plugins.event(3, self.id, target, (raw * 100.) as i32) & 1 != 0 {
+            if self.debug {
+                self.chat("Hit blocked | plugin veto");
+            }
             return;
         }
         let Some((applied, fresh)) = b.immunity.hit_ms(&c, now, raw) else {
@@ -244,15 +274,19 @@ impl Player {
             return;
         };
         let before = b.hp;
+        let shield_broke = blocked && b.damage_shield(applied);
         b.mitigate(applied);
+        b.items.ignite(now, weapon.fire_aspect);
+        let mut broken = false;
         if weapon.item.is_sword() || weapon.item.is_pickaxe() {
             self.inventory.damage(0, 1);
+            broken = self.inventory.held(0).is_empty();
             self.batch(self.inventory.resync());
         }
         if self.debug {
             self.chat(&format!(
-                "Hit {} | {:.2} HP | damage {:.2} | reach {distance:.2} | rewind {rewind} ms | sprint {} | crit {}",
-                b.name,
+                "Hit {} | ping {} ms | {:.2} HP | damage {:.2} | reach {distance:.2} | rewind {rewind} ms | sprint {} | crit {}",
+                b.name,self.latency,
                 b.hp,
                 before-b.hp,
                 self.sprint,
@@ -260,18 +294,46 @@ impl Player {
             ));
         }
         let gear = b.inventory.full_equipment(b.id);
-        self.emit(gear.clone());
-        b.emit(gear.clone());
+
         let mut fx = vec![gear, self.inventory.full_equipment(self.id)];
+        if shield_broke {
+            fx.push(ui::sound(b.pos, ui::Sound::ShieldBreak));
+        }
+        if broken {
+            fx.push(ui::sound(self.pos, ui::Sound::Break));
+        }
         if fresh {
-            fx.push(p::hurt(target));
-            fx.push(ui::hit_sound(b.pos, crit));
+            fx.push(p::hurt_from(target, b.pos, b.yaw, self.pos));
+            fx.push(if blocked {
+                ui::sound(b.pos, ui::Sound::Block)
+            } else if self.sprint && !crit {
+                ui::sound(b.pos, ui::Sound::Knockback)
+            } else {
+                ui::hit_sound(b.pos, crit)
+            });
+            let [x, y, z] = b.pos;
+            if weapon.sharpness > 0 {
+                fx.push(ui::particles([x, y + 1., z], ui::Effect::Spark));
+            }
+            if (self.sprint || weapon.knockback > 0)
+                && !self.dead
+                && now.saturating_sub(self.last_move) <= 100
+            {
+                let mut slow = self.velocity;
+                slow[0] *= c.attacker_slowdown;
+                slow[2] *= c.attacker_slowdown;
+                if slow[0].hypot(slow[2]) > 0.001 && c.attacker_slowdown < 1. {
+                    self.velocity = slow;
+                    self.impulse(slow, now);
+                }
+            }
         }
         if crit && fresh {
             fx.push(ui::crit_particles(b.pos));
             fx.push(p::animation(target, 4))
         }
         if b.hp <= 0. {
+            b.trade = Some((self.id, now / 50));
             self.knockout(others, target, rt, &mut fx);
         } else {
             b.emit(b.vitals());
@@ -288,7 +350,7 @@ impl Player {
                 } else {
                     [dx, dz]
                 };
-                let v = c.directed_knockback(
+                let v = c.for_target(b.ground).directed_knockback(
                     previous,
                     direction,
                     facing,
@@ -302,12 +364,12 @@ impl Player {
                     ));
                 }
                 b.impulse(v, now);
-                if self.sprint {
-                    self.sprint = false;
-                    self.emit(visuals::speed(self.id, false, self.items.speed()));
-                    self.broadcast(others, vec![visuals::pose(self.id, self.sneak, false)]);
-                }
             }
+        }
+        if fresh && self.sprint && c.sprint_reset {
+            self.sprint = false;
+            self.emit(visuals::speed(self.id, false, self.items.speed()));
+            self.broadcast(others, vec![visuals::pose(self.id, self.sneak, false)]);
         }
         self.batch(fx.clone());
         self.broadcast(others, fx)
@@ -320,7 +382,18 @@ impl Player {
         rt: &mut Runtime,
     ) -> io::Result<()> {
         self.diagnostics.packet(kind, body.len());
+        // Allow one reciprocal strike received in the lethal hit's 50 ms window.
+        // No post-death movement, weapon changes or third-party attacks.
+        if self.dead && kind == 1 {
+            let mut r = body.as_slice();
+            let target = int(&mut r)?;
+            if r.is_empty() && self.trade.take() == Some((target, now / 50)) {
+                self.attack(others, target, now, rt);
+            }
+            return Ok(());
+        }
         if self.special_input(others, kind, &body, now, rt)?
+            || self.container_input(others, kind, &body, rt)?
             || self.item_input(others, kind, &body, now, rt)?
         {
             return Ok(());
@@ -378,6 +451,23 @@ impl Player {
             43 => {
                 let [flags] = bytes(&mut r)?;
                 let sneak = flags & 32 != 0;
+                // A backwards tap or releasing forward ends the previous sprint.
+                // Re-arm only on a fresh forward input with sprint held.
+                let forward = flags & 1 != 0 && flags & 2 == 0;
+                let start = forward
+                    && !self.forward
+                    && flags & 64 != 0
+                    && !sneak
+                    && self.items.can_sprint();
+                let stop = (self.forward && !forward) || flags & 2 != 0 || sneak;
+                self.forward = forward;
+                if (start && !self.sprint) || (stop && self.sprint) {
+                    self.sprint = start && !stop;
+                    self.emit(visuals::speed(self.id, self.sprint, self.items.speed()));
+                    if sneak == self.sneak {
+                        self.broadcast(others, vec![visuals::pose(self.id, sneak, self.sprint)]);
+                    }
+                }
                 if sneak == self.sneak {
                     return Ok(());
                 }
@@ -395,6 +485,7 @@ impl Player {
                 self.broadcast(others, vec![p::animation(self.id, 0)])
             }
             30..=33 if !self.pending => {
+                let old = self.pos;
                 if kind <= 31 {
                     let mut next = [0.; 3];
                     for n in &mut next {
@@ -446,7 +537,26 @@ impl Player {
                 }
                 let _flags = bytes::<1>(&mut r)?;
                 self.ground = physics::grounded(&rt.blocks, &self.world, self.pos);
-                self.broadcast(others, self.movement())
+                if self.ground && !self.sneak {
+                    self.step_distance += (self.pos[0] - old[0]).hypot(self.pos[2] - old[2]);
+                    if self.step_distance >= 1.65 {
+                        self.step_distance %= 1.65;
+                        let [x, y, z] = self.pos;
+                        let surface = rt.blocks.material(
+                            &self.world,
+                            [
+                                x.floor() as i32,
+                                (y - 0.01).floor() as i32,
+                                z.floor() as i32,
+                            ],
+                        );
+                        self.broadcast(others, vec![ui::sound(self.pos, ui::step(surface))]);
+                    }
+                }
+                self.broadcast(
+                    others,
+                    p::relative(self.id, old, self.pos, self.yaw, self.pitch, self.ground),
+                )
             }
             _ => return Ok(()),
         }
@@ -465,6 +575,7 @@ impl Runtime {
     }
 }
 struct Runtime {
+    containers: containers::Store,
     access: storage::Access,
     spawns: std::collections::BTreeMap<String, [f64; 3]>,
     writer: storage::Writer,
@@ -533,7 +644,8 @@ fn add(
         .find(|pos| !players.iter().any(|a| a.home == *pos))
         .unwrap_or([8., 64., 8.]);
     let mut a = Player::new(id, uuid, name, out, rt.spawn_point("world", home));
-    let restored = match storage::load_player(&mut a, &rt.cfg) {
+    a.original_home = home;
+    let restored = match storage::load_player(&mut a, rt) {
         Ok(value) => value,
         Err(e) => {
             eprintln!("Cannot load player {}: {e}", a.name);
@@ -545,25 +657,14 @@ fn add(
             return;
         }
     };
-    a.original_home = home;
     a.properties = properties;
     a.local_owner = count == 0;
     a.admin = control::admin(&rt.cfg, &a.name, a.local_owner);
-    while rt.blocks.collides("world", a.pos) && a.pos[1] < 319. {
-        a.pos[1] += 1.;
-    }
-    a.home = a.pos;
+
     if flags & 2 != 0 && !restored {
         a.inventory.sword()
     }
-    a.batch(join::packets(
-        id,
-        a.home[0],
-        a.home[2],
-        a.home[1],
-        n.max_players,
-        n.online_mode,
-    ));
+    a.batch(storage::join_packets(&a, n.max_players, n.online_mode));
     a.emit(p::info_with(uuid, &a.name, &a.properties));
     if restored {
         a.close_workbench(rt);
@@ -595,6 +696,8 @@ struct Metrics {
     mspt: f64,
     peak: f64,
     window_peak: f64,
+    queue_ms: f64,
+    tick_late_ms: f64,
 }
 fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
     let cmd = cmd.trim().trim_start_matches('/');
@@ -652,6 +755,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
                 && rt.worlds.remove(name)
                 && {
                     rt.blocks.remove(name);
+                    rt.containers.remove(name);
                     rt.spawns.remove(*name);
                     rt.overrides.remove(*name);
                     rt.projectiles.remove_world(name);
@@ -728,6 +832,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
 pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     world::set_view(cfg.view_distance);
     let mut rt = Runtime {
+        containers: Default::default(),
         access: match storage::Access::load() {
             Ok(a) => a,
             Err(e) => {
@@ -763,6 +868,7 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     let mut keep = start + Duration::from_secs(10);
     let mut m = Metrics::default();
     let step = Duration::from_millis(50);
+    let mut incoming = Vec::with_capacity(128);
     while !STOP.load(Relaxed) {
         let first = match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(event) => Some(event),
@@ -770,8 +876,16 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
             Err(RecvTimeoutError::Timeout) => None,
         };
         let begin = Instant::now();
-        for event in first.into_iter().chain(rx.try_iter()).take(128) {
-            let now = start.elapsed().as_millis() as u64;
+        incoming.extend(first.into_iter().chain(rx.try_iter()).take(128));
+        // Preserve lifecycle and console barriers. Order concurrent input by
+        // arrival at each reader instead of which thread got scheduled first.
+        for group in incoming.split_mut(|e| !matches!(e, Event::Input(..))) {
+            group.sort_by_key(|e| match e {
+                Event::Input(_, _, at) => *at,
+                _ => unreachable!(),
+            });
+        }
+        for event in incoming.drain(..) {
             match event {
                 Event::Command(cmd) => command(&cmd, &mut players, &mut rt, &m),
                 Event::Join {
@@ -781,10 +895,12 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
                     out,
                     properties,
                 } => add(&mut players, &mut rt, id, uuid, name, out, properties),
-                Event::Input(id, (7 | 8, body)) => {
+                Event::Input(id, (7 | 8, body), _) => {
                     control::handle(&mut players, id, &body, &mut rt, &m)
                 }
-                Event::Input(id, packet) => {
+                Event::Input(id, packet, received) => {
+                    let now = received.saturating_duration_since(start).as_millis() as u64;
+                    m.queue_ms = m.queue_ms.max(received.elapsed().as_secs_f64() * 1000.);
                     if let Some(i) = players.iter().position(|a| a.id == id && !a.closed) {
                         players.swap(0, i);
                         let (a, rest) = players.split_first_mut().unwrap();
@@ -811,7 +927,8 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
             }
         }
         while let Some(i) = players.iter().position(|a| a.closed) {
-            let a = players.swap_remove(i);
+            let mut a = players.swap_remove(i);
+            a.close_container(&mut rt);
             if let Err(e) = rt.save_leaving(&a) {
                 eprintln!("Player save failed for {}: {e}", a.name)
             }
@@ -832,11 +949,18 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
         ONLINE.store(players.len(), Relaxed);
         let time = Instant::now();
         if time >= next {
+            m.tick_late_ms = m.tick_late_ms.max((time - next).as_secs_f64() * 1000.);
             m.ticks += 1;
             simulation::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
             rt.plugins
                 .event(5, 0, 0, (start.elapsed().as_millis() / 50) as i32);
             features::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
+            // Queue combat, corrections and UI before the tick's bulk terrain.
+            // Connections waiting for initial terrain have not sent ready yet.
+            for a in players.iter_mut().filter(|a| !a.closed) {
+                let frames = a.chunks.poll(&rt.blocks, &a.world, a.pos);
+                a.batch(frames);
+            }
             next += step;
             if next <= time {
                 next = time + step
@@ -866,9 +990,14 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
             m.busy = Duration::ZERO;
             m.peak = m.window_peak;
             m.window_peak = 0.;
+            m.queue_ms = 0.;
+            m.tick_late_ms = 0.;
             m.ticks = 0;
             stats = Instant::now()
         }
+    }
+    for a in &mut players {
+        a.close_container(&mut rt);
     }
     if let Err(e) = rt.persist(&players) {
         eprintln!("Save failed: {e}")

@@ -181,36 +181,226 @@ pub fn close(window: i32) -> Packet {
     (18, data)
 }
 
-pub fn hit_sound(pos: [f64; 3], crit: bool) -> Packet {
-    let mut data = Vec::new();
-    // SoundEvent holder uses raw ID + 1; zero denotes an inline definition.
-    var(&mut data, if crit { 927 + 1 } else { 930 + 1 });
-    data.push(7); // Players
+/// Raw minecraft:sound_event registry IDs in Java Edition 26.4.1.
+#[derive(Clone, Copy, Debug)]
+#[repr(i32)]
+pub enum Sound {
+    Equip = 48,
+    ArrowHit = 65,
+    Bow = 67,
+    Egg = 404,
+    Teleport = 431,
+    Pearl = 436,
+    Reel = 471,
+    Splash = 472,
+    Cast = 473,
+    Drink = 499,
+    Eat = 500,
+    Extinguish = 502,
+    Break = 653,
+    Pickup = 654,
+    Crit = 927,
+    Knockback = 928,
+    Hit = 930,
+    Burp = 935,
+    Death = 936,
+    Hurt = 937,
+    LevelUp = 942,
+    Block = 1006,
+    ShieldBreak = 1007,
+    Snowball = 1081,
+    PotionThrow = 1092,
+    StoneBreak = 1432,
+    WoodStep = 1418,
+    GravelStep = 1423,
+    GrassStep = 1428,
+    Step = 1433,
+    MetalStep = 1438,
+    GlassStep = 1443,
+    WoolStep = 1448,
+    SandStep = 1453,
+    SnowStep = 1458,
+    StonePlace = 1434,
+}
+
+pub fn step(material: Option<crate::stack::Item>) -> Sound {
+    use Sound::*;
+    let Some(item) = material else { return Step };
+    match item.name() {
+        "grass_block" | "oak_leaves" | "hay_block" | "slime_block" => GrassStep,
+        "dirt" | "gravel" | "coarse_dirt" => GravelStep,
+        "sand" | "soul_sand" => SandStep,
+        "snow" | "snow_block" => SnowStep,
+        "glass" | "ice" | "blue_ice" | "packed_ice" => GlassStep,
+        "iron_block" | "gold_block" | "copper_block" | "iron_bars" | "anvil" => MetalStep,
+        "crafting_table" | "chest" | "ladder" => WoodStep,
+        s if s.ends_with("_wool") => WoolStep,
+        s if s.starts_with("oak_") || s.ends_with("_log") || s.ends_with("_planks") => WoodStep,
+        _ => Step,
+    }
+}
+
+pub fn sound(pos: [f64; 3], cue: Sound) -> Packet {
+    use Sound::*;
+    // Keep frequent effects softer than the combat and death cues.
+    let (volume, pitch): (f32, f32) = match cue {
+        WoodStep | GravelStep | GrassStep | MetalStep | GlassStep | WoolStep | SandStep
+        | SnowStep | Step => (0.15, 1.0),
+        StoneBreak | StonePlace => (0.8, 0.9),
+        Equip | Eat | Drink | Burp => (0.5, 1.0),
+        Pickup => (0.2, 1.8),
+        LevelUp => (0.5, 1.0),
+        Bow | ArrowHit => (0.85, 1.0),
+        Cast | Egg | Pearl | Snowball | PotionThrow => (0.55, 0.65),
+        Reel | Splash => (0.5, 1.1),
+        Block | Break | ShieldBreak => (0.75, 0.95),
+        Extinguish | Teleport => (0.8, 1.0),
+        Hurt => (0.7, 1.0),
+        Death => (1., 1.),
+        Crit | Hit | Knockback => (0.9, 1.),
+    };
+    let mut data = Vec::with_capacity(31);
+    // A reference uses ID + 1. A zero holder would require an inline sound.
+    var(&mut data, cue as i32 + 1);
+    data.push(match cue {
+        StoneBreak | StonePlace => 4, // Blocks
+        _ => 7,                       // Players
+    });
     for coord in pos {
         data.extend(((coord * 8.) as i32).to_be_bytes());
     }
-    data.extend(0.9f32.to_be_bytes());
-    data.extend(1f32.to_be_bytes());
-    data.extend(0i64.to_be_bytes());
+    data.extend(volume.to_be_bytes());
+    data.extend(pitch.to_be_bytes());
+    // All recipients of this event get the same client-side sample choice.
+    data.extend(rand::random::<i64>().to_be_bytes());
     (120, data)
 }
 
+pub fn hit_sound(pos: [f64; 3], crit: bool) -> Packet {
+    sound(pos, if crit { Sound::Crit } else { Sound::Hit })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Effect {
+    Damage,
+    Death,
+    Heal,
+    Portal,
+    Splash,
+    Smoke,
+    Poison,
+    Spark,
+    Cloud,
+    Critical,
+}
+
+/// One bounded burst centered on the caller's exact world coordinates.
+pub fn particles(pos: [f64; 3], effect: Effect) -> Packet {
+    use Effect::*;
+    let (id, count, radius, height, speed) = match effect {
+        Damage => (14, 3, 0.2, 0.2, 0.04),
+        Death => (69, 16, 0.35, 0.55, 0.05),
+        Heal => (56, 4, 0.25, 0.2, 0.02),
+        Portal => (70, 18, 0.4, 0.65, 0.35),
+        Splash => (80, 14, 0.45, 0.15, 0.1),
+        Smoke => (72, 6, 0.16, 0.25, 0.04),
+        Poison => (81, 8, 0.28, 0.45, 0.04),
+        Spark => (25, 6, 0.22, 0.22, 0.09),
+        Cloud => (11, 5, 0.25, 0.07, 0.03),
+        Critical => (13, 12, 0.3, 0.45, 0.12),
+    };
+    crate::visuals::simple_particles(id, pos, [radius, height, radius], [speed; 3], count)
+}
+
 pub fn crit_particles([x, y, z]: [f64; 3]) -> Packet {
-    let mut data = vec![13, 0, 0];
-    data.extend([x, y + 1., z].into_iter().flat_map(f64::to_be_bytes));
-    data.extend(
-        [0.3f32, 0.45, 0.3, 0.12, 0.12, 0.12]
-            .into_iter()
-            .flat_map(f32::to_be_bytes),
-    );
-    data.extend([12, 0]);
-    (49, data)
+    particles([x, y + 1., z], Effect::Critical)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::stack::Item;
+
+    #[test]
+    fn sound_holders_coordinates_and_categories() {
+        use crate::wire::{bytes, int};
+        use Sound::*;
+        for cue in [
+            Equip,
+            Break,
+            Step,
+            Drink,
+            Eat,
+            Burp,
+            Bow,
+            ArrowHit,
+            Cast,
+            Reel,
+            Death,
+            Hurt,
+            Block,
+            ShieldBreak,
+            Pearl,
+            Snowball,
+            Egg,
+            PotionThrow,
+            Pickup,
+            LevelUp,
+            Extinguish,
+            Knockback,
+            Teleport,
+            Splash,
+            StonePlace,
+            StoneBreak,
+            Crit,
+            Hit,
+        ] {
+            let (id, payload) = sound([-0.25, 64.125, 3.99], cue);
+            assert_eq!(id, 120);
+            let mut reader = payload.as_slice();
+            assert_eq!(int(&mut reader).unwrap(), cue as i32 + 1);
+            let category = if matches!(cue, StonePlace | StoneBreak) {
+                4
+            } else {
+                7
+            };
+            assert_eq!(int(&mut reader).unwrap(), category);
+            for expected in [-2, 513, 31] {
+                assert_eq!(i32::from_be_bytes(bytes(&mut reader).unwrap()), expected);
+            }
+            for _ in 0..2 {
+                let value = f32::from_be_bytes(bytes(&mut reader).unwrap());
+                assert!(value > 0. && value <= 2.);
+            }
+            assert_eq!(reader.len(), 8); // Sample seed
+        }
+    }
+
+    #[test]
+    fn bursts_match_simple_particle_layout_and_respect_limits() {
+        use Effect::*;
+        for (effect, raw) in [
+            (Damage, 14),
+            (Death, 69),
+            (Heal, 56),
+            (Portal, 70),
+            (Splash, 80),
+            (Smoke, 72),
+            (Poison, 81),
+            (Spark, 25),
+            (Cloud, 11),
+            (Critical, 13),
+        ] {
+            let (id, data) = particles([-3., 63.5, 1.], effect);
+            assert_eq!(id, 49);
+            assert_eq!(data.len(), 53);
+            assert_eq!(&data[0..3], &[raw, 0, 0]);
+            assert_eq!(&data[11..19], &63.5f64.to_be_bytes());
+            assert!((1..=20).contains(&data[51]));
+            assert_eq!(data[52], 0);
+        }
+    }
+
     #[test]
     fn text_is_modified_utf8_and_never_cut_mid_character() {
         assert_eq!(

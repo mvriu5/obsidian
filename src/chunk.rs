@@ -119,10 +119,15 @@ type Job = (Vec<Request>, SyncSender<Vec<ResultFrame>>);
 
 // Only the immutable substrate is cached across worlds. Edits are applied
 // at delivery time, so queued frames cannot undo an intervening block edit.
-static WORKER: LazyLock<SyncSender<Job>> = LazyLock::new(|| {
+static WORKERS: LazyLock<Vec<SyncSender<Job>>> = LazyLock::new(|| {
+    let count =
+        std::thread::available_parallelism().map_or(1, |v| v.get().saturating_sub(1).clamp(1, 4));
+    (0..count).map(|id| worker(id, 1024 / count)).collect()
+});
+fn worker(id: usize, cache_limit: usize) -> SyncSender<Job> {
     let (tx, rx) = mpsc::sync_channel::<Job>(64);
     std::thread::Builder::new()
-        .name("chunk-stream".into())
+        .name(format!("chunk-stream-{id}"))
         .spawn(move || {
             let mut cache = HashMap::new();
             let mut fifo = VecDeque::new();
@@ -137,7 +142,7 @@ static WORKER: LazyLock<SyncSender<Job>> = LazyLock::new(|| {
                 {
                     let base = terrain.then(|| {
                         let key = (at, void);
-                        if !cache.contains_key(&key) && fifo.len() == 1024 {
+                        if !cache.contains_key(&key) && fifo.len() == cache_limit {
                             cache.remove(&fifo.pop_front().unwrap());
                         }
                         cache
@@ -164,11 +169,21 @@ static WORKER: LazyLock<SyncSender<Job>> = LazyLock::new(|| {
         })
         .expect("start chunk worker");
     tx
-});
+}
 
 pub fn submit(requests: Vec<Request>) -> Option<Receiver<Vec<ResultFrame>>> {
     let (tx, rx) = mpsc::sync_channel(1);
-    WORKER.try_send((requests, tx)).ok().map(|()| rx)
+    // Prefer a stable worker for identical batches to reuse cached terrain.
+    let [x, z] = requests.first()?.at;
+    let first = (x.wrapping_mul(31) ^ z) as usize % WORKERS.len();
+    let mut job = (requests, tx);
+    for i in 0..WORKERS.len() {
+        match WORKERS[(first + i) % WORKERS.len()].try_send(job) {
+            Ok(()) => return Some(rx),
+            Err(mpsc::TrySendError::Full(j) | mpsc::TrySendError::Disconnected(j)) => job = j,
+        }
+    }
+    None
 }
 
 // Block light is separate from sky light. Use max-composition and a

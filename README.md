@@ -24,6 +24,13 @@ On Windows, `Start.cmd` also works. It uses the matching prebuilt executable whe
 2. Walk around the flat starter world or connect a second player. You start empty-handed.
 3. Use `/obsidian help` in chat to see your commands. Type `obsidian stop` in the server console to save and shut down.
 
+## What's in 0.6
+
+- **Movement** — Ground and air acceleration, momentum when turning, collision checks and ping-aware recovery. A normal jump off a three-block ledge is safe.
+- **PvP** — Sprint resets, sword blocking, separate air knockback, directional hurt feedback and hit checks against recent target positions.
+- **Survival** — Single chests, furnaces, anvils, equipment, crafting, milk, recoverable arrows and mergeable drops.
+- **Networking** — Relative movement, batched writes and parallel chunk preparation. Aiming for 20 ticks per second, the server queues player feedback before terrain each tick.
+
 ## Combat
 
 A sprint hit adds a push in the attacker's facing direction. The base impulse follows the line between the two players. Stronger hits inside the damage immunity window apply only the difference and do not trigger a second impulse.
@@ -40,18 +47,52 @@ A sprint hit adds a push in the attacker's facing direction. The base impulse fo
 
 These controls require operator access. The first player joining an empty local offline server gets that access when `local_admin = true` and `operators` is empty. Set explicit operators for authenticated play. Store permanent tuning in [obsidian.toml](obsidian.toml).
 
+### Tune one world
+
+The example below adds a world named `practice`. Put it at the end of `obsidian.toml`, reload, then run `obsidian move Alex practice` in the console. A world with its own combat table uses built-in defaults for unspecified combat values. The numbers below are starting points for playtesting.
+
+```toml
+[instances.practice]
+radius = 128
+reach = 3.0
+
+[instances.practice.combat]
+hurt_resistance_ticks = 10
+
+[instances.practice.combat.knockback]
+horizontal = 0.40
+vertical = 0.40
+vertical_limit = 0.40
+sprint_horizontal = 0.50
+sprint_vertical = 0.10
+friction_horizontal = 2.0
+friction_vertical = 2.0
+air_horizontal = 0.40
+air_vertical = 0.35
+attacker_slowdown = 0.60
+sprint_reset = true
+```
+
+For the global profile, the same fields work in `[combat.knockback]`. Move existing flat fields there before using the same keys. Duplicates are rejected. Air values inherit the ground settings when omitted.
+
+Try `/obsidian combat knockback air_vertical 0.35` while a second player jumps. Toggle `/obsidian combat debug` to see whether a miss came from aim, range or a blocked line of sight. The server caps target rewind at 200 ms.
+
 ## Worlds and player data
 
-Use the console to create a separate practice world. Replace `Alex` with a connected player's name.
+Use the console to create a separate island. Replace `Alex` with a connected player's name.
 
 ```text
-obsidian create practice void
-obsidian border practice 128
-obsidian move Alex practice
+obsidian create island void
+obsidian border island 128
+obsidian move Alex island
 obsidian save
 ```
 
-Terrain edits and spawn points live in `worlds/obsidian.json`. Player profiles under `worlds/players/` retain inventory, equipment, item components, health, hunger and XP. Offline identities use the supplied UUID and player name. Online and proxy identities use the UUID in a separate namespace. Stop the server before backing up the entire `worlds/` directory.
+Terrain edits and spawn points live in `worlds/obsidian.json`. Player profiles under `worlds/players/` retain inventory, equipment, item components, health, hunger, XP and the last safe world position and viewing angles. Players return to spawn after death or if their saved location is unsafe. Offline identities use the supplied UUID and player name. Online and proxy identities use the UUID in a separate namespace. Stop the server before backing up the entire `worlds/` directory.
+
+Chest and furnace contents are stored separately in `worlds/containers.json`. Templates only capture blocks. Resetting a world or importing a region clears the affected containers. Back up the entire world directory first.
+
+Single chests support normal clicks, shift-clicks and hotbar swaps. Furnaces accept selected recipes and fuels. Anvils allow one user at a time and charge one level for a rename or supported repair. Double chests, hopper automation and the full vanilla recipe set are still open.
 
 Anvil region import and export cover a subset of block states above the protected base layer. Work on copies. Unsupported materials can become stone. Entity data and full block properties do not round-trip.
 
@@ -69,7 +110,7 @@ The [plugin API](plugins/API.md) documents event hooks, commands, timers, storag
 
 ## Testing
 
-The Rust suites exercise protocol framing, movement, damage, inventory and storage. The integration scripts require a recent Node.js release and launch disposable local servers.
+The Rust suites exercise protocol framing, movement, damage, inventory and storage. The integration scripts require a recent Node.js release. Most run disposable servers. The online challenge test uses the separate `online-test` folder on port 25566 and stops before account verification.
 
 ```sh
 cargo test --workspace --locked
@@ -78,6 +119,8 @@ cargo build --locked
 node tools/check.mjs target/debug/obsidian
 node tools/persistence-test.mjs target/debug/obsidian
 node tools/terrain-test.mjs target/debug/obsidian
+node tools/container-test.mjs target/debug/obsidian
+node tools/online-test.mjs target/debug/obsidian
 node tools/plugin-test.mjs target/debug/obsidian
 node tools/velocity-test.mjs target/debug/obsidian
 node tools/verify-server.mjs target/debug/obsidian 10 45

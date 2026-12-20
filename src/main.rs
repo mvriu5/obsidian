@@ -238,7 +238,10 @@ fn session(
     if read(&mut s)? != (3, vec![]) {
         return Err(invalid());
     }
-    let (mut reader, mut writer) = auth::activate(s, secret)?;
+    let (reader, mut writer) = auth::activate(s, secret)?;
+    // Read ahead only after the protocol switch, so plaintext bytes can never
+    // become trapped in a buffer when encrypted framing starts.
+    let mut reader = io::BufReader::new(reader);
     let mut features = vec![1];
     string(&mut features, "minecraft:vanilla");
     transmit(&mut writer, (13, features), threshold)?;
@@ -260,10 +263,16 @@ fn session(
                 if p != packs {
                     return Err(io::Error::other("Vanilla core pack 26.4.1 required"));
                 }
+                let mut pending = Vec::new();
                 for packet in registry::packets() {
-                    transmit(&mut writer, packet, threshold)?
+                    append_frame(&mut pending, packet, threshold)?;
+                    if pending.len() >= 32768 {
+                        writer.write_batch(&mut pending)?;
+                        pending.clear();
+                    }
                 }
-                transmit(&mut writer, (3, vec![]), threshold)?;
+                append_frame(&mut pending, (3, vec![]), threshold)?;
+                writer.write_batch(&mut pending)?;
                 configured = true;
             }
             3 if configured && p.is_empty() => break,
@@ -273,9 +282,16 @@ fn session(
     }
     let (out, rx) = mpsc::sync_channel::<Packet>(2048);
     let output = thread::spawn(move || {
-        for p in rx {
-            if transmit(&mut writer, p, threshold).is_err() {
+        let mut pending = Vec::with_capacity(8192);
+        while let Ok(packet) = rx.recv() {
+            if prepare_batch(&mut pending, packet, &rx, threshold).is_err()
+                || writer.write_batch(&mut pending).is_err()
+            {
                 break;
+            }
+            pending.clear();
+            if pending.capacity() > 131072 {
+                pending.shrink_to(8192)
             }
         }
         let _ = writer.shutdown(Shutdown::Both);
@@ -294,8 +310,9 @@ fn session(
     let result = loop {
         match receive(&mut reader, threshold) {
             Ok(packet) => {
-                if since.elapsed() >= Duration::from_secs(1) {
-                    since = Instant::now();
+                let arrived = Instant::now();
+                if arrived.duration_since(since) >= Duration::from_secs(1) {
+                    since = arrived;
                     count = 0;
                     total = 0
                 }
@@ -304,8 +321,11 @@ fn session(
                 if count > n.packets_per_second || total > 524288 {
                     break Err(io::Error::other("packet budget exceeded"));
                 }
+                if let Err(e) = validate_play(&packet) {
+                    break Err(e);
+                }
                 PACKETS.fetch_add(1, Relaxed);
-                if tx.try_send(Event::Input(id, packet)).is_err() {
+                if tx.try_send(Event::Input(id, packet, arrived)).is_err() {
                     break Err(invalid());
                 }
             }
@@ -315,4 +335,55 @@ fn session(
     let _ = tx.send(Event::Leave(id));
     let _ = output.join();
     result
+}
+
+/// Never wait for more traffic. Bound both packet count and compression work,
+/// including for highly compressible columns whose wire size is very small.
+fn prepare_batch(
+    pending: &mut Vec<u8>,
+    first: Packet,
+    rx: &mpsc::Receiver<Packet>,
+    threshold: Option<usize>,
+) -> io::Result<()> {
+    let mut work = 0;
+    for packet in std::iter::once(first).chain(rx.try_iter()).take(32) {
+        work += packet.1.len();
+        append_frame(pending, packet, threshold)?;
+        if work >= 32768 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn batch_never_waits_or_reorders() {
+        let (tx, rx) = mpsc::channel();
+        let mut pending = vec![];
+        prepare_batch(&mut pending, (0, vec![]), &rx, None).unwrap();
+        assert_eq!(pending, [1, 0]);
+        pending.clear();
+        for id in 1..=32 {
+            tx.send((id, vec![42; 128])).unwrap()
+        }
+        prepare_batch(&mut pending, (0, vec![]), &rx, Some(32)).unwrap();
+        let mut input = pending.as_slice();
+        for i in 0..32 {
+            let p = receive(&mut input, Some(32)).unwrap();
+            assert_eq!(p, (i, if i == 0 { vec![] } else { vec![42; 128] }));
+        }
+        assert!(input.is_empty());
+        assert_eq!(rx.try_recv().unwrap().0, 32);
+    }
+    #[test]
+    fn compression_budget_includes_original_size() {
+        let (tx, rx) = mpsc::channel();
+        tx.send((3, vec![])).unwrap();
+        let mut pending = vec![];
+        prepare_batch(&mut pending, (2, vec![0; 32768]), &rx, Some(256)).unwrap();
+        assert_eq!(rx.try_recv().unwrap().0, 3);
+    }
 }

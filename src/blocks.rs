@@ -1,7 +1,7 @@
 //! Immutable flat or void terrain with sparse edits grouped by chunk.
 #[path = "dynamics.rs"]
 mod dynamics;
-use crate::stack::Item;
+use crate::stack::{Item, Stack};
 use crate::wire::{Packet, bytes, int, invalid, var};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,7 +34,7 @@ struct Mining {
     world: String,
     cell: Cell,
     state: i32,
-    tool: Item,
+    tool: Stack,
     finish: u64,
 }
 #[derive(Default)]
@@ -128,6 +128,18 @@ states! {
 "red_mushroom"=>3829,
 "sugar_cane"=>9028,
 "oak_slab"=>16005,
+"stone_slab"=>16077,
+"cobblestone_slab"=>16101,
+"cobblestone_stairs"=>7346,
+"oak_fence"=>9079,
+"oak_trapdoor"=>9212,
+"iron_bars"=>10136,
+"glass_pane"=>10478,
+"enchanting_table"=>11598,
+"ender_chest"=>11731,
+"redstone_torch"=>8555,
+"hopper"=>13493,
+"lever"=>8448,
 "bricks"=>3832,
 "mossy_cobblestone"=>4924,
 "obsidian"=>4925,
@@ -185,8 +197,10 @@ fn blocks_motion(state: i32) -> bool {
                 | 7312
                 | 7314
                 | 7316
+                | 8448
                 | 8464
                 | 8530
+                | 8555
                 | 8574
                 | 8589
                 | 9028
@@ -199,10 +213,13 @@ fn blocks_motion(state: i32) -> bool {
 // registry's default orientation (straight, lower half, facing north).
 fn boxes(state: i32) -> &'static [[u8; 6]] {
     match state {
-        16005 => &[[0, 0, 0, 16, 8, 16]], // bottom slab
-        5474 => &[[0, 0, 0, 16, 8, 16], [0, 8, 0, 16, 16, 8]],
-        14842 => &[[0, 0, 0, 16, 3, 16]], // closed trapdoor
-        5544 => &[[1, 0, 1, 15, 14, 15]],
+        16005 | 16077 | 16101 => &[[0, 0, 0, 16, 8, 16]], // bottom slab
+        5474 | 7346 => &[[0, 0, 0, 16, 8, 16], [0, 8, 0, 16, 16, 8]],
+        9212 | 14842 => &[[0, 0, 0, 16, 3, 16]], // closed trapdoor
+        5544 | 11731 => &[[1, 0, 1, 15, 14, 15]],
+        11598 => &[[0, 0, 0, 16, 12, 16]],
+        10136 | 10478 => &[[7, 0, 7, 9, 16, 9]],
+        9079 => &[[6, 0, 6, 10, 24, 10]],
         9010 => &[[1, 0, 1, 15, 15, 15]],
         9081 => &[[0, 0, 0, 16, 14, 16]],
         13375 => &[
@@ -237,8 +254,13 @@ fn intersects_ray(from: Point, to: Point, lo: Point, hi: Point) -> bool {
     true
 }
 
+#[cfg(test)]
 fn mining(state: i32, tool: Item) -> (u64, Option<Item>) {
+    mining_stack(state, Stack::new(tool, 1))
+}
+fn mining_stack(state: i32, stack: Stack) -> (u64, Option<Item>) {
     use Item::*;
+    let tool = stack.item;
     let Some(block) = state_name(state).and_then(Item::from_name) else {
         return (0, None);
     };
@@ -247,9 +269,13 @@ fn mining(state: i32, tool: Item) -> (u64, Option<Item>) {
     let pick = tool.is_pickaxe();
     let (hardness, effective, required) = match block {
         Torch | SlimeBlock | Tnt | BrownMushroom | RedMushroom | SugarCane => (0., false, 0),
-        Glass => (0.3, false, 0),
+        Glass | GlassPane => (0.3, false, 0),
+        Ice | PackedIce => (0.5, pick, 0),
+        BlueIce => (2.8, pick, 0),
+        SoulSand => (0.5, shovel, 0),
         WhiteWool => (0.8, false, 0),
-        OakPlanks | OakWood | OakLog | OakStairs | OakSlab => (2., axe, 0),
+        OakPlanks | OakWood | OakLog | OakStairs | OakSlab | OakFence => (2., axe, 0),
+        OakTrapdoor => (3., axe, 0),
         Chest | CraftingTable => (2.5, axe, 0),
         Ladder => (0.4, axe, 0),
         GrassBlock | Gravel => (0.6, shovel, 0),
@@ -257,29 +283,45 @@ fn mining(state: i32, tool: Item) -> (u64, Option<Item>) {
         SnowBlock | Snow => (0.2, shovel, 0),
         OakLeaves | Vine => (0.2, false, 0),
         Cobweb => (4., false, 0),
-        Cobblestone | Bricks | MossyCobblestone => (2., pick, 1),
+        Cobblestone | CobblestoneSlab | StoneSlab | CobblestoneStairs | Bricks
+        | MossyCobblestone => (2., pick, 1),
         Obsidian | NetheriteBlock => (50., pick, 4),
         GoldOre | DiamondOre | DiamondBlock | GoldBlock | EmeraldBlock => (3., pick, 3),
         IronOre | CopperOre | IronBlock | CopperBlock => (3., pick, 2),
         CoalOre => (3., pick, 1),
         Furnace => (3.5, pick, 1),
+        Anvil | EnchantingTable | IronBars => (5., pick, 1),
+        Hopper => (3., pick, 1),
+        EnderChest => (22.5, pick, 1),
+        RedstoneTorch => (0., false, 0),
+        Lever => (0.5, false, 0),
         _ => (1.5, pick, 1),
     };
     let harvest = required == 0 || pick && tool.tier() >= required;
-    let speed = if block == Cobweb && tool.is_sword() {
+    let speed = if matches!(block, Cobweb | OakLeaves) && tool == Shears {
+        15.
+    } else if block == WhiteWool && tool == Shears {
+        5.
+    } else if block == Cobweb && tool.is_sword() {
         15.
     } else if effective {
         tool.mining_speed()
     } else {
         1.
     };
+    let speed = if speed > 1. && stack.efficiency > 0 {
+        speed + f32::from(stack.efficiency.min(5)).powi(2) + 1.
+    } else {
+        speed
+    };
     let divisor = if harvest { 30. } else { 100. };
     let ticks = (hardness * divisor / speed).ceil() as u64;
     let drop = match block {
         _ if !harvest => None,
-        Glass => None,
+        Glass | GlassPane | Ice | PackedIce | BlueIce => None,
         CoalOre => Some(Coal),
         DiamondOre => Some(Diamond),
+        Cobweb if tool == Shears => Some(Cobweb),
         Cobweb if tool.is_sword() => Some(String),
         Cobweb => None,
         Snow | SnowBlock if shovel => Some(Snowball),
@@ -687,11 +729,18 @@ impl Blocks {
         packet: &Packet,
         pos: Point,
         can_build: bool,
-        held: Item,
+        stack: Stack,
         occupants: &[Point],
         actor: i32,
         now: u64,
     ) -> io::Result<Option<Change>> {
+        let held = stack.item;
+        if !pos.iter().all(|v| v.is_finite())
+            || stack.count > held.max_stack()
+            || stack.is_empty() && held != Item::Air
+        {
+            return Err(invalid());
+        }
         let mut data = packet.1.as_slice();
         let placing = match packet.0 {
             USE_ON => true,
@@ -760,37 +809,45 @@ impl Blocks {
                 placed = free && self.edit(world, dest, id);
             }
         } else if allowed && !matches!(state, 88..=120) {
-            let (duration, drop) = mining(state, held);
-            let finish = match op {
-                0 => {
-                    self.cancel(actor);
-                    if duration > 0 {
-                        self.digging.insert(
-                            actor,
-                            Mining {
-                                world: world.to_owned(),
-                                cell: clicked,
-                                state,
-                                tool: held,
-                                finish: now.saturating_add(duration),
-                            },
-                        );
+            let (duration, drop) = mining_stack(state, stack);
+            let finish =
+                match op {
+                    0 => {
+                        self.cancel(actor);
+                        if duration > 0 {
+                            self.digging.insert(
+                                actor,
+                                Mining {
+                                    world: world.to_owned(),
+                                    cell: clicked,
+                                    state,
+                                    tool: stack,
+                                    finish: now.saturating_add(duration),
+                                },
+                            );
+                        }
+                        duration == 0
                     }
-                    duration == 0
-                }
-                1 => false,
-                3 => self.digging.remove(&actor).is_some_and(|m| {
-                    m.world == world
-                        && m.cell == clicked
-                        && m.state == state
-                        && m.tool == held
-                        && now >= m.finish
-                }),
-                _ => {
-                    self.cancel(actor);
-                    false
-                }
-            };
+                    1 => {
+                        if self.digging.get(&actor).is_some_and(|m| {
+                            m.world != world || m.cell != clicked || m.tool != stack
+                        }) {
+                            self.cancel(actor);
+                        }
+                        false
+                    }
+                    3 => self.digging.remove(&actor).is_some_and(|m| {
+                        m.world == world
+                            && m.cell == clicked
+                            && m.state == state
+                            && m.tool == stack
+                            && now >= m.finish
+                    }),
+                    _ => {
+                        self.cancel(actor);
+                        false
+                    }
+                };
             if finish && self.edit(world, clicked, 0) {
                 broken = true;
                 drop_item = drop;
@@ -877,7 +934,16 @@ mod tests {
         let pos = [0.5, 64., 0.5];
         let packet = place_packet(-2);
         let change = b
-            .interact("a", &packet, pos, true, Item::Stone, &[], 1, 0)
+            .interact(
+                "a",
+                &packet,
+                pos,
+                true,
+                Stack::new(Item::Stone, 1),
+                &[],
+                1,
+                0,
+            )
             .unwrap()
             .unwrap();
         assert!(change.placed && !change.broken);
@@ -890,7 +956,7 @@ mod tests {
         let mut d = vec![0];
         d.extend(pack([-2, 64, 0]));
         d.extend([1, 0]);
-        let tool = Item::DiamondPickaxe;
+        let tool = Stack::new(Item::DiamondPickaxe, 1);
         let start = (ACTION, d.clone());
         d[0] = 3;
         let stop = (ACTION, d);
@@ -922,7 +988,7 @@ mod tests {
                     &place_packet(x),
                     [0.5, 64., 0.5],
                     true,
-                    Item::Stone,
+                    Stack::new(Item::Stone, 1),
                     &[[2.5, 64., 0.5]],
                     1,
                     0,
@@ -938,7 +1004,7 @@ mod tests {
                 &(USE_ON, vec![0]),
                 [0.; 3],
                 true,
-                Item::Stone,
+                Stack::new(Item::Stone, 1),
                 &[],
                 1,
                 0
@@ -974,6 +1040,12 @@ mod tests {
     #[test]
     fn tool_delay_and_harvest_tier() {
         use Item::*;
+        let mut pick = Stack::new(IronPickaxe, 1);
+        assert!(pick.enchant("efficiency", 3));
+        assert!(mining_stack(6884, pick).0 < mining(6884, IronPickaxe).0);
+        assert_eq!(mining_stack(140, pick), mining(140, IronPickaxe));
+        assert_eq!(mining_stack(13375, pick).1, Some(Anvil));
+        assert_eq!(mining(5544, Air).1, Some(Chest));
         assert_eq!(mining(1, Air), (7500, None));
         assert_eq!(mining(1, DiamondPickaxe), (300, Some(Cobblestone)));
         assert_eq!(mining(6863, WoodenPickaxe).1, None);

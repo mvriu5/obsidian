@@ -9,6 +9,30 @@ const R: f64 = 0.3;
 const SAFE_DROP: f64 = 3.;
 const JUMP_LIMIT: f64 = 1.35;
 const STEP_HEIGHT: f64 = 0.6;
+const MAX_REWIND_MS: u64 = 200;
+const CLIENT_EPS: f64 = 1e-5;
+const AIR_DRAG: f64 = 0.91;
+const INPUT_DAMPING: f64 = 0.98;
+const STOP_THRESHOLD: f64 = 0.003;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Miss {
+    Invalid,
+    Aim,
+    Reach,
+    Obstructed,
+}
+
+impl std::fmt::Display for Miss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "invalid position, angles or reach",
+            Self::Aim => "aim missed hitbox",
+            Self::Reach => "hitbox beyond reach",
+            Self::Obstructed => "block obstructs line of sight",
+        })
+    }
+}
 
 #[derive(Debug)]
 pub struct Step {
@@ -23,6 +47,8 @@ pub struct Motion {
     history: VecDeque<(u64, Vec3, bool)>,
     last: Option<u64>,
     budget: f64,
+    carry: f64,
+    last_recovery: Option<u64>,
     impulse: Option<(u64, Vec3)>,
     airborne: Option<(u64, f64)>,
     bounce: f64,
@@ -172,6 +198,22 @@ pub fn push(a: Vec3, b: Vec3) -> Vec3 {
 
 #[allow(clippy::too_many_arguments)]
 impl Motion {
+    /// Only run fallback gravity after a genuine gap in movement updates.
+    /// Corrections do not count as player inputs for combat or critical hits.
+    pub fn recover_idle(&mut self, now: u64, last_move: u64, latency: u64) -> bool {
+        let rtt = latency.min(300);
+        if self.recent_impulse(now)
+            || now.saturating_sub(last_move) <= 1000 + rtt
+            || self
+                .last_recovery
+                .is_some_and(|t| now.saturating_sub(t) < 100 + rtt)
+        {
+            return false;
+        }
+        self.last_recovery = Some(now);
+        true
+    }
+
     pub fn record(&mut self, now: u64, pos: Vec3, sneak: bool) {
         if self.history.back().is_some_and(|&(t, ..)| t == now) {
             self.history.pop_back();
@@ -279,7 +321,7 @@ impl Motion {
         blocks: &Blocks,
         world: &str,
         from: Vec3,
-        to: Vec3,
+        mut to: Vec3,
         now: u64,
         sprint: bool,
         sneak: bool,
@@ -312,8 +354,24 @@ impl Motion {
             0.36
         };
         let elapsed = self.last.map_or(4., |t| now.saturating_sub(t) as f64 / 50.);
-        let speed = rate * if has_speed { 1.4 } else { 1. } + boost[0].hypot(boost[2]);
-        let budget = (self.budget + elapsed * speed).min(4. * speed);
+        // Movement packets can arrive together. Bound the total displacement
+        // over time, including the momentum left by a sprint or ice slide.
+        // Never derive credit from an untrusted displacement itself.
+        let base: f64 = rate * if has_speed { 1.4 } else { 1. };
+        let drag = if self.airborne.is_some() {
+            AIR_DRAG
+        } else {
+            0.546
+        };
+        let carry = base.max(self.carry * drag.powf(elapsed.min(20.)));
+        let impulse_speed = boost[0].hypot(boost[2]);
+        let speed = carry + impulse_speed;
+        let jump_bonus = if delta[1] > 0. && self.airborne.is_none() && sprint && !sneak {
+            0.2
+        } else {
+            0.
+        };
+        let budget = (self.budget + elapsed * speed + jump_bonus).min(4. * speed + jump_bonus);
         if horizontal > budget + EPS
             || horizontal > 5.
             || delta[1] < -4.1
@@ -331,10 +389,18 @@ impl Motion {
         };
         for axis in axes {
             let d = clip(blocks, world, pos, sneak, axis, delta[axis]);
-            if (d - delta[axis]).abs() > EPS {
+            if (d - delta[axis]).abs() > CLIENT_EPS {
                 return None;
             }
-            pos[axis] = to[axis];
+            pos[axis] += d;
+            to[axis] = pos[axis];
+        }
+        // Resolve sub-pixel rounding at contact locally, without a teleport.
+        if delta[1] <= 0. {
+            let down = clip(blocks, world, to, sneak, 1, -CLIENT_EPS);
+            if down > -CLIENT_EPS {
+                to[1] += down;
+            }
         }
         let ground = grounded(blocks, world, to);
         let contact = medium(blocks, world, to, sneak);
@@ -367,8 +433,11 @@ impl Motion {
         }
         self.airborne = Some((start, original_y));
         self.budget = (budget - horizontal).max(0.);
+        self.carry = carry;
         self.last = Some(now);
-        Some(self.landing(blocks, world, from, to, delta, sneak, ground, in_medium))
+        self.last_recovery = None;
+        let actual = std::array::from_fn(|i| to[i] - from[i]);
+        Some(self.landing(blocks, world, from, to, actual, sneak, ground, in_medium))
     }
 
     /// Advance one server-controlled actor by one 50 ms tick. Wish is the
@@ -385,7 +454,14 @@ impl Motion {
         sneak: bool,
     ) -> Step {
         let on_floor = grounded(blocks, world, pos);
+        // Normalize strafe and forward input together. Residual momentum
+        // remains in world coordinates during turns and direction changes.
         let magnitude = wish[0].hypot(wish[1]).max(1.);
+        for i in [0, 2] {
+            if velocity[i].abs() < STOP_THRESHOLD {
+                velocity[i] = 0.;
+            }
+        }
         let sprint = sprint && !sneak;
         let speed = if sprint {
             1.3
@@ -434,8 +510,9 @@ impl Motion {
             };
         }
         for (i, d) in [(0, wish[0]), (2, wish[1])] {
-            velocity[i] +=
-                d / magnitude * (speed * acceleration + if jump_now && sprint { 0.2 } else { 0. });
+            velocity[i] += d / magnitude
+                * (INPUT_DAMPING * speed * acceleration
+                    + if jump_now && sprint { 0.2 } else { 0. });
             if ladder {
                 velocity[i] = velocity[i].clamp(-0.15, 0.15);
             }
@@ -486,9 +563,9 @@ impl Motion {
             Medium::Water => 0.8,
             Medium::Lava => 0.5,
             Medium::Web => 0.,
-            _ if floor == Medium::SoulSand => 0.4 * slip * 0.91,
-            _ if on_floor => slip * 0.91,
-            _ => 0.91,
+            _ if floor == Medium::SoulSand => 0.4 * slip * AIR_DRAG,
+            _ if on_floor => slip * AIR_DRAG,
+            _ => AIR_DRAG,
         };
         velocity[0] *= friction;
         velocity[2] *= friction;
@@ -532,14 +609,14 @@ impl Motion {
         reach: f64,
         now: u64,
         latency_ms: u64,
-    ) -> Option<(f64, u64)> {
+    ) -> Result<(f64, u64), Miss> {
         if !attacker.into_iter().chain(target).all(f64::is_finite)
             || !yaw.is_finite()
-            || !pitch.is_finite()
+            || !(-90.0..=90.0).contains(&pitch)
             || !reach.is_finite()
             || reach <= 0.
         {
-            return None;
+            return Err(Miss::Invalid);
         }
         let mut eye = attacker;
         eye[1] += if sneak { 1.27 } else { 1.62 };
@@ -549,11 +626,13 @@ impl Motion {
         let intersects = |pos, crouching| {
             let (lo, hi) = bounds(pos, crouching);
             let mut near = 0_f64;
-            let mut far = reach;
+            // Find the forward ray intersection without a distance limit
+            // first, so that aiming past a target differs from a long hit.
+            let mut far = f64::INFINITY;
             for i in 0..3 {
                 if direction[i].abs() < EPS {
                     if eye[i] < lo[i] || eye[i] > hi[i] {
-                        return None;
+                        return Err(Miss::Aim);
                     }
                 } else {
                     let a = (lo[i] - eye[i]) / direction[i];
@@ -561,9 +640,12 @@ impl Motion {
                     near = near.max(a.min(b));
                     far = far.min(a.max(b));
                     if far + EPS < near {
-                        return None;
+                        return Err(Miss::Aim);
                     }
                 }
+            }
+            if near > reach + EPS {
+                return Err(Miss::Reach);
             }
             blocks
                 .clear(
@@ -572,19 +654,24 @@ impl Motion {
                     std::array::from_fn(|i| eye[i] + direction[i] * near),
                 )
                 .then_some(near)
+                .ok_or(Miss::Obstructed)
         };
-        if let Some(distance) = intersects(target, target_sneak) {
-            return Some((distance, 0));
-        }
+        let current = match intersects(target, target_sneak) {
+            Ok(distance) => return Ok((distance, 0)),
+            Err(reason) => reason,
+        };
         if latency_ms == 0 {
-            return None;
+            return Err(current);
         }
-        let expected = now.saturating_sub(latency_ms.min(200));
+        let expected = now.saturating_sub(latency_ms.min(MAX_REWIND_MS));
+        // The current position may be newer than the most recent recorded
+        // tick. Include it as a final interpolation endpoint for low RTTs.
         let valid = self
             .history
             .iter()
             .copied()
-            .filter(|(t, ..)| *t <= now && now - *t <= 200);
+            .filter(|(t, ..)| *t < now && now - *t <= MAX_REWIND_MS)
+            .chain(std::iter::once((now, target, target_sneak)));
         let before = valid.clone().rfind(|(t, ..)| *t <= expected);
         let after = valid.clone().find(|(t, ..)| *t >= expected);
         if let (Some((t0, a, pose)), Some((t1, b, _))) = (before, after)
@@ -595,10 +682,11 @@ impl Motion {
             return intersects(std::array::from_fn(|i| a[i] + weight * (b[i] - a[i])), pose)
                 .map(|d| (d, now - expected));
         }
-        valid
+        let (t, p, pose) = valid
             .min_by_key(|(t, ..)| t.abs_diff(expected))
             .filter(|(t, ..)| t.abs_diff(expected) <= 50)
-            .and_then(|(t, p, pose)| intersects(p, pose).map(|d| (d, now - t)))
+            .ok_or(current)?;
+        intersects(p, pose).map(|d| (d, now - t))
     }
 }
 
@@ -606,6 +694,244 @@ impl Motion {
 mod tests {
     use super::*;
     const ORIGIN: Vec3 = [0., 64., 0.];
+
+    #[test]
+    fn hundred_jumps_per_latency_match_reference_arc_without_corrections() {
+        // Fixed reference trajectory above the starting surface, 20 Hz.
+        // A second Motion independently validates each client packet with
+        // occasional delayed delivery and up to four packets arriving together.
+        const ARC: [f64; 12] = [
+            0.42, 0.7532, 1.001336, 1.166109, 1.249187, 1.252203, 1.176759, 1.024424, 0.796736,
+            0.495201, 0.121297, 0.,
+        ];
+        let b = Blocks::default();
+        for latency in [0_u64, 30, 60, 100, 150] {
+            let mut simulation = Motion::default();
+            let mut validator = Motion::default();
+            let mut pos = ORIGIN;
+            let mut velocity = [0.; 3];
+            let mut received = 0;
+            for jump in 0..100 {
+                let wish = match (jump / 5) % 4 {
+                    0 => [1., 0.],
+                    1 => [1., 1.],
+                    2 => [-1., 0.],
+                    _ => [0., -1.],
+                };
+                for (tick, height) in ARC.iter().enumerate() {
+                    let crouch = jump % 3 == 0 && (4..9).contains(&tick);
+                    let sprint = jump % 4 != 3 && !crouch;
+                    let predicted = simulation.simulate(
+                        &b,
+                        "world",
+                        pos,
+                        velocity,
+                        wish,
+                        tick == 0,
+                        sprint,
+                        crouch,
+                    );
+                    assert!((predicted.pos[1] - 64. - height).abs() < 1e-6);
+                    let sent = (jump * 12 + tick) as u64 * 50;
+                    let jitter = if tick == 4 { latency } else { 0 };
+                    received = received.max(sent + latency + jitter);
+                    let checked = validator
+                        .validate(
+                            &b,
+                            "world",
+                            pos,
+                            predicted.pos,
+                            received,
+                            sprint,
+                            crouch,
+                            false,
+                        )
+                        .unwrap_or_else(|| {
+                            panic!("rejected jump {jump} tick {tick}, RTT {latency}ms")
+                        });
+                    assert_eq!(checked.ground, tick == 11);
+                    assert_eq!(checked.damage, 0.);
+                    assert_eq!(checked.pos, predicted.pos);
+                    pos = checked.pos;
+                    velocity = predicted.velocity;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hundred_pillar_jumps_preserve_three_block_rule() {
+        for n in 0..100 {
+            let height = if n % 2 == 0 { 3 } else { 4 };
+            let mut blocks = Blocks::default();
+            let pillar: Vec<_> = (64..64 + height).map(|y| ([0, y, 0], 1)).collect();
+            blocks.restore("test", &pillar).unwrap();
+            let mut m = Motion::default();
+            let mut pos = [0.5, 64. + f64::from(height), 0.5];
+            let latency = [0, 30, 60, 100, 150][(n / 2) % 5];
+            let mut dy = 0.42;
+            let mut landed = false;
+            for tick in 0..30 {
+                let next = [pos[0] + 0.22, (pos[1] + dy).max(64.), 0.5];
+                let step = m
+                    .validate(
+                        &blocks,
+                        "test",
+                        pos,
+                        next,
+                        tick * 50 + latency,
+                        false,
+                        false,
+                        false,
+                    )
+                    .unwrap();
+                if step.ground {
+                    assert_eq!(step.pos[1], 64.);
+                    assert_eq!(step.damage, (height - 3) as f32);
+                    landed = true;
+                    break;
+                }
+                assert_eq!(step.damage, 0.);
+                dy = (dy - 0.08) * 0.98;
+                pos = step.pos;
+            }
+            assert!(landed);
+        }
+    }
+
+    #[test]
+    fn diagonal_input_does_not_accelerate_faster_and_turns_keep_inertia() {
+        let b = Blocks::default();
+        let mut m = Motion::default();
+        let mut velocity = [0.; 3];
+        let mut pos = ORIGIN;
+        for _ in 0..20 {
+            let step = m.simulate(&b, "world", pos, velocity, [1., 0.], false, false, false);
+            velocity = step.velocity;
+            pos = step.pos;
+        }
+        let speed = velocity[0] / 0.546;
+        assert!((speed - 0.098 / (1. - 0.546)).abs() < 0.00001);
+        let turn = m.simulate(&b, "world", pos, velocity, [0., 1.], false, false, false);
+        assert!(turn.pos[0] > pos[0] && turn.pos[2] > pos[2]);
+        let diagonal = m.simulate(&b, "world", ORIGIN, [0.; 3], [1., 1.], false, false, false);
+        assert!((diagonal.pos[0].hypot(diagonal.pos[2]) - 0.098).abs() < EPS);
+        for _ in 0..12 {
+            let stop = m.simulate(&b, "world", pos, velocity, [0.; 2], false, false, false);
+            velocity = stop.velocity;
+            pos = stop.pos;
+        }
+        assert_eq!(velocity[0], 0.);
+    }
+
+    #[test]
+    fn small_contact_roundoff_snaps_without_allowing_floor_penetration() {
+        let mut m = Motion::default();
+        let blocks = Blocks::default();
+        for y in [64. + 1e-6, 64. - 1e-6] {
+            let step = m
+                .validate(
+                    &blocks,
+                    "world",
+                    [0., 64.1, 0.],
+                    [0., y, 0.],
+                    100,
+                    false,
+                    false,
+                    false,
+                )
+                .unwrap();
+            assert_eq!(step.pos, ORIGIN);
+            assert!(step.ground);
+        }
+        assert!(
+            m.validate(
+                &blocks,
+                "world",
+                ORIGIN,
+                [0., 63.99, 0.],
+                150,
+                false,
+                false,
+                false
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn idle_recovery_respects_ping_and_recent_impulses() {
+        let mut m = Motion::default();
+        assert!(!m.recover_idle(1100, 0, 150));
+        assert!(m.recover_idle(1200, 0, 150));
+        assert!(!m.recover_idle(1250, 0, 150));
+        m.impulse([0.4, 0.4, 0.], 1400);
+        assert!(!m.recover_idle(1500, 0, 150));
+        assert!(m.recover_idle(1800, 0, 150));
+    }
+
+    #[test]
+    fn hit_registration_at_five_latencies_uses_interpolated_crossing() {
+        let blocks = Blocks::default();
+        for latency in [0_u64, 30, 60, 100, 150] {
+            let mut m = Motion::default();
+            let now = 1000;
+            let target = |age: u64| [(latency as f64 - age as f64) * 0.012, 64., 3.];
+            for age in [200, 150, 100, 50] {
+                m.record(now - age, target(age), false);
+            }
+            let (distance, rewind) = m
+                .hit(
+                    &blocks,
+                    "world",
+                    target(0),
+                    false,
+                    ORIGIN,
+                    0.,
+                    0.,
+                    false,
+                    3.,
+                    now,
+                    latency,
+                )
+                .unwrap();
+            assert_eq!(rewind, latency);
+            assert!((distance - 2.7).abs() < EPS);
+        }
+    }
+
+    #[test]
+    fn miss_reasons_are_specific_and_walls_still_block_rewound_hits() {
+        let mut blocks = Blocks::default();
+        let mut m = Motion::default();
+        let hit = |pos, yaw| {
+            m.hit(
+                &blocks, "world", pos, false, ORIGIN, yaw, 0., false, 3., 300, 0,
+            )
+        };
+        assert_eq!(hit([0., 64., 2.], 180.), Err(Miss::Aim));
+        assert_eq!(hit([0., 64., 3.31], 0.), Err(Miss::Reach));
+        assert!(hit([0., 64., 3.3], 0.).is_ok());
+        assert_eq!(hit([0., 64., 2.], f32::NAN), Err(Miss::Invalid));
+        blocks.restore("world", &[([0, 65, 1], 1)]).unwrap();
+        m.record(200, [0., 64., 3.], false);
+        assert_eq!(
+            m.hit(
+                &blocks,
+                "world",
+                [1., 64., 3.],
+                false,
+                ORIGIN,
+                0.,
+                0.,
+                false,
+                3.,
+                300,
+                100
+            ),
+            Err(Miss::Obstructed)
+        );
+    }
 
     fn tile(name: &str) -> Blocks {
         let mut b = Blocks::default();
@@ -831,8 +1157,8 @@ mod tests {
                 225,
                 100,
             );
-            assert_eq!(hit.is_some(), !crouched);
-            if let Some((distance, age)) = hit {
+            assert_eq!(hit.is_ok(), !crouched);
+            if let Ok((distance, age)) = hit {
                 assert!((distance - 2.7).abs() < 1e-8);
                 assert_eq!(age, 100);
             }
@@ -972,7 +1298,7 @@ mod tests {
                 now,
                 150,
             )
-            .is_some()
+            .is_ok()
         };
         assert!(hit(250, 0.));
         assert!(
@@ -989,7 +1315,7 @@ mod tests {
                 250,
                 0
             )
-            .is_none()
+            .is_err()
         );
         assert!(!hit(250, 180.) && !hit(301, 0.));
     }
