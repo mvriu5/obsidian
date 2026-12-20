@@ -19,6 +19,11 @@ pub struct Target {
 
 pub enum Event {
     Packet(String, Packet),
+    Explosion {
+        owner: i32,
+        world: String,
+        pos: Point,
+    },
     Hit {
         owner: i32,
         target: i32,
@@ -40,6 +45,20 @@ pub enum Event {
         item: Item,
         strength: f32,
     },
+}
+
+/// Falloff and visibility for the kit fireball. The caller applies PvP and
+/// self-damage rules, so jump impulses use the same geometry as combat.
+pub fn blast(blocks: &Blocks, world: &str, pos: Point, feet: Point) -> Option<(f32, Point)> {
+    let target = offset(feet, 0.9);
+    let d = distance(pos, target);
+    if !d.is_finite() || d >= 4. || !blocks.clear(world, pos, target) {
+        return None;
+    }
+    let strength = 1. - d / 4.;
+    let mut velocity = std::array::from_fn(|i| (target[i] - pos[i]) * strength / d.max(0.25));
+    velocity[1] = (velocity[1] + 0.35 * strength).min(0.95);
+    Some(((3. * strength) as f32, velocity))
 }
 
 #[derive(Default)]
@@ -130,6 +149,7 @@ impl Body {
             Item::EnderPearl => 45,
             Item::Snowball => 125,
             Item::FishingRod => 162,
+            item if item.name() == "fire_charge" => 53,
             _ => 110,
         }
     }
@@ -224,6 +244,13 @@ impl Body {
     ) -> bool {
         let owner = self.owner;
         match self.stack.item {
+            item if item.name() == "fire_charge" => {
+                out.push(Event::Explosion {
+                    owner,
+                    world: self.world.clone(),
+                    pos: self.pos,
+                });
+            }
             Item::EnderPearl => {
                 // A wall hit places the pearl centre closer to the wall than
                 // the player's half-width. Back up on the incoming ray only.
@@ -322,6 +349,8 @@ impl Body {
         if self.age
             >= if self.dropped {
                 6000
+            } else if self.entity_type() == 53 {
+                100
             } else if self.embedded.is_some() {
                 1200
             } else {
@@ -346,6 +375,12 @@ impl Body {
                     && t.holding_rod
                     && t.world == self.world
                     && distance(t.pos, self.pos) < 32.
+                    && (self.hooked.is_none()
+                        || blocks.clear(
+                            &self.world,
+                            offset(t.pos, if t.sneak { 1.27 } else { 1.62 }),
+                            self.pos,
+                        ))
             })
         {
             return false;
@@ -428,7 +463,9 @@ impl Body {
                     return self.impact(Some(id), targets, blocks, out);
                 }
             }
-            let gravity = if self.dropped {
+            let gravity = if self.entity_type() == 53 {
+                0.
+            } else if self.dropped {
                 0.04
             } else if matches!(self.entity_type(), 6 | 110) {
                 0.05
@@ -436,7 +473,9 @@ impl Body {
                 0.03
             };
             let wet = blocks.medium(&self.world, cell(self.pos)) == Medium::Water;
-            let drag = if wet && !self.dropped {
+            let drag = if self.entity_type() == 53 {
+                1.
+            } else if wet && !self.dropped {
                 if self.stack.item == Item::Bow {
                     0.6
                 } else {
@@ -551,12 +590,13 @@ impl Projectiles {
                 direction(yaw, pitch, 1.5)
             }
             Item::EnderPearl | Item::Snowball | Item::Egg => direction(yaw, pitch, 1.5),
+            item if item.name() == "fire_charge" => direction(yaw, pitch, 1.2),
             Item::SplashHealing | Item::SplashSpeed | Item::SplashPoison => {
                 bottle_direction(yaw, pitch)
             }
             _ => return vec![],
         };
-        if stack.item != Item::FishingRod {
+        if stack.item != Item::FishingRod && stack.item.name() != "fire_charge" {
             for (i, n) in v.iter_mut().enumerate() {
                 if i != 1 || !owner.ground {
                     *n += owner.velocity[i].clamp(-1., 1.)
@@ -822,6 +862,58 @@ mod tests {
         p.tick(targets, &blocks);
         assert!(p.active[0].pos[1] < y);
         assert_eq!(p.rod_cost(1), 0);
+    }
+
+    #[test]
+    fn fireball_single_impact_and_shielded_blast() {
+        let mut p = Projectiles::default();
+        let mut owner = player(1, 0.5);
+        owner.pos[0] = 0.5;
+        let mut b = Blocks::default();
+        b.restore("main", &[([0, 65, 2], 1), ([0, 64, 2], 1)])
+            .unwrap();
+        let charge = Stack::new(Item::from_name("fire_charge").unwrap(), 1);
+        p.launch(&owner, 0., 0., charge, 1.);
+        assert_eq!(p.active[0].entity_type(), 53);
+        p.tick(&[], &b);
+        let events = p.tick(&[], &b);
+        let impacts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Explosion {
+                    owner: 1,
+                    world,
+                    pos,
+                } if world == "main" => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(impacts.len(), 1);
+        let pos = impacts[0];
+        assert!((pos[2] - 2.).abs() < 0.001);
+        assert!(p.active.is_empty());
+        assert!(blast(&b, "main", pos, [0.5, 64., 3.5]).is_none());
+        let (damage, v) = blast(&b, "main", pos, owner.pos).unwrap();
+        assert!(damage > 0. && damage <= 3. && v[2] < 0.);
+        assert!(blast(&b, "main", [0.5, 64.01, 0.5], owner.pos).unwrap().1[1] > 0.75);
+        assert!(blast(&b, "main", pos, [0.5, 64., -6.]).is_none());
+    }
+
+    #[test]
+    fn rod_breaks_when_target_moves_behind_wall() {
+        let mut p = Projectiles::default();
+        let mut owner = player(1, 0.);
+        let mut victim = player(2, 1.);
+        owner.pos[0] = 0.5;
+        victim.pos[0] = 0.5;
+        let mut b = Blocks::default();
+        b.restore("main", &[([0, 65, 2], 1)]).unwrap();
+        p.launch(&owner, 0., 0., Stack::new(Item::FishingRod, 1), 1.);
+        p.tick(&[owner.clone(), victim.clone()], &b);
+        assert_eq!(p.active[0].hooked, Some(2));
+        victim.pos[2] = 3.5;
+        p.tick(&[owner, victim], &b);
+        assert!(p.active.is_empty());
     }
 
     #[test]

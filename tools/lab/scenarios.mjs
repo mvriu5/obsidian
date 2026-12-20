@@ -1,7 +1,8 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {check, kits} from './rules.mjs';
+import {check, kits, resolvePing} from './rules.mjs';
 import {vi, floats} from './client.mjs';
 
+const primary={classic:1068,bridge:1068,bedfight:1058,fireballfight:1058,archer:1031,stickfight:1083};
 export const inventory = p => JSON.stringify(p.client.slots);
 export function verifyGroup(group,kit) {
   const size=group.length;
@@ -10,7 +11,16 @@ export function verifyGroup(group,kit) {
     check(group.every(q=>q===p || p.client.peers.has(q.client.id)), 'Mitspieler fehlt.');
     check(p.client.peers.size===size-1, 'Fremder Spieler in der Arena.');
     if (size===2) check(p.opponent===group.find(q=>q!==p).name, 'Falscher Gegner.');
-    check(p.client.slots[36]?.item===(kit==='classic'?1068:1073),p.name+' hat kein passendes Schwert.');
+    const slots=p.client.slots;
+    if(kit==='sumo') {
+      check(slots.every(s=>!s.count) && p.map==='Dohyo' && p.client.pos[1]===71,'Sumo-Start ungültig.');
+    } else {
+      check(slots[36]?.item===(primary[kit]??1073),p.name+' hat keine passende Ausrüstung.');
+      if(kit==='stickfight') check(p.map==='Dohyo' && p.client.pos[1]===71,'StickFight-Start ungültig.');
+      if(kit==='fireballfight') check(slots[41]?.item===1394 && slots[41]?.count===4,'Feuerkugeln fehlen.');
+      if(kit==='soup') check(slots[37]?.item===1084,'Suppe fehlt.');
+      if(kit==='gapple') check(slots[37]?.item===1123 && slots[37]?.count===64,'Goldäpfel fehlen.');
+    }
   }
   if (size===4) {
     check(group[0].team && group[0].team===group[1].team && group[2].team===group[3].team &&
@@ -45,8 +55,8 @@ export async function automate(lab,run,signal) {
     }
   }
   const roster=[];
-  const join=async name=>{
-    const p=await lab.add({name,mode:'passive'},signal);
+  const join=async (name,ping=resolvePing(run.ping,roster.length))=>{
+    const p=await lab.add({name,mode:'passive',ping},signal);
     await wait(()=>p.status==='Lobby' && p.client.slots[40]?.name?.includes('Practice'),name+' Lobby');
     p.original=inventory(p);
     return p;
@@ -82,9 +92,12 @@ export async function automate(lab,run,signal) {
       const previous=b.original;
       lab.remove(b);
       await wait(()=>a.result==='win' && a.status==='Lobby','Disconnect-Sieg');
-      group[1]=await join(b.name);
+      group[1]=await join(b.name,b.ping);
       check(group[1].original===previous && a.delta===0,'Inventar oder Wertung nach Reconnect fehlerhaft.');
-      // The disconnected player receives no result packet. Only the survivor can confirm the win.
+      await wait(()=>group.every(p=>inventory(p)===p.original && p.client.hp===20),'Inventar nach Reconnect');
+      run.rounds++;run.wins++;run.losses++;
+      lab.log(kit+' · Disconnect und Wiederbeitritt geprüft');
+      return;
     } else if(scenario==='builduhc') {
       // Always use the same cell. A leftover block makes the next placement fail.
       const p=group.find(q=>q.client.pos[0]>0), c=p.client;
@@ -100,17 +113,18 @@ export async function automate(lab,run,signal) {
         p.enemies=group.filter(q=>q!==p && (!party || p.team!==q.team)).map(q=>q.name);
         p.mode='fight';
       }
-      const deadline=Date.now()+30000;
+      const seconds=['gapple','boxing','soup','bridge','bedfight','fireballfight'].includes(kit)?90:30;
+      const deadline=Date.now()+seconds*1000;
       while(!group.some(p=>p.result) && Date.now()<deadline) await sleep(100);
       if(!group.some(p=>p.result)) {
         run.forfeits++;
-        lab.log(group[0].name+' · 30 s ohne Entscheidung, kontrollierte Aufgabe.');
+        lab.report(group[0].name+' · '+seconds+' s ohne Entscheidung, kontrollierte Aufgabe.',group);
         for(const p of group.slice(0,size/2)) if(p.status==='Kampf') p.client.command('leave');
       }
     }
     await wait(()=>group.every(p=>p.result && p.status==='Lobby'),'Ergebnis und Rückkehr');
     await wait(()=>group.every(p=>inventory(p)===p.original && p.client.hp===20),'Inventar und Leben nach dem Match');
-    if(scenario!=='disconnect') verifyScore(group,ranked);
+    verifyScore(group,ranked);
     if(ranked) for(const p of group) await verifyRating(p,kit);
     run.wins+=size/2;
     run.losses+=size/2;
@@ -121,14 +135,18 @@ export async function automate(lab,run,signal) {
     const kit=scenario==='rotation'?kits[(kits.indexOf(run.kit)+round)%kits.length]:run.kit;
     run.detail='Runde '+(round+1)+' / '+limit+' · '+kit;
     // Confirm each pairing before entering the next pair into the same queue.
+    const pending=[];
     for(const group of groups) {
       signal.throwIfAborted();
       for(const p of group) Object.assign(p,{mode:'passive',result:'',delta:null,enemies:null});
       const line=(party?'party 2v2 ':ranked?'ranked ':'queue ')+kit;
       group[0].client.command(line);
       group[size/2].client.command(line);
-      await wait(()=>group.every(p=>['Countdown','Kampf'].includes(p.status)),'Paarung '+group[0].name);
+      await wait(()=>group.every(p=>['Countdown','Kampf'].includes(p.status)),'Paarung '+group[0].name,ranked?75000:12000);
+      // Propagate the first failure immediately, even while the next pair is waiting.
+      pending.push(play(group,kit,round).catch(error=>lab.controller.abort(error)));
     }
-    await Promise.all(groups.map(group=>play(group,kit,round)));
+    await Promise.all(pending);
+    signal.throwIfAborted();
   }
 }

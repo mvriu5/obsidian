@@ -79,11 +79,21 @@ impl Cadence {
 #[derive(Default)]
 struct Runs {
     first: Option<u64>,
+    last: Option<u64>,
     count: u16,
 }
 impl Runs {
     fn add(&mut self, now: u64, period: u64, threshold: u16) -> bool {
-        if self.first.is_none_or(|t| now.saturating_sub(t) > period) {
+        // Several clicks can arrive together after the network stalls. Count
+        // distinct observations instead of treating a burst as a whole run.
+        if self.last.is_some_and(|t| now < t) {
+            *self = Self::default();
+        }
+        if self.last.is_some_and(|t| now - t < 30) {
+            return false;
+        }
+        self.last = Some(now);
+        if self.first.is_none_or(|t| now - t > period) {
             self.first = Some(now);
             self.count = 0;
         }
@@ -112,6 +122,7 @@ struct Motion {
 }
 struct Response {
     start: u64,
+    last_sample: Option<u64>,
     horizontal: f64,
     vertical: f64,
     traveled: f64,
@@ -241,6 +252,7 @@ impl Watch {
     }
 
     pub fn reset_motion(&mut self) {
+        self.clicks = Cadence::default();
         self.rotated = false;
         self.pitch = Runs::default();
         self.motion = Motion::default();
@@ -268,6 +280,7 @@ impl Watch {
         let horizontal = v[0].hypot(v[2]);
         m.impulse = (horizontal >= 0.25 && v[1] >= 0.20).then_some(Response {
             start: now,
+            last_sample: None,
             horizontal,
             vertical: v[1],
             traveled: 0.,
@@ -293,10 +306,23 @@ impl Watch {
         }
         self.motion.last = Some(now);
         if let Some(response) = &mut self.motion.impulse {
+            // The input timestamp was captured on receipt, not when this
+            // packet reached the simulation. Old queued motion cannot be a
+            // reaction to a newer server impulse.
+            if now < response.start {
+                return;
+            }
             response.traveled += horizontal;
             response.rise += dy.max(0.);
-            response.samples = response.samples.saturating_add(1);
             let elapsed = now.saturating_sub(response.start);
+            if elapsed >= ping
+                && response
+                    .last_sample
+                    .is_none_or(|t| now.saturating_sub(t) >= 30)
+            {
+                response.samples = response.samples.saturating_add(1);
+                response.last_sample = Some(now);
+            }
             if elapsed >= 300 + ping
                 && let Some(v) = self.motion.impulse.take()
             {
@@ -314,7 +340,11 @@ impl Watch {
         }
         let m = &mut self.motion;
         let elapsed = now.saturating_sub(*m.start.get_or_insert(now));
-        m.path += horizontal;
+        // The first displacement began before this observation window.
+        // Including it biases the first speed estimate after a pause.
+        if elapsed > 0 {
+            m.path += horizontal;
+        }
         m.samples = m.samples.saturating_add(1);
         let mut speed_event = None;
         if elapsed >= 1000 {
@@ -511,6 +541,32 @@ mod tests {
         w.reset_motion();
         assert!(w.motion.impulse.is_none());
         assert_eq!(w.motion.weak.count, 0);
+    }
+
+    #[test]
+    fn batched_attempts_do_not_manufacture_reach_or_aim_runs() {
+        let mut w = Watch::default();
+        for dt in 0..15 {
+            w.hit(5., 3., true, 100 + dt, 60);
+            w.hit(2., 3., false, 200 + dt, 60);
+        }
+        assert!(w.pending.is_empty());
+        for tick in 1..=4 {
+            w.hit(5., 3., true, 1000 + tick * 50, 60);
+        }
+        assert!(raised(&w, Check::Reach));
+    }
+
+    #[test]
+    fn queued_movement_is_not_evidence_of_ignored_knockback() {
+        let mut w = Watch::default();
+        for start in [500, 1400, 2300, 3200] {
+            w.impulse([0.4, 0.3, 0.], start);
+            for dt in [0, 20, 40, 100, 100, 100, 490, 490, 490] {
+                w.movement([0.; 3], [0.; 3], true, start + dt, 170);
+            }
+        }
+        assert!(!raised(&w, Check::Impulse));
     }
     #[test]
     fn spam_is_bounded_and_only_subscribed_admins_get_alerts() {

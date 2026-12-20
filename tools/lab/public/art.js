@@ -104,7 +104,8 @@ function drawMap(canvas,model,top,players,zoom,pan,selected,ready,small=false){
     if(!p.pos) continue;
     const [x,y,z]=p.pos;
     const px=left+(x*spec.a+z*spec.b-spec.L)*spec.scale*k;
-    const py=up+(x*spec.c+z*spec.d+(y-(model===atlas[0]?92:65))*spec.e-spec.T)*spec.scale*k;
+    const floor=model===atlas[0]?92:model===atlas[7]?71:65;
+    const py=up+(x*spec.c+z*spec.d+(y-floor)*spec.e-spec.T)*spec.scale*k;
     const size=small?15:p.name===selected?36:players.length>8?22:28;
     let u=Math.round(px),v=Math.round(py-size*.78);
     const color=p.name===selected?'#fff189':p.team===2?'#ff8b9b':p.team===1?'#67dfff':p.external?'#ffb25d':'#bfa3ff';

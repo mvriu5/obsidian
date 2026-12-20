@@ -9,6 +9,7 @@
 <script defer src="art.js"></script>
 <script defer src="geometry.js"></script>
 <script defer src="camera.js"></script>
+<script defer src="replay.js"></script>
 <script defer src="app.js"></script>
 </head>
 <body>
@@ -34,6 +35,19 @@
 <div class="label"><small id="subtitle"></small><h2 id="mapTitle"></h2></div>
 <div id="matchPicker" hidden><select id="instance" aria-label="Match wählen"></select></div>
 <div id="camBar" hidden><select id="tracking" aria-label="Kameraziel"></select></div><div class="zoom"><button id="minus" aria-label="Verkleinern">−</button><button id="reset" title="Ansicht zentrieren">100%</button><button id="plus" aria-label="Vergrößern">+</button></div></div>
+<div id="transport" class="line">
+<button id="record" title="Ansicht mit Spielerdaten lokal im Arbeitsspeicher aufnehmen">● Aufnahme</button>
+<button id="replay" disabled>Replay</button>
+<button id="playback" hidden>▶</button>
+<button id="backFrame" hidden aria-label="Vorheriges Bild">‹</button>
+<input id="seek" hidden type="range" min="0" max="0" value="0" step="1" aria-label="Einzelbild wählen">
+<button id="nextFrame" hidden aria-label="Nächstes Bild">›</button>
+<select id="speed" hidden aria-label="Geschwindigkeit"><option value=".1">0,1×</option><option value=".25">0,25×</option><option value=".5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+<output id="stamp"></output>
+<button id="saveClip" class="push" disabled>Export</button>
+<button id="openClip">Import</button>
+<input type="file" id="clipFile" hidden accept=".json,application/json">
+</div>
 <div id="maps"></div><div id="matches" hidden></div>
 </section>
 <section class="panel roster">
@@ -43,6 +57,8 @@
 <div id="inspector" hidden></div>
 </section>
 </div>
+<details class="panel events" id="statsPanel"><summary>Leistung &amp; Fehler <span id="reportCount"></span></summary>
+<div id="graphs"></div><div id="errors"></div></details>
 <details class="panel events"><summary>Ereignisse <span id="last"></span></summary><button id="pause">Pausieren</button><ol id="events"></ol></details>
 </main>
 <dialog id="modal"><div class="line"><h2 id="title"></h2><button id="close" class="push quiet" aria-label="Schließen">✕</button></div>
@@ -50,7 +66,7 @@
 <label>Verhalten<select name="mode"></select></label><label class="check"><input type="checkbox" name="autoAccept" checked>Duelle und Partys automatisch annehmen</label><button class="primary">Spieler verbinden</button></form>
 <form id="run" hidden>
 <label>Szenario<select name="scenario"><option value="rotation">Kit-Rotation</option><option value="ranked">Ranked</option><option value="disconnect">Verbindungsabbruch</option><option value="party">Party · 2v2</option><option value="builduhc">BuildUHC</option></select></label>
-<div class="line"><label>Spieler<input name="count" type="number" min="2" max="32" value="4" step="2" required></label><label>Runden pro Gruppe<input name="limit" type="number" min="1" max="100" value="4" required></label></div>
+<div class="line"><label>Spieler<input name="count" type="number" min="2" max="32" value="4" step="2" required></label><label>Runden pro Gruppe<input name="limit" type="number" min="1" max="100" value="8" required></label></div>
 <label id="kitLabel">Startkit<select name="kit"></select></label><p id="scenarioHint"></p><button class="primary" id="start">Testserie starten</button></form>
 <div id="control" hidden><div id="identity"></div><form id="command"><label>Aktion<select name="act"></select></label>
 <label id="otherLabel">Spielername<input name="other" pattern="[A-Za-z0-9_]{3,16}" maxlength="16"></label><label id="choice">Kit<select name="kit"></select></label>

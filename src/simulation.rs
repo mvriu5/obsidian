@@ -148,7 +148,7 @@ impl Player {
                 vec![self.use_flags(), self.inventory.full_equipment(self.id)],
             )
         }
-        if !lobby {
+        if !lobby && !practice::points_only(rt.practice.kit(self.id)) {
             self.environment(damage, others);
         }
         if self.dead {
@@ -189,7 +189,7 @@ impl Player {
                 }
                 self.broadcast(others, self.movement());
             }
-            if !lobby {
+            if !lobby && !practice::points_only(rt.practice.kit(self.id)) {
                 self.land(s.damage, others);
             }
             if self.dead {
@@ -274,7 +274,7 @@ impl Player {
         };
         let before = b.hp;
         b.mitigate(applied);
-        practice::hit(rt, self.id, before - b.hp);
+        practice::hit(rt, self.id, target, before - b.hp);
         let mut fx = vec![b.inventory.full_equipment(target)];
         if fresh {
             let [x, y, z] = b.pos;
@@ -353,6 +353,38 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
                     a.emit(packet.clone())
                 }
             }
+            Flight::Explosion { owner, world, pos } => with_player(players, owner, |a, others| {
+                if a.world != world
+                    || a.dead
+                    || a.spectating
+                    || !rt.rules(&world).0
+                    || !rt.practice.fighting(owner)
+                {
+                    return;
+                }
+                let fx = vec![
+                    ui::particles(pos, ui::Effect::Spark),
+                    ui::sound(pos, ui::Sound::Break),
+                ];
+                a.batch(fx.clone());
+                a.broadcast(others, fx);
+                if let Some((_, v)) = projectiles::blast(&rt.blocks, &world, pos, a.pos)
+                    && rt.plugins.event(15, owner, owner, 0) & 1 == 0
+                {
+                    a.impulse(v, now);
+                }
+                let impacts: Vec<_> = others
+                    .iter()
+                    .filter(|b| b.world == world && !b.spectating && !b.dead)
+                    .filter_map(|b| {
+                        projectiles::blast(&rt.blocks, &world, pos, b.pos)
+                            .map(|(d, v)| (b.id, d, v))
+                    })
+                    .collect();
+                for (id, d, v) in impacts {
+                    a.projectile_hit(others, id, d, v, rt, now);
+                }
+            }),
             Flight::Hit {
                 owner,
                 target,

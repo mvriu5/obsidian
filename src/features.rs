@@ -78,6 +78,10 @@ impl Metrics {
 }
 #[derive(Default)]
 pub(super) struct Diagnostics {
+    plugin_world: String,
+    npc_pos: Option<[f64; 3]>,
+    hologram: bool,
+    custom_tab: bool,
     movement: bool,
     damage: bool,
     packets: bool,
@@ -107,6 +111,45 @@ impl Diagnostics {
 }
 const MENU: i32 = 72;
 const NPC: i32 = 990_000_000;
+const HOLOGRAM: i32 = NPC + 1;
+fn hologram(text: &str, pos: [f64; 3]) -> Vec<Packet> {
+    let mut add = Vec::new();
+    var(&mut add, HOLOGRAM);
+    add.extend(*b"Obsidian-Visual2");
+    var(&mut add, 137); // Java 779 text_display
+    add.extend(pos.into_iter().flat_map(f64::to_be_bytes));
+    add.extend([0; 5]);
+    let mut data = Vec::new();
+    var(&mut data, HOLOGRAM);
+    // Display billboard CENTER (byte), then TextDisplay component (network NBT).
+    data.extend([15, 0, 3, 23, 5]);
+    data.extend(ui::actionbar(text).1);
+    data.push(255);
+    vec![(1, add), (102, data)]
+}
+pub(super) fn npc_click(a: &Player, target: i32, rt: &mut Runtime) -> bool {
+    if target != NPC {
+        return false;
+    }
+    if a.npc
+        && a.ready
+        && !a.pending
+        && !a.closed
+        && !a.dead
+        && !a.spectating
+        && a.menu == 0
+        && let Some([x, y, z]) = a.diagnostics.npc_pos
+    {
+        let eye = [a.pos[0], a.pos[1] + 1.62, a.pos[2]];
+        let dest = [x, y + 1.4, z];
+        if (x - eye[0]).hypot(z - eye[2]).hypot(dest[1] - eye[1]) <= 3.5
+            && rt.blocks.clear(&a.world, eye, dest)
+        {
+            rt.plugins.event(22, a.id, NPC, 0);
+        }
+    }
+    true
+}
 const PROFILE: [u8; 16] = *b"Obsidian-Visual1";
 fn xp_level(total: i32) -> (i32, f32) {
     let mut remaining = total;
@@ -160,6 +203,13 @@ impl Player {
         self.emit(ui::death(self.id, reason));
     }
     pub(super) fn clear_ui(&mut self) {
+        self.diagnostics.npc_pos = None;
+        if std::mem::take(&mut self.diagnostics.hologram) {
+            self.remove_hologram();
+        }
+        if std::mem::take(&mut self.diagnostics.custom_tab) {
+            self.emit(ui::tab("", ""));
+        }
         if self.npc {
             self.batch(p::remove(NPC, PROFILE));
             self.npc = false
@@ -250,6 +300,11 @@ impl Player {
         }
         Ok(false)
     }
+    fn remove_hologram(&mut self) {
+        let mut b = vec![1];
+        var(&mut b, HOLOGRAM);
+        self.emit((79, b));
+    }
     fn plugin_ui(&mut self, kind: i32, content: &str, rt: &mut Runtime) {
         let mut fields = content.split('|');
         let title = fields.next().unwrap_or("");
@@ -298,6 +353,7 @@ impl Player {
                 }
             }
             9 => {
+                self.diagnostics.npc_pos = None;
                 if self.npc {
                     self.batch(p::remove(NPC, PROFILE));
                     self.npc = false
@@ -311,7 +367,25 @@ impl Player {
                     && rt.worlds.inside(&self.world, pos)
                 {
                     self.batch(p::spawn_with(NPC, PROFILE, title, pos, &[]));
+                    self.diagnostics.npc_pos = Some(pos);
                     self.npc = true;
+                }
+            }
+            10 => {
+                self.diagnostics.custom_tab = !content.is_empty();
+                self.emit(ui::tab(title, fields.next().unwrap_or("")));
+            }
+            11 => {
+                if std::mem::take(&mut self.diagnostics.hologram) {
+                    self.remove_hologram();
+                }
+                if !title.is_empty()
+                    && let Ok(xyz) = fields.map(str::parse::<f64>).collect::<Result<Vec<_>, _>>()
+                    && let Ok(pos) = <[f64; 3]>::try_from(xyz)
+                    && rt.worlds.inside(&self.world, pos)
+                {
+                    self.batch(hologram(title, pos));
+                    self.diagnostics.hologram = true;
                 }
             }
             _ => (),
@@ -319,12 +393,23 @@ impl Player {
     }
 }
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
+    rt.plugins.sync_viewers(
+        players
+            .iter()
+            .filter(|a| !a.closed)
+            .map(|a| (a.id, a.world.as_str(), a.admin, a.hidden)),
+    );
     let deaths: Vec<_> = players
         .iter()
         .filter(|a| a.dead && !a.diagnostics.death_sent)
         .map(|a| (a.world.clone(), a.pos))
         .collect();
     for a in players.iter_mut() {
+        if a.ready && !a.closed && a.diagnostics.plugin_world != a.world {
+            a.diagnostics.plugin_world.clone_from(&a.world);
+            rt.plugins
+                .event(21, a.id, 0, i32::from(rt.worlds.is_void(&a.world)));
+        }
         for (world, pos) in &deaths {
             if *world == a.world {
                 a.emit(ui::sound(*pos, ui::Sound::Death));
@@ -380,6 +465,17 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_display_uses_java_779_metadata() {
+        let packets = hologram("PvP", [1., 65., 3.]);
+        let mut add = packets[0].1.as_slice();
+        assert_eq!(int(&mut add).unwrap(), HOLOGRAM);
+        let _ = bytes::<16>(&mut add).unwrap();
+        assert_eq!(int(&mut add).unwrap(), 137);
+        let mut meta = packets[1].1.as_slice();
+        assert_eq!(int(&mut meta).unwrap(), HOLOGRAM);
+        assert_eq!(meta, [15, 0, 3, 23, 5, 8, 0, 3, b'P', b'v', b'P', 255]);
+    }
     #[test]
     fn xp_thresholds() {
         assert_eq!(xp_level(7), (1, 0.));

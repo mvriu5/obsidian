@@ -1,7 +1,7 @@
 // In-memory protocol fixtures only. No clients or server are started.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Session, identity } from './client.mjs';
+import { Session, identity, Link } from './client.mjs';
 import { vi, str, Frames, Reader } from './codec.mjs';
 
 const join=(...fields)=>Buffer.concat(fields);
@@ -58,7 +58,10 @@ test('only listed players appear in the peer map, movement and despawn update it
     c.receive(1,join(vi(id),uuid,vi(161),xyz(10,65,0)));
   }
   c.receive(56,Buffer.from([2,1,240,0,0,0,8,0,0,0]));
-  assert.deepEqual([...c.peers.values()],[{name:'User2',id:2,x:9,y:65,z:0.5}]);
+  assert.equal(c.peers.size,1);
+  const {motionAt,...peer}=c.peers.get(2);
+  assert.ok(motionAt>0);
+  assert.deepEqual(peer,{name:'User2',id:2,x:9,y:65,z:0.5,yaw:0,pitch:0,velocity:[-1,0,.5]});
   c.receive(79,Buffer.from([1,2]));
   assert.equal(c.peers.size,0);
 });
@@ -76,4 +79,21 @@ test('inventory revisions, item components and Java modified UTF-8',()=>{
   c.receive(125,Buffer.from('080006eda0bdedb88000','hex'));
   assert.equal(events.at(-1).text,'😀');
   assert.throws(()=>new Reader(Buffer.from([8,0,9])).component());
+});
+
+test('FIFO link keeps order while simulated latency drops',()=>{
+  const received=[];
+  const link=new Link(data=>received.push(data[0]),assert.fail);
+  link.push(Buffer.from([1]),0);
+  link.push(Buffer.from([2]),1000);
+  link.push(Buffer.from([3]),0);
+  assert.deepEqual(received,[1]);
+  clearTimeout(link.timer);
+  link.queue[0].at=0;
+  link.drain();
+  assert.deepEqual(received,[1,2,3]);
+  link.push(Buffer.from([4]),1000);
+  link.clear();
+  assert.equal(link.bytes,0);
+  assert.equal(link.timer,null);
 });

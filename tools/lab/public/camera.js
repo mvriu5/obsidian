@@ -4,6 +4,20 @@ const FightCamera=(()=>{
   let gl,program,terrain,movers,staticSize,frame=0,model,roster=[],id='',tracking='';
   let spin=0,tilt=.32,radius=1,center,previous=0,heading=0,dist=0;
   let live=false,points=new Map();
+  let analysing=false,lastTime;
+  function analysisControl(){
+    if($('analysis'))return;
+    const toggle=document.createElement('button');
+    toggle.type='button';toggle.id='analysis';toggle.textContent='Analyse';
+    toggle.title='Hitboxen, Geschwindigkeit, Impuls und Distanz anzeigen';
+    toggle.setAttribute('aria-pressed','false');
+    toggle.onclick=()=>{
+      analysing=!analysing;
+      toggle.setAttribute('aria-pressed',String(analysing));
+      toggle.textContent=analysing?'✓ Analyse':'Analyse';
+    };
+    $('camBar').append(toggle);
+  }
   const sin=Math.sin,cos=Math.cos,pi=Math.PI;
   const delta=a=>Math.atan2(sin(a),cos(a));
   const mix=(a,b,k)=>a+(b-a)*k;
@@ -99,7 +113,8 @@ const FightCamera=(()=>{
       },color);
     };
     const dark=hex('282341'),pants=hex('403759'),white=hex('f3f5ff');
-    const swing=Math.max(0,1-(time-(p.actionAt||0))/300);
+    const age=time-(p.actionAt||0);
+    const swing=age<0?0:Math.max(0,1-age/300);
     const walk=sin(q.step)*q.pace*.65;
     const armAngle=.25+Math.sin(swing*pi)*1.12;
     const skin=q.skin,hair=q.hair;
@@ -121,9 +136,17 @@ const FightCamera=(()=>{
       const a=armAngle+.31,l=v+(j-.5)*h,b=(k-.5)*d;
       return project(.395+(i-.5)*w,hy+l*cos(a)-b*sin(a),hz+l*sin(a)+b*cos(a));
     },col);
-    blade(.11,.34,.075,.115,hex('e8b249'));
-    blade(.49,.12,.7,.09,p.kit==='classic'?white:hex('58f0ee'));
-    blade(.87,.07,.07,.07,white);
+    if(p.kit==='stickfight'){
+      blade(.25,.075,.75,.075,hex('ac7554'));
+    }else if(p.kit==='archer'){
+      for(let j=-3;j<=3;j++)blade(j*.15,.075,.17,.08,hex('d99955'));
+    }else if(p.kit!=='sumo'&&model!==7){
+      blade(.11,.34,.075,.115,hex('e8b249'));
+      const metal=['classic','bridge'].includes(p.kit)?white:
+        ['bedfight','fireballfight'].includes(p.kit)?hex('918d96'):hex('58f0ee');
+      blade(.49,.12,.7,.09,metal);
+      blade(.87,.07,.07,.07,white);
+    }
     box(0,1.55,0,.565,.55,.565,skin);
     box(0,1.77,0,.59,.19,.59,hair);
     box(0,1.56,-.19,.58,.35,.2,hair);
@@ -136,13 +159,83 @@ const FightCamera=(()=>{
     // Small ground marker, separate from the model while airborne.
     cube(out,(a,b,d)=>[x+(a-.5)*.81,.008+b*.013,z+(d-.5)*.81],tint,16,.74);
   }
+  // Distances are reconstructed from the visible snapshot. This is not a
+  // server-side raycast: no lag compensation or obstacle checks are inferred.
+  function drawAnalysis(g,fighters,time,w,h,project){
+    g.save();
+    const source=Math.max(0,roster.findIndex(p=>p.name===tracking));
+    const chosen=roster[source],origin=fighters[source].xyz.slice();
+    origin[1]+=chosen.eyeHeight??1.62;
+    const fresh=(t,age)=>Number.isFinite(t)&&time>=t&&time-t<age;
+    const magnitude=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)?Math.hypot(...v):null;
+    const format=v=>Number.isFinite(v)?v.toFixed(2).replace('.',','):'–';
+    function segment(a,b,col,arrow=false){
+      const start=project(a),end=project(b);
+      if(!start||!end)return;
+      g.beginPath();g.moveTo(...start);g.lineTo(...end);
+      if(arrow){
+        const angle=Math.atan2(end[1]-start[1],end[0]-start[0]);
+        for(const offset of [-.48,.48]){
+          g.moveTo(...end);
+          g.lineTo(end[0]-7*cos(angle+offset),end[1]-7*sin(angle+offset));
+        }
+      }
+      g.strokeStyle=col;g.lineWidth=arrow?2.5:1.25;g.stroke();
+    }
+    let distance=Infinity,destination,opponent,priority=false;
+    fighters.forEach(({xyz},i)=>{
+      const p=roster[i], [width,height]=p.hitbox||[.6,1.8];
+      const size=[width,height,width],lo=xyz.map((v,j)=>v-(j===1?0:width/2));
+      const corners=Array.from({length:8},(_,n)=>lo.map((v,j)=>v+((n>>j)&1)*size[j]));
+      const col=i===source?'#ffdc86':p.team&&p.team===chosen.team?'#92beff':'#fa98b5';
+      for(let n=0;n<8;n++)for(const bit of [1,2,4]){
+        if(!(n&bit))segment(corners[n],corners[n|bit],col);
+      }
+      const mid=[xyz[0],xyz[1]+.88,xyz[2]];
+      for(const [vec,color] of [[p.velocity,'#67f6ec'],[fresh(p.impulseAt,650)?p.impulse:null,'#ffa455']]){
+        if(magnitude(vec)>.01)segment(mid,mid.map((v,j)=>v+vec[j]*3),color,true);
+      }
+      if(i===source||(chosen.team&&p.team===chosen.team))return;
+      const end=origin.map((v,j)=>Math.max(lo[j],Math.min(v,lo[j]+size[j])));
+      const d=Math.hypot(...end.map((v,j)=>v-origin[j]));
+      const attacked=p.name===chosen.attackTarget&&fresh(chosen.attackAt,850);
+      if(attacked||(!priority&&d<distance)){
+        destination=end;distance=d;opponent=p;priority=attacked;
+      }
+    });
+    if(destination){
+      g.setLineDash([5,4]);segment(origin,destination,'#fff4c0');g.setLineDash([]);
+    }
+    // Draw the standard 3-block aim reference only when angles were observed.
+    if(Number.isFinite(chosen.yaw)&&Number.isFinite(chosen.pitch)){
+      const u=chosen.yaw*pi/180,v=chosen.pitch*pi/180;
+      const dir=[-sin(u)*cos(v),-sin(v),cos(u)*cos(v)];
+      segment(origin,origin.map((n,j)=>n+3*dir[j]),'#d5acff');
+    }
+    const short=p=>p?.name.replace(/^Lab[0-9]{8}_/,'Lab ')||'–';
+    const lines=[
+      ['#ffdc86',short(chosen)+' → '+short(opponent)],
+      ['#fff4c0','Auge → Box   '+format(distance)+' m'],
+      ['#d5acff','Reach beim Schlag   '+format(priority?chosen.reach:null)+' m'],
+      ['#67f6ec','Tempo   '+format(magnitude(chosen.velocity))+' m/Tick'],
+      ['#ffa455','Impuls  '+format(fresh(chosen.impulseAt,650)?magnitude(chosen.impulse):null)+' m/Tick']
+    ];
+    const compact=w<540,box=compact?164:212,x=w-box-10,y=10;
+    g.fillStyle='#100e20ed';g.fillRect(x,y,box,94);
+    g.font='bold '+(compact?10:12)+'px Consolas, monospace';g.textAlign='left';
+    lines.forEach(([col,text],i)=>{g.fillStyle=col;g.fillText(text,x+9,y+16+i*17,box-18);});
+    g.restore();
+  }
   function frameStep(now){
     if(!live)return;
     frame=requestAnimationFrame(frameStep);
     if(now-previous<25||!roster.length||document.hidden)return;
     const dt=Math.min(.12,(now-previous)/1000);
     previous=now;
-    const time=Date.now(),w=surface.clientWidth,h=surface.clientHeight;
+    const time=window.LabReplay?.now()??Date.now(),w=surface.clientWidth,h=surface.clientHeight;
+    const replay=!!window.LabReplay?.active;
+    if(replay&&(time<lastTime||time-lastTime>500)){points.clear();center=null;}
+    lastTime=time;
     if(!w||!h)return;
     const ratio=Math.min(1.75,devicePixelRatio||1);
     for(const canvas of [surface,gl.canvas]){
@@ -151,14 +244,14 @@ const FightCamera=(()=>{
       }
     }
     const fighters=roster.map((p,i)=>{
-      const goal=[p.pos[0],p.pos[1]-65,p.pos[2]];
+      const goal=[p.pos[0],p.pos[1]-(model===7?71:65),p.pos[2]];
       if(!points.has(p.name)){
         const ctx=portrait(p.name).getContext('2d');
         const sample=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data.slice(0,3),v=>v/255);
         points.set(p.name,{xyz:goal,rot:0,shirt:p.team||(i%7)+1,pace:0,step:0,hair:sample(28,21),skin:sample(28,42)});
       }
       const q=points.get(p.name),prev=q.xyz;
-      q.xyz=goal.map((v,j)=>Math.abs(v-prev[j])>5?v:mix(prev[j],v,1-Math.exp(-dt*13)));
+      q.xyz=analysing||replay?goal:goal.map((v,j)=>Math.abs(v-prev[j])>5?v:mix(prev[j],v,1-Math.exp(-dt*13)));
       const step=Math.hypot(q.xyz[0]-prev[0],q.xyz[2]-prev[2]);
       q.step+=step*2.9;
       q.pace=mix(q.pace,Math.min(1,step/(dt*2.8)),.24);
@@ -166,7 +259,7 @@ const FightCamera=(()=>{
       q.hp=p.hp;
       const rival=roster.find(a=>a!==p&&(!p.team||a.team!==p.team));
       const yaw=Number.isFinite(p.yaw)?p.yaw*pi/180:rival?Math.atan2(p.pos[0]-rival.pos[0],rival.pos[2]-p.pos[2]):0;
-      q.rot+=delta(yaw-q.rot)*(1-Math.exp(-dt*18));
+      q.rot+=delta(yaw-q.rot)*(analysing||replay?1:1-Math.exp(-dt*18));
       return q;
     });
     const lead=points.get(tracking);
@@ -190,6 +283,10 @@ const FightCamera=(()=>{
     gl.uniform2f(gl.getUniformLocation(program,'focal'),f/aspect,f);
     draw(terrain,staticSize,dist*.88);
     const vertices=[];
+    if(roster[0]?.kit==='bridge')for(const side of [-1,1]){
+      cube(vertices,(a,b,c)=>[16*side-1+a*3,.004+b*.004,-1+c*3],
+        hex(side===1?'f66e91':'55d4ed'),16);
+    }
     const blocks=roster.find(p=>p.blocks)?.blocks||[];
     for(const [x,y,z,block] of blocks){
       const fluid=block>=89;
@@ -202,6 +299,13 @@ const FightCamera=(()=>{
     draw(movers,vertices.length/6,0);
     const g=surface.getContext('2d');
     g.setTransform(ratio,0,0,ratio,0,0);g.clearRect(0,0,w,h);
+    if(analysing)drawAnalysis(g,fighters,time,w,h,xyz=>{
+      const dot=dir=>dir.reduce((v,n,j)=>v+n*(xyz[j]-eye[j]),0);
+      const depth=dot(forward);
+      if(depth<.15)return null;
+      const scale=h*.5*f/depth;
+      return [w/2+scale*dot(right),h/2-scale*dot(up)];
+    });
     g.font='bold 12px Consolas, monospace';g.textAlign='center';
     hits=[];
     fighters.forEach((q,i)=>{
@@ -229,6 +333,7 @@ const FightCamera=(()=>{
   }
   function start(map,key,rows){
     if(!gl&&!init($('stage')))return false;
+    analysisControl();
     if(model!==map){
       const mesh=build(map);
       gl.bindBuffer(gl.ARRAY_BUFFER,terrain);

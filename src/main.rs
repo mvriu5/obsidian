@@ -45,6 +45,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proxy = auth::Velocity::from_env(&cfg.network, cfg.local_admin)?.map(Arc::new);
     let plugins = plugins::Plugins::load()?;
     let n = Arc::new(cfg.network.clone());
+    // The compression setting cannot change on reload. Prepare these public
+    // registry frames once, before any connection-specific encryption.
+    let registries = Arc::new(configuration_frames(usize::try_from(n.compression).ok())?);
     let key = if n.online_mode {
         Some(Arc::new(auth::Server::new()))
     } else {
@@ -103,14 +106,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let n = n.clone();
                 let key = key.clone();
                 let proxy = proxy.clone();
+                let registries = registries.clone();
                 thread::spawn(move || {
-                    if let Err(e) =
-                        session(stream, index, events, &n, key.as_deref(), proxy.as_deref())
-                        && !matches!(
-                            e.kind(),
-                            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
-                        )
-                    {
+                    if let Err(e) = session(
+                        stream,
+                        index,
+                        events,
+                        &n,
+                        key.as_deref(),
+                        proxy.as_deref(),
+                        &registries,
+                    ) && !matches!(
+                        e.kind(),
+                        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                    ) {
                         eprintln!("Session {index}: {e}")
                     }
                     drop(guard);
@@ -136,6 +145,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Obsidian stopped");
     Ok(())
 }
+fn configuration_frames(threshold: Option<usize>) -> io::Result<Vec<u8>> {
+    let mut frames = Vec::new();
+    for packet in registry::packets() {
+        append_frame(&mut frames, packet, threshold)?;
+    }
+    append_frame(&mut frames, (3, vec![]), threshold)?;
+    Ok(frames)
+}
+
 fn session(
     mut s: TcpStream,
     id: i32,
@@ -143,6 +161,7 @@ fn session(
     n: &Network,
     key: Option<&auth::Server>,
     proxy: Option<&auth::Velocity>,
+    registries: &[u8],
 ) -> io::Result<()> {
     s.set_nonblocking(false)?;
     s.set_nodelay(true)?;
@@ -247,12 +266,14 @@ fn session(
     let mut reader = io::BufReader::new(reader);
     let mut features = vec![1];
     string(&mut features, "minecraft:vanilla");
-    transmit(&mut writer, (13, features), threshold)?;
+    let mut greeting = Vec::with_capacity(96);
+    append_frame(&mut greeting, (13, features), threshold)?;
     let mut packs = vec![1];
     for part in ["minecraft", "core", VERSION] {
         string(&mut packs, part)
     }
-    transmit(&mut writer, (15, packs.clone()), threshold)?;
+    append_frame(&mut greeting, (15, packs.clone()), threshold)?;
+    writer.write_batch(&mut greeting)?;
     let mut configured = false;
     let mut budget = 64;
     loop {
@@ -266,16 +287,8 @@ fn session(
                 if p != packs {
                     return Err(io::Error::other("Vanilla core pack 26.4.1 required"));
                 }
-                let mut pending = Vec::new();
-                for packet in registry::packets() {
-                    append_frame(&mut pending, packet, threshold)?;
-                    if pending.len() >= 32768 {
-                        writer.write_batch(&mut pending)?;
-                        pending.clear();
-                    }
-                }
-                append_frame(&mut pending, (3, vec![]), threshold)?;
-                writer.write_batch(&mut pending)?;
+                // Each writer encrypts in place with its own session state.
+                writer.write_batch(&mut registries.to_vec())?;
                 configured = true;
             }
             3 if configured && p.is_empty() => break,
@@ -362,6 +375,18 @@ fn prepare_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_registry_frames_end_at_configuration_boundary() {
+        for threshold in [None, Some(0), Some(256)] {
+            let bytes = configuration_frames(threshold).unwrap();
+            let mut reference = Vec::new();
+            for packet in registry::packets() {
+                transmit(&mut reference, packet, threshold).unwrap();
+            }
+            transmit(&mut reference, (3, vec![]), threshold).unwrap();
+            assert_eq!(bytes, reference);
+        }
+    }
     #[test]
     fn batch_never_waits_or_reorders() {
         let (tx, rx) = mpsc::channel();

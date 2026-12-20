@@ -3,6 +3,8 @@
 pub mod kits;
 pub mod lobby;
 pub mod maps;
+mod matchmaking;
+pub mod objectives;
 mod party;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -10,14 +12,15 @@ const SECOND: u64 = 20;
 const INVITE: u64 = 30 * SECOND;
 const COUNTDOWN: u64 = 3 * SECOND;
 const LIMIT: u64 = 10 * 60 * SECOND;
-const KITS: &str = "classic | nodebuff | combo | builduhc";
-pub const MAPS: [&str; 6] = [
+const KITS: &str = "classic | nodebuff | combo | builduhc | boxing | sumo | soup | gapple | bedfight | fireballfight | pearlfight | archer | bridge | stickfight";
+pub const MAPS: [&str; 7] = [
     "Citadel",
     "Oasis",
     "Glacier",
     "Highlands",
     "Zenith",
     "Ember",
+    "Dohyo",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,15 +29,50 @@ pub enum Kit {
     NoDebuff,
     Combo,
     BuildUhc,
+    Boxing,
+    Sumo,
+    Soup,
+    Gapple,
+    BedFight,
+    FireballFight,
+    PearlFight,
+    Archer,
+    Bridge,
+    StickFight,
 }
 impl Kit {
-    pub const ALL: [Self; 4] = [Self::Classic, Self::NoDebuff, Self::Combo, Self::BuildUhc];
+    pub const ALL: [Self; 14] = [
+        Self::Classic,
+        Self::NoDebuff,
+        Self::Combo,
+        Self::BuildUhc,
+        Self::Boxing,
+        Self::Sumo,
+        Self::Soup,
+        Self::Gapple,
+        Self::BedFight,
+        Self::FireballFight,
+        Self::PearlFight,
+        Self::Archer,
+        Self::Bridge,
+        Self::StickFight,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Classic => "classic",
             Self::NoDebuff => "nodebuff",
             Self::Combo => "combo",
             Self::BuildUhc => "builduhc",
+            Self::Boxing => "boxing",
+            Self::Sumo => "sumo",
+            Self::Soup => "soup",
+            Self::Gapple => "gapple",
+            Self::BedFight => "bedfight",
+            Self::FireballFight => "fireballfight",
+            Self::PearlFight => "pearlfight",
+            Self::Archer => "archer",
+            Self::Bridge => "bridge",
+            Self::StickFight => "stickfight",
         }
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -62,6 +100,7 @@ pub enum Action {
         ranked: bool,
     },
     Eliminated(i32),
+    Respawn(i32),
 }
 use Action::{End, Message, Start};
 struct Challenge {
@@ -71,11 +110,13 @@ struct Challenge {
     expires: u64,
 }
 struct Entry {
+    since: u64,
     players: Vec<i32>,
     kit: Kit,
     ranked: bool,
 }
 struct Duel {
+    objective: objectives::State,
     players: Vec<i32>,
     alive: Vec<i32>,
     kit: Kit,
@@ -107,6 +148,7 @@ impl Duel {
 
 #[derive(Default)]
 pub struct Practice {
+    search: matchmaking::Search,
     names: BTreeMap<i32, String>,
     waiting: VecDeque<Entry>,
     invites: Vec<Challenge>,
@@ -149,10 +191,13 @@ impl Practice {
             .map(|c| c.from)
     }
     pub fn building(&self, id: i32) -> bool {
-        self.arenas
-            .iter()
-            .flatten()
-            .any(|m| m.kit == Kit::BuildUhc && m.seconds == 0 && m.alive.contains(&id))
+        self.arenas.iter().flatten().any(|m| {
+            matches!(
+                m.kit,
+                Kit::BuildUhc | Kit::BedFight | Kit::FireballFight | Kit::Bridge
+            ) && m.seconds == 0
+                && m.alive.contains(&id)
+        })
     }
     pub fn fighting(&self, id: i32) -> bool {
         self.arenas
@@ -220,20 +265,33 @@ impl Practice {
                 tally[i] += 1
             }
         }
+        if matches!(kit, Kit::Sumo | Kit::StickFight) {
+            return 6;
+        }
+        if kit.objective() {
+            return 3;
+        }
+        tally[6] = 0;
         let most = *tally.iter().max().unwrap();
         let candidates: Vec<_> = if most > 0 {
             (0..MAPS.len()).filter(|&i| tally[i] == most).collect()
         } else {
             match kit {
                 Kit::BuildUhc => vec![3],
-                Kit::Classic => vec![0, 1, 2],
-                Kit::Combo | Kit::NoDebuff => vec![4, 5],
+                Kit::Classic | Kit::Soup | Kit::Archer => vec![0, 1, 2],
+                Kit::Sumo | Kit::StickFight | Kit::Bridge | Kit::BedFight | Kit::FireballFight => {
+                    unreachable!()
+                }
+                Kit::Boxing | Kit::Gapple | Kit::Combo | Kit::NoDebuff | Kit::PearlFight => {
+                    vec![4, 5]
+                }
             }
         };
         candidates[RandomState::new().hash_one(players) as usize % candidates.len()]
     }
     fn start(&mut self, arena: usize, entry: Entry, teams: bool, now: u64, out: &mut Vec<Action>) {
         let Entry {
+            since: _,
             players,
             kit,
             ranked,
@@ -247,6 +305,7 @@ impl Practice {
             self.arenas.push(None)
         }
         self.arenas[arena] = Some(Duel {
+            objective: objectives::State::default(),
             players: players.clone(),
             alive: players.clone(),
             kit,
@@ -279,14 +338,9 @@ impl Practice {
     }
     fn pair(&mut self, now: u64, out: &mut Vec<Action>) {
         while let Some(arena) = self.free() {
-            let mut first = [None; 16];
-            let matched = self.waiting.iter().enumerate().find_map(|(i, e)| {
-                let key = e.kit as usize
-                    + 4 * usize::from(e.ranked)
-                    + 8 * usize::from(e.players.len() == 2);
-                first[key].replace(i).map(|j| (j, i))
-            });
-            let Some((a, b)) = matched else { break };
+            let Some((a, b)) = self.search.select(&self.waiting, now) else {
+                break;
+            };
             let right = self.waiting.remove(b).unwrap();
             let mut left = self.waiting.remove(a).unwrap();
             left.players = left
@@ -342,6 +396,7 @@ impl Practice {
         }
         match words.as_slice() {
             ["practice"] | ["practice", "help"] => {
+                out.push(reply("/obsidian queue status | /obsidian queue ping <ms> | /obsidian queue region <Name|any>"));
                 out.push(reply("/obsidian ranked [kit] | /obsidian party | /obsidian vote <Karte> | /obsidian rematch"));
                 out.push(reply(
                     "/obsidian queue [kit] | /obsidian duel <Name> [kit] | /obsidian kits",
@@ -353,7 +408,7 @@ impl Practice {
             ["kits"] => out.push(reply(KITS)),
             ["leave"] => {
                 if self.arena(actor).is_some() {
-                    out.extend(self.death(actor));
+                    out.extend(self.finish(actor, false));
                 } else {
                     let text = if self.queued(actor) {
                         "Warteschlange verlassen."
@@ -383,6 +438,13 @@ impl Practice {
             }
             ["vote"] => out.push(reply(&MAPS.join(" | "))),
             ["party", sub @ ..] => self.party(actor, sub, players, now, &mut out),
+            ["queue", "status"] => out.push(Message(actor, self.status(actor, now))),
+            ["queue", key @ ("ping" | "region"), value] => {
+                out.push(Message(actor, self.search.filter(actor, key, value)));
+                if self.queued(actor) {
+                    self.pair(now, &mut out)
+                }
+            }
             ["queue"] | ["queue", _] | ["duel", _] | ["duel", _, _] => {
                 let queue = words[0] == "queue";
                 let Some(kit) = Kit::parse(
@@ -399,6 +461,7 @@ impl Practice {
                 } else if queue {
                     self.clear(actor, &mut out);
                     self.waiting.push_back(Entry {
+                        since: now,
                         players: vec![actor],
                         kit,
                         ranked,
@@ -464,6 +527,7 @@ impl Practice {
                         self.start(
                             arena,
                             Entry {
+                                since: now,
                                 players: vec![c.from, actor],
                                 kit: c.kit,
                                 ranked: false,
@@ -491,6 +555,7 @@ impl Practice {
             let Some(m) = slot else { continue };
             if now.saturating_sub(m.start) >= LIMIT {
                 out.push(m.end(arena, None));
+                self.search.wake();
                 for &p in &m.players {
                     out.push(Message(p, "Zeitlimit erreicht. Unentschieden.".into()))
                 }
@@ -512,7 +577,9 @@ impl Practice {
                 }
             }
         }
-        self.pair(now, &mut out);
+        if self.search.due(now) {
+            self.pair(now, &mut out)
+        }
         out
     }
     fn finish(&mut self, id: i32, offline: bool) -> Vec<Action> {
@@ -535,13 +602,28 @@ impl Practice {
             }
             return out;
         }
-        out.push(m.end(arena, Some(winner)));
-        if !offline && let [a, b] = m.players[..] {
+        out.extend(self.complete(arena, winner, offline.then_some(id)));
+        out
+    }
+    fn complete(&mut self, arena: usize, winner: i32, absent: Option<i32>) -> Vec<Action> {
+        let m = self.arenas[arena].take().unwrap();
+        let team = m.side(winner);
+        let mut out = vec![m.end(arena, Some(winner))];
+        self.search.wake();
+        if absent.is_none()
+            && m.ranked
+            && let [a, b] = m.players[..]
+        {
+            self.search.remember(a, b)
+        }
+        if absent.is_none()
+            && let [a, b] = m.players[..]
+        {
             self.last.insert(a, (b, m.kit));
             self.last.insert(b, (a, m.kit));
         }
         for &p in &m.players {
-            if offline && p == id {
+            if absent == Some(p) {
                 continue;
             }
             out.push(Message(
@@ -553,16 +635,19 @@ impl Practice {
                 },
             ))
         }
-        self.arenas[arena] = None;
         out
     }
     pub fn death(&mut self, id: i32) -> Vec<Action> {
+        if self.respawns(id) {
+            return vec![Action::Respawn(id)];
+        }
         self.finish(id, false)
     }
     pub fn disconnect(&mut self, id: i32) -> Vec<Action> {
         let mut out = self.finish(id, true);
         self.leave_party(id, &mut out);
         self.names.remove(&id);
+        self.search.forget(id);
         self.votes.remove(&id);
         self.last.retain(|&p, (other, _)| p != id && *other != id);
         out

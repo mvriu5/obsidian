@@ -1,4 +1,4 @@
-//! Coordinates are relative to the centre block. All six playing surfaces
+//! Coordinates are relative to the centre block. The six walled playing surfaces
 //! have normal friction, clear lines of sight and identical opposing halves.
 use std::collections::BTreeMap;
 
@@ -20,6 +20,10 @@ fn margin(index: usize, x: i32, z: i32) -> i32 {
 }
 
 pub fn interior(index: usize, x: i32, z: i32) -> bool {
+    // Let players actually fall off the ring before the host ends the round.
+    if index == 6 {
+        return x.unsigned_abs() <= 16 && z.unsigned_abs() <= 16;
+    }
     index < 6
         && x.unsigned_abs() < 32
         && z.unsigned_abs() < 32
@@ -390,6 +394,181 @@ fn ember(plan: &mut Plan, x: i32, z: i32, d: i32) {
     }
 }
 
+/// A player's feet can still overlap the last edge block. Allow that overlap
+/// and normal jumps. A fall or a clean launch beyond the rim ends the round.
+pub fn sumo_out([x, y, z]: [f64; 3]) -> bool {
+    y < 70.95 || (x - 0.5).hypot(z - 0.5) > 8.5
+}
+
+fn dohyo(plan: &mut Plan, x: i32, z: i32, _: i32) {
+    let r2 = x * x + z * z;
+    if r2 <= 52 {
+        let surface = match r2 {
+            42.. => "smooth_quartz",
+            34.. => "dark_oak_log",
+            _ if x == 2 && z <= 1 => "white_wool",
+            _ if x == 4 && z == 0 => "gold_block",
+            _ => "oak_planks",
+        };
+        plan.insert([x, 70, z], surface);
+        plan.insert(
+            [x, 69, z],
+            if r2 >= 42 {
+                "gold_block"
+            } else {
+                "dark_oak_log"
+            },
+        );
+        if r2 <= 36 {
+            plan.insert([x, 68, z], "polished_blackstone_bricks");
+        }
+    }
+    // A dark recessed basin creates a clear visual drop below the ring.
+    if x.max(z) <= 19 {
+        plan.insert(
+            [x, 64, z],
+            if (85..=98).contains(&r2) {
+                "cyan_stained_glass"
+            } else {
+                "obsidian"
+            },
+        );
+    }
+    // North and south viewing decks and timber gates.
+    if (11..=15).contains(&z) && x <= 9 {
+        for y in 65..=72 {
+            plan.insert(
+                [x, y, z],
+                match y {
+                    72 => "dark_oak_log",
+                    71 if x % 4 == 0 => "ochre_froglight",
+                    70 => "copper_block",
+                    _ => "deepslate_tiles",
+                },
+            );
+        }
+    }
+    if z == 14 {
+        if x == 5 {
+            for y in 73..=81 {
+                plan.insert(
+                    [x, y, z],
+                    if y <= 74 {
+                        "polished_blackstone_bricks"
+                    } else {
+                        "polished_granite"
+                    },
+                );
+            }
+        }
+        if x <= 6 {
+            plan.insert([x, 79, z], "polished_granite");
+        }
+        if x <= 8 {
+            plan.insert([x, 81, z], "polished_granite");
+            plan.insert([x, 82 + i32::from(x >= 7), z], "dark_oak_log");
+        }
+        if x == 3 {
+            plan.insert([x, 78, z], "ochre_froglight");
+        }
+    }
+    // Mirrored flowering trees stand outside the knockback area.
+    let distance = (x - 14).abs() + (z - 6).abs();
+    if distance <= 3 {
+        for y in 65..=69 {
+            plan.insert([x, y, z], if y == 69 { "moss_block" } else { "andesite" });
+        }
+        if distance == 0 {
+            for y in 70..=76 {
+                plan.insert([x, y, z], "dark_oak_log");
+            }
+        }
+        for y in 75i32..=79 {
+            if distance + (y - 77).abs() <= 3 {
+                plan.insert(
+                    [x, y, z],
+                    if y == 77 && distance == 1 {
+                        "pearlescent_froglight"
+                    } else {
+                        "cherry_leaves"
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// Highlands has multiple objectives, each with its own immutable template.
+pub fn build_for(index: usize, kit: super::Kit) -> Vec<(Cell, Material)> {
+    use super::Kit;
+    let base = build(index);
+    if index != 3 || !matches!(kit, Kit::BedFight | Kit::FireballFight | Kit::Bridge) {
+        return base;
+    }
+    let bridge = kit == Kit::Bridge;
+    let mut plan: Plan = base.into_iter().collect();
+    if bridge {
+        // The flats beneath the span are one block lower. The match host
+        // handles falls there, so all maps can share the same world type.
+        plan.retain(|&[x, _, z], _| {
+            !interior(3, x, z) || (x.abs() >= 9 && x.abs() <= 21 && z.abs() <= 5)
+        });
+        for x in -8..=8 {
+            for z in -1..=1 {
+                let tile = if x == 0 {
+                    "sea_lantern"
+                } else if z == 0 {
+                    "oak_planks"
+                } else {
+                    "dark_oak_log"
+                };
+                plan.insert([x, 64, z], tile);
+            }
+        }
+    }
+    for sign in [-1, 1] {
+        let tone = if sign < 0 {
+            "warped_planks"
+        } else {
+            "polished_granite"
+        };
+        let accent = if sign < 0 {
+            "cyan_stained_glass"
+        } else {
+            "pink_wool"
+        };
+        for dx in -2i32..=2 {
+            for z in -2i32..=2 {
+                let edge = dx.abs().max(z.abs());
+                let tile = match edge {
+                    2 => tone,
+                    1 if !bridge => "smooth_quartz",
+                    _ => "gold_block",
+                };
+                plan.insert([sign * (16 + dx), 64, z], tile);
+            }
+        }
+        for z in [-3, 3] {
+            for y in 65..=70 {
+                let material = match y {
+                    65 | 69 => "polished_blackstone_bricks",
+                    68 => "ochre_froglight",
+                    _ => tone,
+                };
+                plan.insert([sign * 18, y, z], material);
+            }
+        }
+        for z in -4..=4 {
+            plan.insert([sign * 18, 70, z], tone);
+            plan.insert([sign * 18, 71, z], accent);
+        }
+        if !bridge {
+            plan.insert([sign * 16, 65, 0], "pink_wool");
+        }
+    }
+    plan.into_iter().collect()
+}
+
 /// Build one immutable template. Invalid indices have no corresponding arena.
 pub fn build(index: usize) -> Vec<(Cell, Material)> {
     let detail: fn(&mut Plan, i32, i32, i32) = match index {
@@ -399,13 +578,14 @@ pub fn build(index: usize) -> Vec<(Cell, Material)> {
         3 => highlands,
         4 => zenith,
         5 => ember,
+        6 => dohyo,
         _ => return Vec::new(),
     };
     let mut quadrant = Plan::new();
     for x in 0..=36 {
         for z in 0..=30 {
             let d = margin(index, x, z);
-            if d >= 0 {
+            if index != 6 && d >= 0 {
                 quadrant.insert([x, 64, z], paving(index, x, z, d));
             }
             detail(&mut quadrant, x, z, d);
@@ -430,6 +610,55 @@ pub fn build(index: usize) -> Vec<(Cell, Material)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn objective_templates_keep_spawns_clear_and_separate() {
+        use crate::Kit;
+        let bridge: Plan = build_for(3, Kit::Bridge).into_iter().collect();
+        let beds: Plan = build_for(3, Kit::BedFight).into_iter().collect();
+        assert_eq!(build_for(3, Kit::BuildUhc), build(3));
+        for x in -8..=8 {
+            for z in -17..=17 {
+                assert_eq!(bridge.contains_key(&[x, 64, z]), (-1..=1).contains(&z));
+            }
+        }
+        for sign in [-1, 1] {
+            for plan in [&beds, &bridge] {
+                assert!(plan.contains_key(&[sign * 10, 64, 0]));
+                assert!(!plan.contains_key(&[sign * 10, 65, 0]));
+            }
+            assert_eq!(beds[&[sign * 16, 65, 0]], "pink_wool");
+            for x in 15..=17 {
+                for z in -1..=1 {
+                    assert_eq!(bridge[&[x * sign, 64, z]], "gold_block");
+                    assert!(!bridge.contains_key(&[x * sign, 65, z]));
+                }
+            }
+        }
+    }
+    #[test]
+    fn dohyo_is_open_and_has_a_clear_drop() {
+        let blocks = build(6);
+        let plan: Plan = blocks.iter().copied().collect();
+        assert_eq!(plan.len(), blocks.len());
+        for (&[x, y, z], name) in &plan {
+            assert_eq!(plan.get(&[-x, y, z]), Some(name));
+            assert_eq!(plan.get(&[x, y, -z]), Some(name));
+            if x * x + z * z <= 52 {
+                assert!(y <= 70);
+                assert!(!sumo_out([x as f64 + 0.5, 71., z as f64 + 0.5]));
+            } else if x.abs().max(z.abs()) <= 10 {
+                assert_eq!(y, 64);
+            }
+        }
+        for x in -7..=7 {
+            assert!(plan.contains_key(&[x, 70, 0]));
+        }
+        assert!(plan.contains_key(&[0, 72, -13]));
+        assert!(interior(6, 9, 0));
+        assert!(sumo_out([8., 70.9, 0.5]));
+        assert!(sumo_out([9.1, 72., 0.5]));
+        assert!(!sumo_out([7.9, 72., 0.5]));
+    }
     #[test]
     fn symmetric_open_floor_with_complete_walls() {
         for index in 0..6 {

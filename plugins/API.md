@@ -30,8 +30,22 @@ Jedes Modul exportiert `obsidian_event(kind, actor, target, value) -> i32`. Alle
 | 18 | Practice-Duell beginnt | actor = Teilnehmer, target = Arena-Index, value = Kit-Index | 0 |
 | 19 | Practice-Duell endet | actor = Teilnehmer, target = Gewinner-ID oder 0 ohne Sieger, value = 1 für Ranked und 0 für Unranked | 0 |
 | 20 | Zuschauer tritt bei | actor = Zuschauer, target = beobachteter Spieler, value = Arena-Index | 0 |
+| 21 | Instanz bereit | actor = Spieler, target = 0, value = 1 bei Void-Terrain, sonst 0 | 0 |
+| 22 | Linksklick auf die persönliche Figur | actor = Spieler, target = ID der Figur, value = 0 | 0 |
 
-Die Ereignisse 18 bis 20 sind Benachrichtigungen. Das Modul erhält 18 und 19 pro Teilnehmer. Ein Sieg liegt vor, wenn bei 19 die Gewinner-ID mit `actor` übereinstimmt. Die Arena-Indizes beginnen bei 0. Die Kits 0 bis 3 heißen `classic`, `nodebuff`, `combo` und `builduhc`. Während dieser drei Aufrufe akzeptiert `ui` nur die Anzeigearten 1 bis 5 für den jeweiligen `actor`. Rückgabeflags ändern weder Matchablauf noch Ergebnis.
+Die Ereignisse 18 bis 22 sind Benachrichtigungen. Das Modul erhält 18 und 19 pro Teilnehmer. Ein Sieg liegt vor, wenn bei 19 die Gewinner-ID mit `actor` übereinstimmt. Die Arena-Indizes 0 bis 6 stehen für Citadel, Oasis, Glacier, Highlands, Zenith, Ember und Dohyo. Dohyo ist für Sumo reserviert. Während 18 bis 20 akzeptiert `ui` nur die Anzeigearten 1 bis 5 sowie 10 und 11 für den jeweiligen `actor`. Rückgabeflags ändern weder Matchablauf noch Ergebnis.
+
+| Index | Kit | Index | Kit |
+|---|---|---|---|
+| 0 | `classic` | 7 | `gapple` |
+| 1 | `nodebuff` | 8 | `bedfight` |
+| 2 | `combo` | 9 | `fireballfight` |
+| 3 | `builduhc` | 10 | `pearlfight` |
+| 4 | `boxing` | 11 | `archer` |
+| 5 | `sumo` | 12 | `bridge` |
+| 6 | `soup` | 13 | `stickfight` |
+
+Ereignis 21 folgt, sobald eine Verbindung bereit ist, die Instanz wechselt oder die Plugins neu geladen wurden. Instanzname und Spielerzahl beziehen sich auf die letzte Momentaufnahme des Serverticks. Während Ereignis 1 ist der neue Spieler noch nicht darin enthalten. Ereignis 22 setzt eine sichtbare Figur, freie Sichtlinie und höchstens 3,5 Blöcke Abstand voraus.
 
 ## Importe aus dem Modul obsidian
 
@@ -41,15 +55,26 @@ Alle Funktionsargumente und Rückgaben sind `i32`. Textfunktionen verwenden den 
 |---|---|
 | `register(ptr,len,token,admin)` | Nur während der WASM-Startfunktion. Registriert einen Unterbefehl von `/obsidian`. admin ≠ 0 erfordert Adminrechte. 1 bei Erfolg, sonst 0. |
 | `is_admin()` | 1 bei einem Administrator während des eigenen Befehls, sonst 0. |
+| `has_permission(ptr,len)` | Liest die Regel `perm_<name>` aus der TOML-Datei des Moduls. Der Name hat 1 bis 27 Zeichen aus `a-z`, `0-9` und `_`. Wert 1 erlaubt Operatoren, 2 alle Spieler. Andere oder fehlende Werte verweigern den Zugriff. Liefert 1 bei Erlaubnis. Das Modul prüft das Ergebnis selbst. |
+| `world_name(ptr,capacity)` | Schreibt den Namen der Instanz von `actor` und liefert die Bytezahl. Bei fehlender Instanz, zu kleinem Puffer oder Speicherfehler kommt −1 zurück. |
+| `world_population()` | Anzahl nicht versteckter Spieler in der Instanz von `actor`, sonst −1 bei fehlender Instanz. |
 | `practice_name(category,index,ptr,capacity)` | Kopiert den Arena-Namen (Kategorie 0) oder Kit-Namen (Kategorie 1) als UTF-8. Liefert die Bytezahl oder −1 bei ungültiger Kategorie, ungültigem Index, unzureichendem Platz oder Speicherfehler. |
 | `args(ptr,capacity)` | Kopiert Befehlsargumente ohne Befehlsnamen oder den Chattext. Gibt die Bytezahl zurück, bei Platzmangel oder Fehler −1. |
 | `after(delay,token)` | Einmaliger Timer für denselben actor nach 1 bis 72.000 Ticks. 1 bei Erfolg. Beim Verlassen verfallen die Timer des Spielers. |
+| `every(period,token)` | Wiederholt Ereignis 11 im Abstand von 1 bis 72.000 Ticks. Der erste Aufruf erfolgt nach einem Intervall. Liefert 1 bei Erfolg, sonst 0, etwa bei schon belegtem Token desselben Spielers. |
+| `cancel_timer(token)` | Entfernt alle Timer des aktuellen Spielers mit diesem Token und liefert ihre Anzahl. Auch im Timer selbst verwendbar. Timer bleiben bei Instanzwechsel aktiv und werden bei Verbindungsende automatisch entfernt. |
 | `config(ptr,len,fallback)` | Liest eine Ganzzahl aus der optionalen Datei `<Modulname>.toml`. |
 | `get(ptr,len,fallback)` | Liest eine gespeicherte Ganzzahl aus dem eigenen Datenbestand. |
 | `put(ptr,len,value)` | Setzt eine Ganzzahl. 1 bei Erfolg. Die Laufzeit speichert Änderungen alle 100 Tick-Ereignisse in `<Modulname>.data.json`. |
 | `ui(kind,ptr,len)` | Stellt einen Effekt für actor in die Warteschlange. 1 bestätigt die Aufnahme. Der Server prüft den Inhalt beim Anwenden. |
 
 Die IDs für `ui` sind 1 für Chat, 2 für Aktionsleiste, 3 für Titel, 4 für Seitenleiste und 5 für Bossleiste. 6 öffnet eine GUI mit `Titel|item|item`, 7 vergibt `item|Name`, 8 vergibt Erfahrungspunkte als Dezimalzahl. 9 zeigt eine statische Figur mit `Name|x|y|z`. Ein leerer Text bei 9 entfernt sie.
+
+Art 10 setzt die persönliche Tab-Anzeige mit `Kopfzeile|Fußzeile`. Art 11 zeigt ein zum Betrachter ausgerichtetes Hologramm mit `Text|x|y|z`. Ein leerer Text entfernt jeweils die Anzeige. Jeder Spieler sieht höchstens eine Plugin-Figur und ein Plugin-Hologramm. Mehrere Module teilen sich diese Plätze. Die Koordinaten müssen innerhalb der aktuellen Welt liegen.
+
+## Persönliche Anzeige mit Timer
+
+Kopiere [guide.wat.example](guide.wat.example) nach `plugins/guide.wat` und setze in `plugins/guide.wat.toml` die Zeile `perm_guide = 1`. Lade die Plugins neu. Auf flachem Terrain sehen Operatoren bei X 2, Y 64, Z 2 eine Figur mit einem Hologramm. Ein Timer zeigt einmal pro Sekunde die aktuelle Instanz in der Aktionsleiste. Ein Linksklick auf die Figur stoppt den Timer und zeigt einen Hinweis in der Tab-Liste. Passe die Positionen an die Welt an. Das Beispiel bleibt standardmäßig inaktiv.
 
 ## Arena beim Zuschauen einblenden
 

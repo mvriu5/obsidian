@@ -303,7 +303,7 @@ impl Player {
         self.send_hearts();
     }
     pub(super) fn splash(&mut self, item: Item, now: u64, strength: f32) {
-        if !strength.is_finite() || strength <= 0. {
+        if self.dead || self.hp <= 0. || !strength.is_finite() || strength <= 0. {
             return;
         }
         let scale = strength.min(1.);
@@ -359,6 +359,23 @@ impl Player {
             }
         }
     }
+    /// Soup PvP replaces one stew with its bowl immediately. Keep this
+    /// separate from ordinary hunger-based eating outside a running match.
+    fn quick_soup(&mut self, h: i32, others: &mut [Player]) -> bool {
+        if self.dead
+            || self.hp <= 0.
+            || self.hp >= 20.
+            || self.inventory.held(h).item != Item::MushroomStew
+            || !self.inventory.replace_hand(h, Stack::new(Item::Bowl, 1))
+        {
+            return false;
+        }
+        self.hp = (self.hp + 7.).min(20.);
+        self.item_sound(others, Sound::Burp);
+        self.emit(self.vitals());
+        true
+    }
+
     fn use_held(&mut self, h: i32, now: u64, rt: &mut Runtime, others: &mut [Player]) -> bool {
         if self.items.active.is_some() {
             return false;
@@ -366,6 +383,15 @@ impl Player {
         let stack = self.inventory.held(h);
         let item = stack.item;
         match item {
+            Item::MushroomStew
+                if rt.practice.kit(self.id) == Some(obsidian_practice::Kit::Soup)
+                    && rt.practice.fighting(self.id) =>
+            {
+                if !self.quick_soup(h, others) {
+                    self.emit(self.use_flags());
+                }
+                return true;
+            }
             Item::Bow if !self.inventory.has_arrow() => {
                 self.emit(self.use_flags());
                 return true;
@@ -411,6 +437,20 @@ impl Player {
                                 self.item_sound(others, Sound::Break)
                             }
                         }
+                    }
+                }
+            }
+            _ if item.name() == "fire_charge"
+                && rt.practice.kit(self.id) == Some(obsidian_practice::Kit::FireballFight)
+                && rt.practice.fighting(self.id) =>
+            {
+                if now >= self.items.next_throw && !stack.is_empty() {
+                    let before = rt.events.len();
+                    self.launch(Stack::new(item, 1), 1., rt, now);
+                    if rt.events.len() > before {
+                        self.inventory.consume(h, 1);
+                        self.items.next_throw = now + 750;
+                        self.item_sound(others, Sound::Pearl);
                     }
                 }
             }
@@ -614,6 +654,7 @@ impl Player {
                                 || matches!(
                                     held,
                                     Item::Cobblestone
+                                        | Item::WhiteWool
                                         | Item::OakPlanks
                                         | Item::Stone
                                         | Item::Obsidian
@@ -647,6 +688,25 @@ impl Player {
                     )? {
                         self.batch(change.reply);
                         self.broadcast(others, change.broadcast);
+                        // Only accept a fully decoded mining request after the normal
+                        // build, plugin, distance and line-of-sight checks.
+                        if allowed
+                            && kind == 41
+                            && op == 0
+                            && matches!(clicked, [-16 | 16, 65, 0])
+                            && matches!(
+                                rt.practice.kit(self.id),
+                                Some(
+                                    obsidian_practice::Kit::BedFight
+                                        | obsidian_practice::Kit::FireballFight
+                                )
+                            )
+                            && rt.blocks.reachable(&self.world, self.pos, clicked)
+                            && practice::bed_hit(self, rt, clicked)
+                        {
+                            rt.blocks.cancel(self.id);
+                            self.item_sound(others, Sound::StoneBreak);
+                        }
                         if table {
                             let frames = self.inventory.open_workbench();
                             if self.inventory.is_open() {
@@ -960,6 +1020,42 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_splashes_do_not_revive_a_defeated_player() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+        let mut p = Player::new(1, [0; 16], "Potion".into(), tx, [0., 65., 0.]);
+        p.hp = 8.;
+        p.splash(Item::SplashHealing, 0, 0.5);
+        assert_eq!(p.hp, 12.);
+        p.splash(Item::SplashHealing, 50, f32::NAN);
+        assert_eq!(p.hp, 12.);
+        p.dead = true;
+        p.hp = 0.;
+        p.splash(Item::SplashHealing, 100, 1.);
+        p.splash(Item::SplashSpeed, 100, 1.);
+        assert_eq!(p.hp, 0.);
+        assert_eq!(p.items.swift, 0);
+    }
+    #[test]
+    fn soup_heals_once_and_leaves_a_bowl_without_changing_hunger() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+        let mut p = Player::new(1, [0; 16], "Soup".into(), tx, [0., 65., 0.]);
+        let stew = Stack::new(Item::MushroomStew, 1);
+        p.inventory.replace_hand(0, stew);
+        assert!(!p.quick_soup(0, &mut []));
+        assert_eq!(p.inventory.held(0), stew);
+        p.items.food = 12;
+        p.hp = 8.;
+        assert!(p.quick_soup(0, &mut []));
+        assert!(!p.quick_soup(0, &mut []));
+        assert_eq!(p.hp, 15.);
+        assert_eq!(p.inventory.held(0), Stack::new(Item::Bowl, 1));
+        p.inventory.replace_hand(1, stew);
+        assert!(p.quick_soup(1, &mut []));
+        assert_eq!(p.hp, 20.);
+        assert_eq!(p.items.food, 12);
+        assert_eq!(p.inventory.held(1), Stack::new(Item::Bowl, 1));
+    }
     #[test]
     fn build_uhc_heals_only_from_items() {
         let (tx, _rx) = std::sync::mpsc::sync_channel(64);

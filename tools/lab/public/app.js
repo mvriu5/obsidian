@@ -1,7 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const modes={fight:'Kämpfen',approach:'Annähern',passive:'Passiv'};
-const kits={classic:'Classic',nodebuff:'NoDebuff',combo:'Combo',builduhc:'BuildUHC'};
+const automaticKits={classic:'Classic',nodebuff:'NoDebuff',combo:'Combo',builduhc:'BuildUHC',boxing:'Boxing',sumo:'Sumo',soup:'Soup',gapple:'Gapple'};
+const kits={...automaticKits,bedfight:'BedFight',fireballfight:'FireballFight',pearlfight:'PearlFight',archer:'Archer',bridge:'Bridge',stickfight:'StickFight'};
 const demo=['#demo','#demo-map','#demo-camera'].includes(location.hash);
 let camera=false,viewDemo=location.hash==='#demo-camera';
 const add=$('add').elements, config=$('configure').elements, run=$('run').elements, cmd=$('command').elements;
@@ -12,11 +13,12 @@ function example(){
   const time=(Date.now()-born)/1000;
   const players=names.map((name,i)=>{
     const pair=Math.floor(i/2),live=i<18,side=i%2?1:-1;
+    const kit=Object.keys(kits)[pair%8],sumo=kit==='sumo'&&atlas.length>=8;
     const status=live?'Kampf':i<22?'Warteschlange':'Lobby';
-    return {name,mode:'fight',kit:i>=22?'':Object.keys(kits)[pair%4],status,activity:live?['Angriff','Goldapfel','Verfolgt Gegner','Trank'][i%4]:status,
-      team:live?side===1?1:2:0,arena:live?'A'+(pair+1):null,map:live?atlas[1+pair%6].name:atlas[0].name,
+    return {name,mode:'fight',kit:i>=22?'':kit,status,activity:live?['Angriff','Goldapfel','Verfolgt Gegner','Trank'][i%4]:status,
+      team:live?side===1?1:2:0,arena:live?'A'+(pair+1):null,map:live?atlas[sumo?7:1+pair%6].name:atlas[0].name,
       opponent:live?names[i^1]:'',started:born-1000*(pair+6),hp:live?4+((i*7)%17):20,
-      pos:live?[side*(2.1+Math.sin(time+pair)*.83),65,Math.cos(time+pair)*1.5]:[i-22,92,-17],actionAt:live?Date.now()-((Date.now()-born+i*400)%800):0,attacks:live?10+i:0};
+      pos:live?[side*(2.1+Math.sin(time+pair)*.83),sumo?71:65,Math.cos(time+pair)*1.5]:[i-22,92,-17],actionAt:live?Date.now()-((Date.now()-born+i*400)%800):0,attacks:live?10+i:0};
   });
   return {players,guests:[],serverReady:false,port:25566,connected:24,metrics:{players:24,tps:19.98,mspt:3.74,memoryMiB:168},events:[{time:new Date(born),text:'Beispielansicht · Alle Daten sind fiktiv.'}]};
 }
@@ -28,9 +30,17 @@ function options(select,entries){
   select.replaceChildren(...Object.entries(entries).map(([v,t])=>new Option(t,v)));
   if(Object.hasOwn(entries,old))select.value=old;
 }
-for(const f of [add,config]) options(f.mode,modes);
-for(const f of [run,cmd]) options(f.kit,kits);
-let state={players:[],guests:[],metrics:{},events:[]},connected=false,busy=false,paused=false;
+for(const f of [add,config,run]){
+  if(f.mode) options(f.mode,modes);
+  const label=node('label','Simulierter Ping'),select=node('select');
+  select.name='ping';
+  options(select,{0:'Aus',10:'10 ms',30:'30 ms',60:'60 ms',100:'100 ms',150:'150 ms','-1':'Gemischt · 10–150 ms'});
+  label.append(select);
+  f[0].form.insertBefore(label,f[0].form.querySelector('button'));
+}
+options(run.kit,automaticKits);
+options(cmd.kit,kits);
+let state={connected:0,players:[],guests:[],metrics:{},events:[]},connected=false,busy=false,paused=false;
 let selected='',mapIndex=0,arena='',grid=location.hash==='#demo',topView=false,zoom=1,pan={x:0,y:0},hits=[],groups=new Map();
 let timer,revision=0,lastRun='',lastMatches=0;
 function notice(text){
@@ -38,7 +48,7 @@ function notice(text){
   $('toast').textContent=text;$('toast').hidden=false;
   clearTimeout(timer); timer=setTimeout(()=>$('toast').hidden=true,3600);
 }
-function ready(){return connected && state.serverReady && !demo;}
+function ready(){return connected && state.serverReady && !demo && !LabReplay.active;}
 function controls(){
   const running=state.run?.running;
   $('connection').textContent=demo?'Beispieldaten':ready()?'Verbunden':connected?'Wartet auf Server':'Offline';
@@ -53,6 +63,11 @@ function controls(){
   for(const b of modal.querySelectorAll('button:not(#close)')) b.disabled=busy||!ready()||running;
   if(state.players.length || state.metrics.players>0) $('start').disabled=true;
   if(modal.open&&!$('run').hidden)hint();
+  if(LabReplay.active){
+    $('connection').textContent='Replay';
+    $('connection').className='demo';
+    for(const id of ['copy','clear','stop','addOpen','runOpen'])$(id).hidden=true;
+  }
 }
 const glyphs=[
 'M3 4h11v10H3z M6 9h1m3 0h1M15 7h5v10H8v-2',
@@ -143,7 +158,7 @@ function world(){
         card.onclick=()=>{selected='';focus(modelIndex(groups.get(id)[0]),id,true);};
         box.append(card);
       }
-      const elapsed=Math.max(0,Math.floor((Date.now()-p.started)/1000));
+      const elapsed=Math.max(0,Math.floor((LabReplay.now()-p.started)/1000));
       card.children[1].replaceChildren(node('strong',p.map+' · '+id),node('small',p.status==='Countdown'?'Start …':(kits[p.kit]||'')+' '+elapsed+'s'));
       const sides=card.children[2];
       sides.replaceChildren();
@@ -207,6 +222,7 @@ function details(p){
   if(p.hp!=null) line.append(node('strong',Math.ceil(p.hp)+' ♥','hp'));
   box.append(line);
   if(p.pos) box.append(node('small','XYZ  '+p.pos.map(Math.round).join(' / ')+'  ·  '+(p.external?'Java-Client':p.attacks+' Angriffe')));
+  if(!p.external)box.append(node('small','Ping '+(p.ping||0)+' ms · Reichweite '+(p.reach==null?'–':p.reach.toFixed(2)+' Blöcke')));
   return box;
 }
 function roster(){
@@ -242,7 +258,7 @@ function roster(){
   if(!p) {selected='';return;}
   if(ins.dataset.subject===p.name && ins.firstChild){ins.firstChild.replaceWith(details(p));const ctrl=ins.querySelector('.link');if(ctrl)ctrl.disabled=!ready()||busy;return;}
   ins.dataset.subject=p.name;ins.replaceChildren(details(p));
-  if(!demo&&!p.external&&!state.run?.running){
+  if(!demo&&!LabReplay.active&&!p.external&&!state.run?.running){
     const b=node('button','Spieler steuern →','link');b.disabled=!ready()||busy;
     b.onclick=()=>openControls(p);ins.append(b);
   }
@@ -350,14 +366,20 @@ function scenario(){
 function hint(){
   $('scenarioHint').textContent=state.players.length||state.metrics.players>0?
     'Vor dem Start alle Testspieler trennen und die Testinstanz verlassen.':{
-      rotation:'Wechselt das Kit nach jeder Runde. Vier Runden decken alle Kits ab.',
+      rotation:'Wechselt das Kit nach jeder Runde. '+run.kit.options.length+' Runden decken alle verfügbaren Kits ab.',
       ranked:'Prüft die Elo beider Gegner nach jeder Begegnung.',
       party:'Je vier Spieler bilden zwei Teams. Geprüft werden Paarung und Ergebnis.',
       disconnect:'Prüft Aufgabe, Wiederanmeldung und Inventar.',
       builduhc:'Prüft Blockplatzierung. Für den Arena-Reset mindestens zwei Runden wählen.'
     }[run.scenario.value];
 }
-$('runOpen').onclick=()=>{scenario();openPanel('run','Testserie planen');};
+$('runOpen').onclick=()=>{
+  const enabled=state.autoKits||Object.keys(automaticKits);
+  options(run.kit,Object.fromEntries(enabled.map(k=>[k,kits[k]||k])));
+  if(!run.limit.dataset.edited)run.limit.value=String(enabled.length);
+  scenario();openPanel('run','Testserie planen');
+};
+run.limit.oninput=()=>{run.limit.dataset.edited='1';};
 run.scenario.onchange=scenario;
 function playerMenu(p){
   $('identity').replaceChildren(details(p));
@@ -380,19 +402,20 @@ function fields(){
 }
 cmd.act.onchange=fields;
 function openControls(p){
-  config.mode.value=p.mode;config.target.value=p.target||'';config.autoAccept.checked=p.autoAccept;
+  config.ping.value=String(p.ping??0);config.mode.value=p.mode;config.target.value=p.target||'';config.autoAccept.checked=p.autoAccept;
   $('settings').open=false;cmd.act.dataset.status='';cmd.other.value=cmd.line.value='';
   playerMenu(p);openPanel('control','Spieler steuern');
 }
 async function refresh(){
-  if(demo){state=example();render();return;}
+  if(LabReplay.active)return;
+  if(demo){state=example();LabReplay.observe(state);render();return;}
   const id=++revision;
   try {
     const response=await fetch('/api/state',{cache:'no-store',headers:{'X-Lab':'1'},signal:AbortSignal.timeout(3500)});
     if(!response.ok)throw Error('offline');
     const data=await response.json();
     if(id!==revision)return;
-    state=data;connected=true;render();
+    state=data;connected=true;LabReplay.observe(state);render();
   } catch(e){if(id===revision){connected=false;controls();console.warn(e);}}
 }
 async function action(action,fields={}){
@@ -406,15 +429,15 @@ async function action(action,fields={}){
     modal.close();
     if(action==='add')selected=fields.name;
     await refresh();
-    if(action==='add'&&person(selected))openControls(person(selected));
+    if(action==='add'&&person(selected)&&!LabReplay.active)openControls(person(selected));
     if(action==='command')notice('/obsidian '+fields.line);
   }catch(e){notice(e.message);}
   finally{busy=false;controls();roster();}
 }
 function submit(id,fn){$(id).onsubmit=e=>{e.preventDefault();fn();};}
-submit('add',()=>action('add',{name:add.username.value,mode:add.mode.value,autoAccept:add.autoAccept.checked}));
-submit('run',()=>action('start',{scenario:run.scenario.value,count:+run.count.value,limit:+run.limit.value,kit:run.kit.value}));
-submit('configure',()=>action('configure',{name:selected,mode:config.mode.value,target:config.target.value,autoAccept:config.autoAccept.checked}));
+submit('add',()=>action('add',{name:add.username.value,mode:add.mode.value,ping:+add.ping.value,autoAccept:add.autoAccept.checked}));
+submit('run',()=>action('start',{scenario:run.scenario.value,ping:+run.ping.value,count:+run.count.value,limit:+run.limit.value,kit:run.kit.value}));
+submit('configure',()=>action('configure',{name:selected,mode:config.mode.value,ping:+config.ping.value,target:config.target.value,autoAccept:config.autoAccept.checked}));
 submit('command',()=>action('command',{name:selected,line:cmd.act.value==='custom'?cmd.line.value:
   [cmd.act.value,cmd.other.disabled?'':cmd.other.value,cmd.kit.disabled?'':cmd.kit.value].filter(Boolean).join(' ')}));
 $('remove').onclick=()=>action('remove',{name:selected});
@@ -422,6 +445,22 @@ $('clear').onclick=()=>{if(confirm('Alle Testspieler trennen? Laufende Duelle z�
 $('stop').onclick=()=>action('stop');
 async function poll(){
   if(!document.hidden)await refresh();
-  setTimeout(poll,document.hidden?1500:camera?100:groups.size?400:1000);
+  setTimeout(poll,document.hidden?1500:camera||LabReplay.recording?100:groups.size?400:1000);
 }
+LabReplay.init({
+  notify:notice,
+  state:()=>state,
+  canPlay:()=>!busy&&!state.run?.running&&!modal.open,
+  display(frame,resetView){
+    if(resetView){
+      revision++;lastMatches=0;lastRun='';selected='';$('inspector').replaceChildren();$('inspector').dataset.subject='';
+      grid=false;mapIndex=0;arena='';reset();FightCamera.stop();
+      const p=frame.players.find(p=>p.arena);
+      if(p){mapIndex=modelIndex(p);arena=p.arena;grid=false;}
+      lastMatches=p?1:0;lastRun=frame.run?.started;
+    }
+    state=frame;render();
+  },
+  leave(){refresh();}
+});
 render();poll();

@@ -1,4 +1,11 @@
-export const kits = ['classic','nodebuff','combo','builduhc'];
+export const kits = ['classic','nodebuff','combo','builduhc','boxing','sumo','soup','gapple',
+  'bedfight','fireballfight','pearlfight','archer','bridge','stickfight'];
+const profiles=[10,30,60,100,150];
+export function resolvePing(value=0,index=0) {
+  check(Number.isInteger(value) && (value===-1 || value===0 || (value>=10 && value<=150)),
+    'Ping muss zwischen 10 und 150 ms liegen, 0 (aus) oder -1 (gemischt).');
+  return value===-1 ? profiles[index%profiles.length] : value;
+}
 export const modes = ['fight','approach','passive'];
 export const scenarios = ['rotation','ranked','disconnect','party','builduhc'];
 export const validName = s => typeof s === 'string' && /^[a-zA-Z0-9_]{3,16}$/.test(s);
@@ -10,14 +17,16 @@ export function config(input) {
   check(validName(name), 'Name muss aus 3–16 Buchstaben, Ziffern oder Unterstrichen bestehen.');
   check(modes.includes(mode) && typeof autoAccept === 'boolean', 'Ungültiges Verhalten.');
   check(target === '' || validName(target) && target.toLowerCase() !== name.toLowerCase(), 'Ungültiger Gegner.');
-  return {name, mode, autoAccept, target};
+  resolvePing(input.ping);
+  return {name, mode, autoAccept, target, ping:input.ping??0};
 }
-export function plan({scenario, count, limit, kit}) {
+export function plan({scenario, count, limit, kit, ping}) {
   check(scenarios.includes(scenario) && kits.includes(kit), 'Unbekanntes Szenario oder Kit.');
   check(Number.isInteger(count) && count >= 2 && count <= 32 && count % (scenario==='party'?4:2) === 0,
     '2–32 Spieler, gerade Anzahl, für 2v2 ein Vielfaches von vier.');
   check(Number.isInteger(limit) && limit >= 1 && limit <= 100, '1–100 Runden pro Gruppe.');
-  return {scenario,count,limit,kit:scenario==='builduhc'?'builduhc':kit};
+  resolvePing(ping);
+  return {scenario,count,limit,kit:scenario==='builduhc'?'builduhc':kit,...(ping===undefined?{}:{ping})};
 }
 export function command(raw) {
   check(typeof raw === 'string' && /^[A-Za-z0-9_ /-]{1,80}$/.test(raw),'Ungültiger Befehl.');
@@ -25,6 +34,9 @@ export function command(raw) {
   const [cmd,arg,kit,...rest]=line.split(' ');
   check(!rest.length && (
     ['queue','ranked','unranked','top'].includes(cmd) && (!arg || kits.includes(arg)) && !kit ||
+    cmd==='queue' && (
+      arg==='status' && !kit || arg==='ping' && /^\d{1,4}$/.test(kit) && +kit<=1000 ||
+      arg==='region' && kit && /^[a-zA-Z0-9-]{1,16}$/.test(kit)) ||
     cmd==='duel' && validName(arg) && (!kit || kits.includes(kit)) ||
     ['accept','deny'].includes(cmd) && (!arg || validName(arg)) && !kit ||
     cmd==='spectate' && validName(arg) && !kit ||
@@ -32,7 +44,7 @@ export function command(raw) {
       arg==='invite' && validName(kit) || arg==='accept' && (!kit || validName(kit)) ||
       arg==='leave' && !kit || ['split','ffa','2v2'].includes(arg) && (!kit || kits.includes(kit))
     ) ||
-    cmd==='vote' && /^(citadel|oasis|glacier|highlands|zenith|ember)$/i.test(arg) && !kit ||
+    cmd==='vote' && /^(citadel|oasis|glacier|highlands|zenith|ember|dohyo)$/i.test(arg) && !kit ||
     ['leave','rematch','profile','history','kits','practice'].includes(cmd) && !arg
   ),'Nur Practice-Befehle sind verfügbar.');
   return line;

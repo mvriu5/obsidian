@@ -4,7 +4,7 @@
 
 Obsidian is a Minecraft Java Edition server written in Rust. Connect with a **Java 26.4.1** client to play with **1.7.10-inspired melee combat**. The server handles the protocol, physics, inventory and world simulation. The native Practice plugin runs duels and party matches. WebAssembly modules can extend the server at runtime.
 
-[Quick start](#quick-start) · [Combat](#combat) · [Worlds and player data](#worlds-and-player-data) · [Plugins](#plugins) · [Testing](#testing) · [German guide](docs/guide-de.md)
+[Quick start](#quick-start) · [Practice](#practice) · [Practice Lab](#practice-lab) · [Combat](#combat) · [Plugins](#plugins) · [Testing](#testing) · [German guide](docs/guide-de.md)
 
 > **Development build** for protocol 779. The default configuration listens on loopback and accepts unverified profiles for local testing. Keep it private. Modern clients still control first-person animation and camera movement.
 
@@ -21,12 +21,20 @@ cargo run --locked
 On Windows, `Start.cmd` also works. It uses the matching prebuilt executable when available and falls back to Cargo. The repository contains source code.
 
 1. Open **Multiplayer → Direct Connection** in Java Edition and enter `127.0.0.1:25565`.
-2. Explore Astral Court or connect a second player to start a duel. New profiles start empty-handed.
+2. Explore Astral Court. Right-click a lobby item or run `/obsidian menu` to choose a kit and queue.
 3. Use `/obsidian help` in chat to see your commands. Type `obsidian stop` in the server console to save and shut down.
 
 ## Practice Lab
 
-Use [Practice Lab](tools/lab/README.md) to play against a local test client or schedule a finite series of duels. On Windows, run **Start-Lab.cmd** with Node.js 22+ and the local obsidian-0.16.exe build. The dashboard opens on 127.0.0.1:8765 and a separate empty test server on 127.0.0.1:25566. Players and matches require explicit actions. The normal server and its data stay separate.
+[Practice Lab](tools/lab/README.md) lets you follow local test clients on the map, inspect a fight in 3D and schedule a finite series of duels. The camera reconstructs movement from network data. Use a Java client to check actual animations and input timing.
+
+On Windows, install Node.js 22+ and place `obsidian-0.26.exe` in the project root. For a source checkout, build with `cargo build --release --locked` and copy `target/release/obsidian.exe` there under that name.
+
+1. Run **Start-Lab.cmd** to start the dashboard at `http://127.0.0.1:8765` and an empty test server in a separate temporary directory.
+2. Add clients and start matches from the dashboard. To participate directly, connect to `127.0.0.1:25566`. The online authentication test uses the same port, so run these tools separately.
+3. Press **Ctrl+C** in the Lab console to stop both processes.
+
+Record a clip with the dashboard tab visible. Replay shows sampled positions, metrics and events. Hidden tabs can leave gaps, and live matches continue during playback. Exported clips contain player names and log excerpts.
 
 ## Practice
 
@@ -45,11 +53,24 @@ Join with two Java clients. Both players can type `/obsidian queue classic` to p
 
 **Classic** gives both players iron gear, a rod, a bow and three golden apples. **NoDebuff** uses enchanted diamond gear, healing and speed potions and pearls. **Combo** shortens the damage immunity window to five ticks and includes 32 golden apples.
 
+### Choosing a kit
+
+Use the lowercase kit name in a queue or challenge. For example, `/obsidian duel Alex bridge` starts a private invitation.
+
+| Kit | What to play for |
+| --- | --- |
+| `boxing` | Land 100 hits with your sword. |
+| `sumo` · `stickfight` | Knock your opponent off Dohyo with bare hands or a knockback stick. |
+| `soup` · `gapple` | Manage healing with mushroom stew or golden apples. |
+| `archer` · `pearlfight` | Fight at range with a bow or close the distance with pearls. |
+| `bedfight` · `fireballfight` | Break the opposing pink wool marker to disable respawns, then defeat the other team. FireballFight adds four fire charges. |
+| `bridge` | Step onto the other team's three-by-three goal pad. Each point resets the players. First to five wins. |
+
 **BuildUHC** enables building after the countdown. Use `/obsidian queue builduhc` or `/obsidian duel Alex builduhc`. Both players get Protection II diamond armor, a Sharpness III sword, a Power III bow, a rod, tools, 64 cobblestone, 64 planks, two water buckets and two lava buckets. Natural healing is disabled. The six golden apples heal four HP each. Three named golden apples act as Golden Heads and heal eight HP each over ten seconds. Building is limited to five layers above the arena floor. The original floor and walls are protected. The server discards all builds, liquid sources and pending flow on exit.
 
 ![Highlands, Zenith and Ember](docs/images/extra-maps.svg)
 
-Up to 32 independent matches can run at once, subject to the configured player limit and available resources. Classic draws from Citadel, Oasis and Glacier. BuildUHC defaults to Highlands. NoDebuff and Combo draw from Zenith and Ember. Vote before the pairing to override the default. Each match has a three-second countdown and a ten-minute time limit. Players return to their previous location with their original inventory, health and XP. Disconnecting forfeits a match. Persistent saves always use the pre-match profile.
+Up to 32 independent matches can run at once, subject to the configured player limit and available resources. Vote before pairing to influence the map. Ties are random. Sumo and StickFight always use Dohyo. BedFight, FireballFight and Bridge always use their Highlands layouts and require two sides. Each match has a three-second countdown and a ten-minute time limit. Players return to their previous location with their original inventory, health and XP. Disconnecting forfeits a match. Persistent saves use the pre-match profile.
 
 The [Practice crate](plugins/practice) is compiled with the server. The shipped configuration enables it. Existing installations can add `[practice]` with `enabled = true` and restart. The world names `practice0` through `practice31` are reserved while enabled. Finish duels before reloading. The separate Wasm duel example changes server-wide join and combat rules and should stay inactive when using Practice.
 
@@ -59,7 +80,7 @@ The shipped configuration sets `lobby = true` in `[practice]`. Players join on t
 
 The lobby uses the reserved name `lobby` and leaves the original `world` terrain intact. Set `lobby = false` and restart to resume regular world and position loading.
 
-## What's in 0.16
+## Practice commands in 0.26
 
 In Astral Court, right-click a hotbar item or a lobby guide. The menu uses empty slots only. Your own items stay in place.
 
@@ -81,7 +102,31 @@ In Astral Court, right-click a hotbar item or a lobby guide. The menu uses empty
 | /obsidian profile, /obsidian history, /obsidian top classic | Inspect your record and the kit leaderboard |
 | /obsidian alerts | Toggle staff movement and combat alerts as an operator |
 
-Each kit starts at 1000 Elo. Only rated 1v1s change Elo. Two-player results and kit layouts live in worlds/practice.sqlite3. Matches with more than two participants do not enter individual history. Operator alerts are diagnostic and never automatically ban anyone.
+### Ranked queues and seasons
+
+Each kit starts at 1,000 Elo. Only rated 1v1s change Elo. The first five rated matches in a kit are placements. The initial search range is ±100 Elo and widens by 100 every five seconds. The Elo restriction ends after a minute. Mixed placement and established pairs wait at least ten seconds. Repeat opponents from the last three ranked pairings in the current session wait at least twenty seconds.
+
+| Command | What it changes |
+| --- | --- |
+| `/obsidian queue ping 120` | Limit the opposing player's ping to 120 ms in ranked queues. Use 0 to disable the cap. |
+| `/obsidian queue region eu` | Prefer a shared queue label. Different explicit labels cannot match. Use `any` to match either. Labels do not change the server location. |
+| `/obsidian queue status` | Show elapsed time and a wait estimate. |
+| `/obsidian result` | Inspect the last result. |
+| `/obsidian season` · `/obsidian rewards` | Check the current season and titles from completed seasons. |
+
+Players who complete placements earn one title for their highest-rated eligible kit when the season closes. Two-player results and kit layouts live in `worlds/practice.sqlite3`. Games with more than two participants stay out of individual history.
+
+To close a season, wait for all queues and arenas to empty, create a backup, then run `obsidian season next` in the server console. This archives the standings, awards titles and starts a fresh season at 1,000 Elo per kit.
+
+### Friends and preferences
+
+Send `/obsidian friend add Alex` while Alex is online. Alex can use `/obsidian friend accept <name>` or `/obsidian friend deny <name>`. Use `/obsidian friends` to review requests and friends, and `/obsidian friend remove Alex` to remove a connection.
+
+Use `/obsidian settings particles off` to hide particle effects. The same syntax supports `scoreboard`, `requests` and `portals`, with `on` or `off`. Pick a kill effect with `/obsidian effect hearts`. Other choices are `spark`, `portal`, `cloud` and `none`.
+
+### Preparing a private test
+
+Operator alerts are diagnostic and never automatically ban anyone. The [beta readiness checklist](docs/beta-readiness.md) describes the checks still needed before public access, including authentication with real accounts, recovery from backups and live playtesting.
 
 Run **obsidian backup** on the console. A clean stop also creates a snapshot. The last seven are retained. Run **node tools/restore.mjs --help** for verification and recovery into a new directory. Install the matching server and plugins separately. Keep an independent off-machine copy.
 

@@ -3,13 +3,15 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {deflateSync,crc32} from 'node:zlib';
 const colors={
 deepslate_tiles:'45435d',stone_bricks:'89849b',polished_blackstone_bricks:'362b4c',smooth_quartz:'fff7ee',dark_prismarine:'246373',grass_block:'8bcc5b',gold_block:'ffbb36',warped_planks:'279093',oxidized_copper:'45c5b2',moss_block:'679247',quartz_pillar:'ece0ff',cyan_stained_glass:'27d6ff',ochre_froglight:'fff68e',cherry_leaves:'ff92c4',pink_wool:'ff9bce',magenta_wool:'d0449a',amethyst_block:'ae7bf6',dark_oak_log:'553347',oak_fence:'994d32',calcite:'ede3ff',sea_lantern:'e0ffff',oak_leaves:'3cac70',flowering_azalea_leaves:'82bc69',light_blue_stained_glass:'6ce8ff',purple_stained_glass:'8833df',pearlescent_froglight:'ffedff',purpur_block:'bb82c6',polished_diorite:'e2ddee',copper_block:'ff8553',polished_andesite:'aeacc4',oak_wood:'935631',nether_bricks:'502947',glowstone:'fff092',cobblestone:'655a70',quartz_block:'fffdf5',lapis_block:'285ed1',sandstone:'ffcf81',polished_granite:'ce7256',end_stone_bricks:'fff0b0',oak_log:'894b29',snow_block:'effeff',blue_ice:'3682ed',packed_ice:'80ccff',glass:'b3f7ff',mossy_cobblestone:'71977b',andesite:'74687e',dirt:'a67550',stone:'8b8798',oak_planks:'d29a58',diamond_block:'31e7e2',white_wool:'ffffff',obsidian:'342450',netherite_block:'554557'};
-const names=['Astral Court','Citadel','Oasis','Glacier','Highlands','Zenith','Ember'];
+const names=['Astral Court','Citadel','Oasis','Glacier','Highlands','Zenith','Ember','Dohyo'];
 const sets=names.map(()=>new Map()),key=(x,y,z)=>x*65536+y*256+z;
 for(const line of readFileSync(process.argv[2],'utf8').trim().split(/\r?\n/)){
   const [i,a,b,c,m]=line.split(' '), x=+a,y=+b,z=+c;
-  if(!colors[m]) throw Error(m);
+  if(!sets[i] || ![x,y,z].every(Number.isInteger) || !Object.hasOwn(colors,m))
+    throw Error('Invalid map cell: '+line);
   sets[i].set(key(x,y,z),{x,y,z,color:parseInt(colors[m],16)});
 }
+for(const [i,set] of sets.entries())if(!set.size)throw Error('Missing layout: '+names[i]);
 function u(n){const b=Buffer.alloc(4);b.writeUInt32BE(n);return b}
 function chunk(type,...parts){
   const b=Buffer.concat([Buffer.from(type),...parts]);

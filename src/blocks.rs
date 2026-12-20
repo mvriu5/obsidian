@@ -28,10 +28,20 @@ type Snapshot = Vec<(Cell, i32)>;
 #[derive(Clone, Default)]
 struct Edits {
     hoppers: BTreeSet<Cell>,
+    lights: BTreeMap<Column, BTreeMap<Cell, u8>>,
+    light_revision: u64,
     active: BTreeSet<(u64, Cell)>,
     columns: BTreeMap<Column, BTreeMap<Cell, i32>>,
     count: usize,
     revision: u64,
+}
+fn emission(state: i32) -> u8 {
+    match state {
+        4926 => 14,
+        105..=120 | 4962 | 9099 | 9106 | 15152 | 37550 | 37556 => 15,
+        17655 => 3,
+        _ => 0,
+    }
 }
 struct Mining {
     world: String,
@@ -584,16 +594,8 @@ impl Blocks {
         if let Some(map) = self.maps.get(world) {
             for x in cx - 1..=cx + 1 {
                 for z in cz - 1..=cz + 1 {
-                    if let Some(col) = map.columns.get(&[x, z]) {
-                        for (&cell, &id) in col {
-                            let level = match id {
-                                4926 => 14,
-                                105..=120 | 4962 | 9099 | 9106 | 15152 | 37550 | 37556 => 15,
-                                17655 => 3,
-                                _ => continue,
-                            };
-                            lights.push((cell, level));
-                        }
+                    if let Some(col) = map.lights.get(&[x, z]) {
+                        lights.extend(col.iter().map(|(&cell, &level)| (cell, level)));
                     }
                 }
             }
@@ -601,7 +603,13 @@ impl Blocks {
         lights
     }
     pub fn light_revision(&self, world: &str) -> u64 {
+        self.maps.get(world).map_or(0, |m| m.light_revision)
+    }
+    pub fn block_revision(&self, world: &str) -> u64 {
         self.maps.get(world).map_or(0, |m| m.revision)
+    }
+    pub fn is_arena(&self, world: &str) -> bool {
+        self.arenas.contains_key(world)
     }
     pub fn cancel(&mut self, actor: i32) {
         self.digging.remove(&actor);
@@ -618,6 +626,7 @@ impl Blocks {
             self.revision += 1;
             let mut clean = base.clone();
             clean.revision = self.revision;
+            clean.light_revision = self.revision;
             self.maps.insert(world.into(), clean);
             self.digging.retain(|_, m| m.world != world);
             self.arenas.get_mut(world).unwrap().1.revision = self.revision;
@@ -666,12 +675,20 @@ impl Blocks {
             if (13493..=13502).contains(&state) {
                 edits.hoppers.insert(p);
             }
+            if emission(state) > 0 {
+                edits
+                    .lights
+                    .entry(column(p))
+                    .or_default()
+                    .insert(p, emission(state));
+            }
             edits.count += 1;
         }
         // A template replaces edits only. The instance owns the terrain type.
         self.digging.retain(|_, m| m.world != world);
         self.revision += 1;
         edits.revision = self.revision;
+        edits.light_revision = self.revision;
         self.maps.insert(world.to_owned(), edits);
         for &(p, _) in data {
             self.schedule(world, p);
@@ -692,6 +709,30 @@ impl Blocks {
         {
             return false;
         }
+        self.apply_edit(world, p, state)
+    }
+
+    /// Only the match controller may remove a protected bed objective.
+    /// Keep the template intact for round resets.
+    pub fn remove_bed(&mut self, world: &str, x: i32) -> Vec<Packet> {
+        let p = [x, 65, 0];
+        if x.unsigned_abs() != 16
+            || !self.arenas.get(world).is_some_and(|(_, base)| {
+                base.columns
+                    .get(&column(p))
+                    .is_some_and(|col| col.contains_key(&p))
+            })
+        {
+            return vec![];
+        }
+        if self.apply_edit(world, p, 0) {
+            vec![update(p, 0)]
+        } else {
+            vec![]
+        }
+    }
+
+    fn apply_edit(&mut self, world: &str, p: Cell, state: i32) -> bool {
         let old = self.state(world, p);
         let map = self.maps.entry(world.to_owned()).or_default();
         let k = column(p);
@@ -720,6 +761,17 @@ impl Blocks {
         self.digging.retain(|_, m| m.cell != p || m.world != world);
         self.revision += 1;
         map.revision = self.revision;
+        if emission(old) != emission(state) {
+            map.light_revision = self.revision;
+            if emission(state) > 0 {
+                map.lights.entry(k).or_default().insert(p, emission(state));
+            } else if let Some(col) = map.lights.get_mut(&k) {
+                col.remove(&p);
+                if col.is_empty() {
+                    map.lights.remove(&k);
+                }
+            }
+        }
         if (13493..=13502).contains(&state) {
             map.hoppers.insert(p);
         } else {
@@ -852,9 +904,11 @@ impl Blocks {
             && range <= 5.
             && state != 0
             && self.trace(world, eye, point, Some(clicked));
-        let adjacent = FACES.map(|dir| {
-            let p = std::array::from_fn(|i| dest[i] + dir[i]);
-            (p, self.state(world, p))
+        let adjacent = allowed.then(|| {
+            FACES.map(|dir| {
+                let p = std::array::from_fn(|i| dest[i] + dir[i]);
+                (p, self.state(world, p))
+            })
         });
         let mut placed = false;
         let mut broken = false;
@@ -926,11 +980,16 @@ impl Blocks {
         }
         let mut reply = vec![];
         let mut broadcast = vec![];
+        // Clients may have predicted replacement of the clicked cell instead
+        // of placement next to it. Reconcile both before the sequence ack.
+        if placing && !placed && range <= 8. && (-64..320).contains(&clicked[1]) {
+            reply.push(update(clicked, state));
+        }
         if range <= 8. && (-64..320).contains(&dest[1]) {
             let change = update(dest, self.state(world, dest));
             if placed || broken {
                 broadcast.push(change.clone());
-                for (p, old) in adjacent {
+                for (p, old) in adjacent.into_iter().flatten() {
                     let now = self.state(world, p);
                     if old != now {
                         reply.push(update(p, now));
@@ -1029,6 +1088,61 @@ mod tests {
             assert_eq!(original, b.snapshot("w"));
             assert!(b.maps["w"].active.is_empty());
         }
+    }
+    #[test]
+    fn only_objective_cell_is_removed_and_template_survives() {
+        let mut b = Blocks::default();
+        let data = [([16, 65, 0], 1), ([17, 65, 0], 1), ([-16, 65, 0], 1)];
+        b.restore("w", &data).unwrap();
+        assert!(b.remove_bed("w", 16).is_empty());
+        b.protect_arena("w", 0);
+        assert!(b.remove_bed("w", 17).is_empty());
+        assert_eq!(b.remove_bed("w", 16), [update([16, 65, 0], 0)]);
+        assert!(b.remove_bed("w", 16).is_empty());
+        assert!(b.solid("w", [17, 65, 0]));
+        assert!(b.solid("w", [-16, 65, 0]));
+        b.reset_arena("w");
+        assert!(b.solid("w", [16, 65, 0]));
+    }
+    #[test]
+    fn denied_placement_corrects_both_cells_before_ack() {
+        let mut b = Blocks::default();
+        let change = b
+            .interact(
+                "a",
+                &place_packet(-2),
+                [0.5, 64., 0.5],
+                false,
+                Stack::new(Item::Stone, 1),
+                &[],
+                1,
+                0,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            change.reply,
+            [
+                update([-2, 63, 0], 1),
+                update([-2, 64, 0], 0),
+                (5, vec![129, 1])
+            ]
+        );
+        assert!(change.broadcast.is_empty());
+    }
+    #[test]
+    fn light_index_survives_restore_and_ignores_opaque_edits() {
+        let mut b = Blocks::default();
+        let p = [16, 65, 0];
+        b.restore("w", &[(p, 4926)]).unwrap();
+        let old = b.light_revision("w");
+        assert!(b.edit("w", [1, 65, 1], 1));
+        assert_eq!(b.light_revision("w"), old);
+        assert_ne!(b.block_revision("w"), old);
+        assert_eq!(b.lights("w", [0, 0]), [(p, 14)]);
+        assert!(b.edit("w", p, 0));
+        assert_ne!(b.light_revision("w"), old);
+        assert!(b.lights("w", [0, 0]).is_empty());
     }
     #[test]
     fn placement_and_break() {

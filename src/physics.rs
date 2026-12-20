@@ -97,6 +97,16 @@ pub fn can_crit(blocks: &Blocks, world: &str, pos: Vec3, sneak: bool) -> bool {
     medium(blocks, world, pos, sneak) == Medium::Other
 }
 
+/// Movement telemetry assumes ordinary traction. Ice and slime can produce
+/// high legitimate speeds even when a falling player is eligible for a crit.
+pub fn special_motion(blocks: &Blocks, world: &str, pos: Vec3, sneak: bool) -> bool {
+    !can_crit(blocks, world, pos, sneak)
+        || matches!(
+            surface(blocks, world, pos),
+            Medium::Ice | Medium::BlueIce | Medium::Slime
+        )
+}
+
 fn surface(blocks: &Blocks, world: &str, [x, y, z]: Vec3) -> Medium {
     blocks.medium(
         world,
@@ -136,7 +146,12 @@ fn clip(blocks: &Blocks, world: &str, pos: Vec3, sneak: bool, axis: usize, delta
     let face = if delta > 0. { hi[axis] } else { lo[axis] };
     lo[axis] = face + delta.min(0.);
     hi[axis] = face + delta.max(0.);
-    let range = |i: usize| (lo[i] + EPS).floor() as i32..=(hi[i] - EPS).floor() as i32;
+    // A fence's shape extends half a block into the cell above its owner.
+    // Probe the lower cell only when the swept box overlaps that extension.
+    let range = |i: usize| {
+        let extension = if i == 1 { 0.5 } else { 0. };
+        (lo[i] - extension + EPS).floor() as i32..=(hi[i] - EPS).floor() as i32
+    };
     let mut allowed = delta;
     for x in range(0) {
         for y in range(1) {
@@ -392,6 +407,17 @@ impl Motion {
             [1, 2, 0]
         } else {
             [1, 0, 2]
+        };
+        // A coalesced update can contain both the horizontal step off a
+        // ledge and the descent to the next slab. Sweep the outgoing path
+        // before descending only for a short ground-to-ground transition.
+        let axes = if (-STEP_HEIGHT..-CLIENT_EPS).contains(&delta[1])
+            && grounded(blocks, world, from)
+            && grounded(blocks, world, to)
+        {
+            [axes[1], axes[2], 1]
+        } else {
+            axes
         };
         for axis in axes {
             let d = clip(blocks, world, pos, sneak, axis, delta[axis]);
@@ -676,7 +702,9 @@ impl Motion {
             .history
             .iter()
             .copied()
-            .filter(|(t, ..)| *t < now && now - *t <= MAX_REWIND_MS)
+            // A sample slightly outside the rewind window can bracket the
+            // requested instant, but must never become the hit pose itself.
+            .filter(|(t, ..)| *t < now && now - *t <= MAX_REWIND_MS + 100)
             .chain(std::iter::once((now, target, target_sneak)));
         let before = valid.clone().rfind(|(t, ..)| *t <= expected);
         let after = valid.clone().find(|(t, ..)| *t >= expected);
@@ -684,6 +712,15 @@ impl Motion {
             && t1 > t0
             && t1 - t0 <= 100
         {
+            // Never fabricate a target while interpolating a teleport or
+            // a movement segment that crosses solid terrain.
+            let body = |[x, y, z]: Vec3| [x, y + 0.75, z];
+            if (a[0] - b[0]).hypot(a[2] - b[2]) > 5.
+                || (a[1] - b[1]).abs() > 5.
+                || !blocks.clear(world, body(a), body(b))
+            {
+                return Err(current);
+            }
             let weight = (expected - t0) as f64 / (t1 - t0) as f64;
             return intersects(std::array::from_fn(|i| a[i] + weight * (b[i] - a[i])), pose)
                 .map(|d| (d, now - expected));
@@ -1014,6 +1051,55 @@ mod tests {
         b.restore("a", &[([0, 64, 0], crate::blocks::state_id(name).unwrap())])
             .unwrap();
         b
+    }
+
+    #[test]
+    fn upper_fence_collision_and_ice_exemption() {
+        let fence = tile("oak_fence");
+        assert!(grounded(&fence, "a", [0.5, 65.5, 0.5]));
+        assert!((clip(&fence, "a", [0., 65.2, 0.5], false, 0, 1.) - 0.075).abs() < EPS);
+        assert!(special_motion(&tile("ice"), "a", [0.5, 65., 0.5], false));
+    }
+
+    #[test]
+    fn descending_slab_across_one_packet() {
+        let b = tile("oak_slab");
+        let step = Motion::default()
+            .validate(
+                &b,
+                "a",
+                [0.85, 64.5, 0.5],
+                [1.32, 64., 0.5],
+                100,
+                false,
+                false,
+                false,
+            )
+            .unwrap();
+        assert!(step.ground);
+    }
+
+    #[test]
+    fn rewind_interpolates_across_cap() {
+        let mut m = Motion::default();
+        m.record(775, [-0.5, 64., 3.], false);
+        m.record(825, [0.5, 64., 3.], false);
+        let hit = m
+            .hit(
+                &Blocks::default(),
+                "a",
+                [1., 64., 3.],
+                false,
+                ORIGIN,
+                0.,
+                0.,
+                false,
+                3.,
+                1000,
+                350,
+            )
+            .unwrap();
+        assert_eq!(hit.1, 200);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {plan,command,config,update} from './rules.mjs';
+import {plan,command,config,update,resolvePing} from './rules.mjs';
 import {verifyGroup,verifyScore} from './scenarios.mjs';
 import {settings} from './sandbox.mjs';
 import {handler} from './main.mjs';
@@ -91,4 +91,29 @@ test('occupied instance blocks automation before any connection',async()=>{
   assert.equal(attempts,0);
   assert.equal(lab.run.running,false);
   assert.match(lab.run.detail,/trennen/);
+});
+
+test('latency profiles and expanded kit grammar',()=>{
+  assert.deepEqual(Array.from({length:6},(_,i)=>resolvePing(-1,i)),[10,30,60,100,150,10]);
+  for(const ping of [1,9,151,'10',Infinity,NaN,null]) assert.throws(()=>config({name:'Tester',ping}));
+  for(const kit of ['sumo','soup','boxing','gapple','bedfight','archer','fireballfight','pearlfight','bridge','stickfight']) assert.equal(command('queue '+kit),'queue '+kit);
+  assert.equal(command('vote Dohyo'),'vote Dohyo');
+});
+
+test('Sumo checks the arena floor and empty inventory',()=>{
+  const rows=[1,2].map(n=>({name:'P'+n,opponent:'P'+(3-n),kit:'sumo',map:'Dohyo',
+    client:{pos:[0,71,0],id:n,slots:[{count:0}],peers:new Set([3-n])}}));
+  verifyGroup(rows,'sumo');
+  rows[0].client.pos[1]=65;
+  assert.throws(()=>verifyGroup(rows,'sumo'));
+});
+
+test('diagnostic snapshots are detached and limited to ten',()=>{
+  const server={metrics:{tps:20}};
+  const lab=new Lab(server);
+  for(let i=0;i<12;i++) lab.report('Timeout '+i);
+  server.metrics.tps=0;
+  assert.equal(lab.reports.length,10);
+  assert.equal(lab.reports[0].reason,'Timeout 11');
+  assert.equal(lab.reports.at(-1).metrics.tps,20);
 });

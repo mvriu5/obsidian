@@ -153,7 +153,15 @@ impl Config {
 /// Skip this if the host already applies its own hurt resistance.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct HurtResistance {
-    previous: Option<(u64, f32)>,
+    previous: Option<Window>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Window {
+    start: u64,
+    duration: u64,
+    latest: u64,
+    peak: f32,
 }
 
 impl HurtResistance {
@@ -173,16 +181,28 @@ impl HurtResistance {
         if !damage.is_finite() || damage <= 0.0 {
             return None;
         }
-        if let Some((start, peak)) = self.previous
-            && now.checked_sub(start)? < config.hurt_resistance_ticks.saturating_mul(50)
-        {
-            if damage <= peak {
+        // Freeze the duration on the first hit. A profile reload must not
+        // reopen an expired immunity window or shorten one already in play.
+        if let Some(window) = &mut self.previous {
+            if now < window.latest {
                 return None;
             }
-            self.previous = Some((start, damage));
-            return Some((damage - peak, false));
+            if now - window.start < window.duration {
+                if damage <= window.peak {
+                    return None;
+                }
+                window.latest = now;
+                let extra = damage - window.peak;
+                window.peak = damage;
+                return Some((extra, false));
+            }
         }
-        self.previous = Some((now, damage));
+        self.previous = Some(Window {
+            start: now,
+            duration: config.hurt_resistance_ticks.saturating_mul(50),
+            latest: now,
+            peak: damage,
+        });
         Some((damage, true))
     }
 }
@@ -311,6 +331,19 @@ mod tests {
         assert_eq!(h.apply(&c, 55, 8.0), Some(3.0));
         assert_eq!(h.apply(&c, 59, 7.0), None);
         assert_eq!(h.apply(&c, 60, 7.0), Some(7.0));
+    }
+
+    #[test]
+    fn in_flight_window_survives_tuning_and_stale_replacements() {
+        let legacy = Config::default();
+        let combo = profile("combo", legacy);
+        let mut h = HurtResistance::default();
+        assert_eq!(h.hit_ms(&legacy, 100, 4.), Some((4., true)));
+        assert_eq!(h.hit_ms(&combo, 400, 6.), Some((2., false)));
+        assert_eq!(h.hit_ms(&legacy, 390, 9.), None);
+        assert_eq!(h.hit_ms(&combo, 500, 7.), Some((1., false)));
+        assert_eq!(h.hit_ms(&combo, 600, 4.), Some((4., true)));
+        assert_eq!(h.hit_ms(&legacy, 850, 4.), Some((4., true)));
     }
 
     #[test]

@@ -3,6 +3,12 @@ use super::*;
 use crate::stack::{Item, Stack};
 use obsidian_practice::{Kit, MAPS};
 
+#[path = "practice_ui/account.rs"]
+mod account;
+#[path = "practice_ui/report.rs"]
+mod report;
+pub(super) use report::{Report, Side};
+
 #[derive(Default)]
 pub(super) struct Panel {
     window: i32,
@@ -46,6 +52,7 @@ impl Draft {
 
 #[derive(Clone, Copy)]
 enum Picker {
+    Add,
     Duel,
     Watch,
     Party,
@@ -53,6 +60,11 @@ enum Picker {
 #[derive(Clone, Copy)]
 enum Page {
     Home,
+    Result,
+    Inspect(usize),
+    Friends(bool, usize),
+    Profile,
+    Settings,
     Queue(bool),
     Party(&'static str),
     People(Picker, usize),
@@ -66,6 +78,8 @@ enum Page {
 #[derive(Clone)]
 enum Action {
     Idle,
+    Contact(String, bool),
+    Update(String, Page),
     Go(Page),
     Run(String),
     Target(i32, String),
@@ -136,7 +150,7 @@ fn buttons(a: &Player, rt: &Runtime) -> [(&'static str, &'static str, Action); 9
         ("nether_star", "Practice • Menü", Go(Page::Home)),
         ("compass", "Zuschauen", Go(Page::People(Picker::Watch, 0))),
         ("chest", "Kit-Editor", Go(Page::Kits)),
-        ("book", "Mein Profil", Run("profile".into())),
+        ("book", "Mein Profil", Go(Page::Profile)),
         if rt.practice.queued(a.id) {
             ("red_dye", "Warteschlange verlassen", Run("leave".into()))
         } else if a.hidden {
@@ -168,6 +182,10 @@ pub(super) fn refresh(a: &mut Player, rt: &Runtime) {
     }
 }
 
+pub(super) fn opened(a: &Player) -> bool {
+    a.panel.screen.is_some()
+}
+
 pub(super) fn clear(a: &mut Player) {
     if a.panel.screen.take().is_some() {
         a.emit(ui::close(a.panel.window));
@@ -181,6 +199,10 @@ fn person(players: &[Player], id: i32) -> Option<&Player> {
         .find(|p| p.id == id && p.ready && !p.dead && !p.closed)
 }
 
+fn grid_slot(index: usize) -> usize {
+    10 + (index / 7) * 9 + index % 7
+}
+
 fn kit_icon(kit: Kit) -> &'static str {
     match kit.name() {
         "classic" => "fishing_rod",
@@ -189,8 +211,14 @@ fn kit_icon(kit: Kit) -> &'static str {
         "builduhc" => "lava_bucket",
         "boxing" => "red_concrete",
         "sumo" => "slime_ball",
-        "archer" => "bow",
+        "gapple" => "enchanted_golden_apple",
         "soup" => "mushroom_stew",
+        "bedfight" | "bed_fight" => "red_bed",
+        "fireballfight" | "fireball_fight" => "fire_charge",
+        "pearlfight" | "pearl_fight" => "ender_pearl",
+        "archer" => "bow",
+        "bridge" => "blue_terracotta",
+        "stickfight" | "stick_fight" => "stick",
         _ => "diamond_sword",
     }
 }
@@ -198,6 +226,14 @@ fn kit_icon(kit: Kit) -> &'static str {
 fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Screen> {
     let a = &players[i];
     let screen = match which {
+        Page::Result => report::result(a.report.as_ref()),
+        Page::Inspect(index) => match a.report.as_ref() {
+            Some(r) => r.inspect(index),
+            None => report::result(None),
+        },
+        Page::Profile => account::profile(a, rt),
+        Page::Settings => account::settings(a),
+        Page::Friends(incoming, page) => account::friends(a, players, incoming, page),
         Page::Home => {
             let mut s = Screen::new("Practice • Übersicht", 5);
             let hotbar = buttons(a, rt);
@@ -227,6 +263,16 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
             s.button(24, "gold_ingot", "Rangliste", Go(Page::Top));
             s.button(25, "red_dye", "Verlassen", Run("leave".into()));
             s.button(36, "nether_star", "Practice", Idle);
+            s.button(16, "book", "Mein Profil", Go(Page::Profile));
+            s.button(37, "writable_book", "Letzter Kampf", Go(Page::Result));
+            s.button(39, "player_head", "Freunde", Go(Page::Friends(false, 0)));
+            s.button(41, "comparator", "Einstellungen", Go(Page::Settings));
+            s.button(
+                43,
+                "paper",
+                "Freundschaftsanfragen",
+                Go(Page::Friends(true, 0)),
+            );
             s.button(
                 28,
                 "lime_concrete",
@@ -271,7 +317,7 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
                     Page::Party(mode) => Run(format!("party {mode} {name}")),
                     _ => Go(Page::Editor(kit)),
                 };
-                s.button(10 + index + 2 * (index / 7), kit_icon(kit), &label, action);
+                s.button(grid_slot(index), kit_icon(kit), &label, action);
             }
             s.button(31, "map", "Karte wählen", Go(Page::Vote));
             s
@@ -279,6 +325,7 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
         Page::People(mode, page) => {
             let mut s = Screen::new(
                 match mode {
+                    Picker::Add => "Freund hinzufügen",
                     Picker::Duel => "Duell • Gegner",
                     Picker::Watch => "Zuschauen",
                     Picker::Party => "Party • Einladen",
@@ -292,13 +339,15 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
                         && p.ready
                         && !p.closed
                         && !p.dead
-                        && matches!(mode, Picker::Watch) == rt.practice.arena(p.id).is_some()
+                        && (matches!(mode, Picker::Add)
+                            || matches!(mode, Picker::Watch) == rt.practice.arena(p.id).is_some())
                 })
                 .collect::<Vec<_>>();
             list.sort_by_key(|p| p.name.to_ascii_lowercase());
             let start = page * 45;
             for (index, p) in list.iter().skip(start).take(45).enumerate() {
                 let action = match mode {
+                    Picker::Add => Target(p.id, format!("friend add {}", p.name)),
                     Picker::Duel => Go(Page::Duel(p.id)),
                     Picker::Watch => Target(p.id, format!("spectate {}", p.name)),
                     Picker::Party => Target(p.id, format!("party invite {}", p.name)),
@@ -352,12 +401,7 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
                     "magma_block",
                     "moss_block",
                 ][index % 6];
-                s.button(
-                    10 + index + 2 * (index / 7),
-                    item,
-                    name,
-                    Run(format!("vote {name}")),
-                );
+                s.button(grid_slot(index), item, name, Run(format!("vote {name}")));
             }
             s
         }
@@ -411,7 +455,10 @@ fn show(players: &mut [Player], i: usize, rt: &Runtime, which: Page, edit: bool)
         refresh(&mut players[i], rt);
         return;
     };
-    let a = &mut players[i];
+    display(&mut players[i], rt, screen, edit);
+}
+
+fn display(a: &mut Player, rt: &Runtime, screen: Screen, edit: bool) {
     if !edit {
         a.panel.window = match a.panel.window {
             80..=118 => a.panel.window + 1,
@@ -443,6 +490,10 @@ pub(super) fn open(players: &mut [Player], i: usize, rt: &mut Runtime, line: &st
         return;
     }
     let which = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["result"] | ["menu", "result"] => Page::Result,
+        ["menu", "profile"] => Page::Profile,
+        ["menu", "friends"] => Page::Friends(false, 0),
+        ["menu", "settings"] => Page::Settings,
         ["editor"] => Page::Kits,
         ["editor", name] => match Kit::parse(name) {
             Some(kit) => Page::Editor(kit),
@@ -467,6 +518,20 @@ pub(super) fn open(players: &mut [Player], i: usize, rt: &mut Runtime, line: &st
 fn activate(players: &mut [Player], i: usize, rt: &mut Runtime, action: Action) {
     let actor = players[i].id;
     let cmd = match action {
+        Action::Contact(name, incoming) => {
+            let screen = account::contact(players, &name, incoming);
+            return display(&mut players[i], rt, screen, false);
+        }
+        Action::Update(line, next) => {
+            practice::command(players, rt, actor, &line);
+            if let Some(idx) = players
+                .iter()
+                .position(|a| a.id == actor && lobby(a, rt) && !a.closed)
+            {
+                show(players, idx, rt, next, false)
+            }
+            return;
+        }
         Go(which) => return show(players, i, rt, which, false),
         Idle => return refresh(&mut players[i], rt),
         Action::Swap(_) | Action::Reset => {
@@ -597,7 +662,7 @@ pub(super) fn input(
         return Ok(false);
     }
     let overlay = lobby(a, rt);
-    let opened = a.panel.screen.is_some();
+    let opened = opened(a);
     if matches!(kind, 18 | 19) {
         let window = int(&mut body)?;
         if (80..120).contains(&window) {
@@ -710,6 +775,19 @@ pub(super) fn input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kit_grid_leaves_footer_free() {
+        let slots: Vec<_> = (0..14).map(grid_slot).collect();
+        assert_eq!(
+            slots,
+            [10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25]
+        );
+        for (index, kit) in Kit::ALL.into_iter().enumerate() {
+            assert!(grid_slot(index) < 27);
+            assert!(Item::from_name(kit_icon(kit)).is_some());
+        }
+    }
 
     #[test]
     fn editor_trades_indices_only() {

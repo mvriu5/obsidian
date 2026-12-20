@@ -183,10 +183,20 @@ pub fn append_frame(
     if id < 0 || body.len() >= MAX_FRAME {
         return Err(invalid());
     }
+    let terrain = id == 47;
     let mut header = [0; 5];
     let id = encoded(id as u32, &mut header);
     let size = id.len() + body.len();
     if threshold.is_some_and(|min| size >= min) {
+        let slot = if terrain {
+            crate::chunk::compression_slot(&body)
+        } else {
+            None
+        };
+        if let Some(bytes) = slot.and_then(|s| s.get()) {
+            frame.extend_from_slice(bytes);
+            return Ok(());
+        }
         let start = frame.len();
         frame.extend([0; 3]);
         var(frame, size as i32);
@@ -207,6 +217,9 @@ pub fn append_frame(
             frame.truncate(start + count + n);
         }
         frame[start..start + count].copy_from_slice(length);
+        if let Some(slot) = slot {
+            slot.get_or_init(|| frame[start..].to_vec());
+        }
     } else {
         let n = size + usize::from(threshold.is_some());
         if n > MAX_FRAME {
@@ -218,13 +231,35 @@ pub fn append_frame(
             frame.push(0);
         }
         frame.extend_from_slice(id);
-        frame.extend(body);
+        frame.extend_from_slice(&body);
     }
     Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cached_terrain_compression_preserves_frame_boundaries_and_thresholds() {
+        let mut modified = crate::chunk::chunk(2, -3);
+        modified.1[20] ^= 1;
+        let mut bytes = Vec::new();
+        let base = crate::chunk::chunk(2, -3);
+        let frames = [
+            (base.clone(), Some(0)),
+            (modified, Some(0)),
+            (base.clone(), Some(256)),
+            (base.clone(), Some(65536)),
+            (base, None),
+        ];
+        for (frame, threshold) in &frames {
+            append_frame(&mut bytes, frame.clone(), *threshold).unwrap();
+        }
+        let mut reader = bytes.as_slice();
+        for (packet, threshold) in frames {
+            assert_eq!(receive(&mut reader, threshold).unwrap(), packet);
+        }
+        assert!(reader.is_empty());
+    }
     #[test]
     fn movement_must_be_valid_before_dispatch() {
         let mut pos_rot = vec![0; 33];

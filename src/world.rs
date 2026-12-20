@@ -164,48 +164,73 @@ fn center_packet(center: Coord) -> Packet {
     (97, body)
 }
 
-/// The lobby is shared by every returning player. Cache its expensive
-/// nine-column light scans and section deltas once per block revision.
-/// Other worlds never enter this cache, including reused arena names.
+/// Instance names may be reused. A fresh restore always assigns new revisions.
 #[derive(Default)]
 pub struct ColumnCache {
+    worlds: BTreeMap<String, CachedWorld>,
+}
+
+#[derive(Default)]
+struct CachedWorld {
     revision: u64,
+    light_revision: u64,
     lights: BTreeMap<Coord, Arc<chunk::Lighting>>,
     updates: BTreeMap<Coord, Vec<Packet>>,
 }
 
 impl ColumnCache {
-    fn shared(&mut self, blocks: &Blocks, world: &str, at: Coord) -> bool {
-        // Cover the entire 80-block lobby and its light spill. Bound memory
-        // even for custom worlds named lobby with much larger borders.
-        if world != "lobby" || !visible(at, [0, 0], 6) {
-            return false;
+    fn shared(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Option<&mut CachedWorld> {
+        // Bound memory to the lobby and the managed arena slots, plus one
+        // surrounding ring for light spill across the outer chunk edges.
+        let radius = if world == "lobby" {
+            6
+        } else if blocks.is_arena(world) {
+            4
+        } else {
+            return None;
+        };
+        if !visible(at, [0, 0], radius) {
+            return None;
         }
-        let revision = blocks.light_revision(world);
-        if revision != self.revision {
-            self.revision = revision;
-            self.lights.clear();
-            self.updates.clear();
+        if !self.worlds.contains_key(world) {
+            self.worlds.insert(world.to_owned(), CachedWorld::default());
         }
-        true
+        let cached = self.worlds.get_mut(world)?;
+        let revision = blocks.block_revision(world);
+        if revision != cached.revision {
+            cached.revision = revision;
+            cached.updates.clear();
+        }
+        let light_revision = blocks.light_revision(world);
+        if light_revision != cached.light_revision {
+            cached.light_revision = light_revision;
+            cached.lights.clear();
+        }
+        Some(cached)
     }
 
     fn lights(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Arc<chunk::Lighting> {
         let make = || Arc::new(chunk::Lighting::new(at, blocks.lights(world, at)));
-        if self.shared(blocks, world, at) {
-            Arc::clone(self.lights.entry(at).or_insert_with(make))
+        if let Some(cached) = self.shared(blocks, world, at) {
+            Arc::clone(cached.lights.entry(at).or_insert_with(make))
         } else {
             make()
         }
     }
 
-    fn updates(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Vec<Packet> {
+    fn append_updates(&mut self, blocks: &Blocks, world: &str, at: Coord, out: &mut Vec<Packet>) {
         let make = || blocks.chunk_updates(world, at);
-        if self.shared(blocks, world, at) {
-            self.updates.entry(at).or_insert_with(make).clone()
+        if let Some(cached) = self.shared(blocks, world, at) {
+            out.extend_from_slice(cached.updates.entry(at).or_insert_with(make))
         } else {
-            make()
+            out.extend(make())
         }
+    }
+    #[cfg(test)]
+    fn updates(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Vec<Packet> {
+        let mut out = Vec::new();
+        self.append_updates(blocks, world, at, &mut out);
+        out
     }
 }
 
@@ -310,7 +335,7 @@ impl Stream {
                         self.loaded.insert(at);
                         self.unload.remove(&at);
                         out.push(packet);
-                        out.extend(cache.updates(blocks, world, at));
+                        cache.append_updates(blocks, world, at, &mut out);
                     }
                     if !changed
                         && let Some(light) = frame.light
@@ -334,7 +359,10 @@ impl Stream {
         }
         // Generate the nearest columns first. Limit bandwidth and outbound
         // queue pressure even if a teleport invalidated the entire view.
-        let mut requests = Vec::new();
+        if self.missing.is_empty() && self.relight.is_empty() {
+            return out;
+        }
+        let mut requests = Vec::with_capacity(12);
         let mut scanned = 0;
         while requests.len() < 12 && scanned < 64 {
             scanned += 1;
@@ -360,14 +388,15 @@ impl Stream {
             });
         }
         if !requests.is_empty() {
-            let jobs: Vec<_> = requests.iter().map(|q| (q.at, q.terrain)).collect();
-            self.in_flight = chunk::submit(requests);
-            if self.in_flight.is_none() {
-                for (at, terrain) in jobs {
-                    if terrain {
-                        self.missing.push_front(at);
-                    } else {
-                        self.relight.insert(at);
+            match chunk::submit(requests) {
+                Ok(rx) => self.in_flight = Some(rx),
+                Err(jobs) => {
+                    for job in jobs.into_iter().rev() {
+                        if job.terrain {
+                            self.missing.push_front(job.at);
+                        } else {
+                            self.relight.insert(job.at);
+                        }
                     }
                 }
             }
@@ -415,6 +444,22 @@ mod tests {
         assert!(s.unload.contains(&[0, 0]));
         s.focus("practice7", [0, 0], 2, &mut vec![]);
         assert_eq!(s.missing.front(), Some(&[0, 0]));
+    }
+    #[test]
+    fn arena_cache_does_not_bleed_into_a_reused_slot() {
+        let mut b = Blocks::default();
+        let mut cache = ColumnCache::default();
+        let at = [0, 0];
+        b.restore("practice0", &[([2, 65, 2], 4926)]).unwrap();
+        b.protect_arena("practice0", 0);
+        let old = cache.lights(&b, "practice0", at);
+        assert!(Arc::ptr_eq(&old, &cache.lights(&b, "practice0", at)));
+        assert!(!cache.updates(&b, "practice0", at).is_empty());
+        b.remove("practice0");
+        b.restore("practice0", &[]).unwrap();
+        b.protect_arena("practice0", 1);
+        assert!(cache.lights(&b, "practice0", at).is_empty());
+        assert!(cache.updates(&b, "practice0", at).is_empty());
     }
     #[test]
     fn shared_lobby_cache_tracks_revisions_and_does_not_cross_worlds() {

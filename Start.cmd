@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
-if exist "obsidian-0.16.exe" (
-  obsidian-0.16.exe
+if exist "obsidian-0.26.exe" (
+  obsidian-0.26.exe
 ) else (
   cargo run --locked
 )

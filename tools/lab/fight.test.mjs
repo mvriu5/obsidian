@@ -71,3 +71,92 @@ test('distant target triggers movement, then a pearl with a cooldown',()=>{
   assert.ok(packets.find(p=>p.id===31).data.readDoubleBE(0)>0);
   assert.equal(packets.filter(p=>p.id===67).length,1);
 });
+
+test('Sumo keeps bare hands on Dohyo, then falls off the rim',()=>{
+  const {tick,event,state,packets}=fixture();
+  state.peers.get(2).y=71;
+  event({type:'teleport',pos:[0.5,71,0.5]});
+  tick('fight','Red','sumo');
+  assert.deepEqual(packets.map(p=>p.id),[31,46,1]);
+  assert.equal(packets[0].data.readDoubleBE(8),71);
+  event({type:'teleport',pos:[8.15,71,.5]});
+  event({type:'velocity',velocity:[.3,0,0]});
+  tick('passive','','sumo');
+  tick('passive','','sumo');
+  assert.ok(packets.at(-1).data.readDoubleBE(8)<70.95);
+});
+
+test('Soup consumes stew then exchanges the bowl for a reserve stew',()=>{
+  const {tick,state,packets}=fixture();
+  state.slots[37]={item:1084,count:1};
+  state.slots[11]={item:1084,count:1};
+  state.hp=12;
+  tick('fight','Red','soup');
+  assert.equal(packets.at(-1).id,67);
+  state.hp=19;
+  state.slots[37]={item:1029,count:1};
+  tick('fight','Red','soup');
+  assert.deepEqual([...packets.find(p=>p.id===18).data],[0,6,0,11,1,2,0,0]);
+});
+
+test('Boxing selects its sword while Gapple eats before resuming melee',()=>{
+  for(const kit of ['boxing','gapple']){
+    const {tick,state,packets}=fixture();
+    state.hp=11;state.slots[36]={item:1073,count:1};
+    if(kit==='gapple')state.slots[37]={item:1123,count:64};
+    tick('fight','Red',kit);
+    assert.equal(packets.at(-1).id,kit==='boxing'?1:67);
+    if(kit==='gapple'){
+      for(let i=0;i<35;i++)tick('fight','Red',kit);
+      assert.equal(packets.at(-1).id,1);
+    }
+  }
+});
+
+test('Archer uses the bow for a full draw before releasing',()=>{
+  const {tick,state,packets}=fixture();
+  state.slots[36]={item:1031,count:1};
+  state.slots[9]={item:1032,count:64};
+  for(let i=0;i<21;i++)tick('fight','Red','archer');
+  assert.equal(packets.filter(p=>p.id===67).length,1);
+  assert.ok(!packets.some(p=>p.id===41||p.id===1));
+  tick('fight','Red','archer');
+  assert.equal(packets.at(-1).id,41);
+  assert.equal(packets.at(-1).data[0],6);
+});
+
+test('BedFight mines only the opposing marker with signed coordinates',()=>{
+  for(const sign of [-1,1]){
+    const {tick,event,state,packets}=fixture();
+    state.pos=[.5-10*sign,65,.5];
+    event({type:'teleport',pos:state.pos});
+    tick('fight','Red','bedfight');
+    event({type:'teleport',pos:[.5+14*sign,65,.5]});
+    tick('fight','Red','bedfight');
+    const packet=packets.at(-1);
+    assert.equal(packet.id,41);
+    assert.equal(packet.data.readBigInt64BE(1),(BigInt(sign*16)<<38n)|65n);
+    event({type:'block',pos:[sign*16,65,0],state:0});
+    for(let i=0;i<15;i++)tick('fight','Red','bedfight');
+    assert.equal(packets.filter(p=>p.id===41).length,1);
+  }
+});
+
+test('Bridge runs across the opposing capture pad',()=>{
+  const {tick,event,packets}=fixture();
+  event({type:'teleport',pos:[-9.5,65,.5]});
+  for(let i=0;i<120;i++)tick('fight','Red','bridge');
+  const last=packets.filter(p=>p.id===31).at(-1).data;
+  assert.ok(Math.abs(last.readDoubleBE(0)-16.5)<1.5);
+  assert.ok(Math.abs(last.readDoubleBE(16)-.5)<1.5);
+});
+
+test('FireballFight and PearlFight use their ranged items',()=>{
+  for(const [kit,item] of [['fireballfight',1394],['pearlfight',1289]]){
+    const {tick,state,packets}=fixture();
+    state.peers.get(2).x=19;
+    state.slots[37]={item,count:4};
+    for(let i=0;i<12;i++)tick('fight','Red',kit);
+    assert.equal(packets.filter(p=>p.id===67).length,1);
+  }
+});

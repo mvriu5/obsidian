@@ -135,3 +135,24 @@ form input,form select{width:100%;min-width:0;background:#10111a;color:white;fon
 #scene.cinema .label h2{font-size:16px}
 #scene.cinema #view{touch-action:none}
 @media(max-width:580px){#watch{font-size:12px;padding:4px}#angle{font-size:11px;padding:3px}nav button{font-size:12px;padding:0 2px}.top .line{gap:2px}.world .top{gap:3px;padding:0 6px}#tracking{max-width:135px}}
+#maps{grid-template-columns:repeat(8,minmax(78px,1fr))}
+#transport{border-block:1px solid var(--edge);background:#12141f;flex-wrap:wrap;padding:9px 13px;gap:7px}
+#transport button,#transport select{min-height:31px;padding:5px 9px;font-size:12px}
+#record:not(.danger){color:#fba6b7}
+#seek{flex:1;min-width:80px;padding:0;accent-color:#b592ff;cursor:pointer;margin:0}
+#stamp{color:var(--soft);font:12px var(--mono)}
+#statsPanel{margin-bottom:0}
+#reportCount{font-weight:500;color:var(--red)}
+#graphs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding-bottom:15px}
+#graphs div{padding:10px 12px;border:1px solid var(--edge);border-radius:8px;background:#11111d}
+#graphs canvas{display:block;width:100%;height:65px;background:repeating-linear-gradient(#ffffff08 0 1px,transparent 1px 16px)}
+#errors .line{border-top:1px solid var(--edge);padding:10px 0;overflow-wrap:anywhere;flex-wrap:wrap}
+#camBar{display:flex;align-items:center;gap:6px}
+#analysis{min-height:36px;font-size:12px}
+@media(max-width:640px){
+  #camBar{left:10px;bottom:60px}
+  #scene.cinema #matchPicker{bottom:106px}
+  #graphs{grid-template-columns:1fr}
+  #seek{order:10;flex-basis:100%}
+  #analysis{padding:4px 8px}
+}

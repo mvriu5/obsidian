@@ -1,16 +1,27 @@
 # Obsidian Practice Lab
 
-Ein separates lokales Werkzeug für Obsidian 0.16 und Java 26.4.1 (Protokoll 779). Es verwendet die normalen Netzwerkpakete und Practice-Befehle. Server-Core und Plugins bleiben unverändert.
+Ein separates lokales Werkzeug für Obsidian 0.26 und Java 26.4.1 (Protokoll 779). Es verwendet die normalen Netzwerkpakete und Practice-Befehle. Du brauchst keinen zweiten Account. Das Lab startet eine eigene Testinstanz und verbindet erst auf deine Anweisung virtuelle Spieler.
 
 ## Live-Übersicht
 
-Unter **Karte** zeigen die Miniaturen die Lobby und alle sechs Arenen. Jede Karte lässt sich vergrößern, verschieben und von oben betrachten. Die Zahl auf der Miniatur steht für parallele Matches. Über die Matchauswahl unten links lässt sich bei gleicher Karte zwischen den Instanzen wechseln. **Matches** zeigt die laufenden Partien in einem Raster. Ein Klick öffnet die 3D-Kamera der gewünschten Arena.
+Unter **Karte** zeigen die Miniaturen die Lobby und alle sieben Arenen einschließlich Dohyo. Jede Karte lässt sich vergrößern, verschieben und von oben betrachten. Die Zahl auf der Miniatur steht für parallele Matches. Über die Matchauswahl unten links lässt sich bei gleicher Karte zwischen den Instanzen wechseln. **Matches** zeigt die laufenden Partien in einem Raster. Ein Klick öffnet die 3D-Kamera der gewünschten Arena.
 
 ### Kampf aus der Nähe
 
 **Matches** öffnen und die gewünschte Begegnung anklicken. Alternativ im Kartenmodus eine belegte Arena und dann **Kamera** wählen. Mit gedrückter Maustaste drehen, per Mausrad oder Plus und Minus zoomen, über die Prozentangabe zurücksetzen. **Alle im Bild** passt die Entfernung an den Abstand der Kämpfer an. Im selben Menü lässt sich eine einzelne Person verfolgen. **Karte** kehrt zur Übersicht zurück.
 
 Die lokale WebGL-Ansicht rekonstruiert Positionen und Blickrichtung. Das Lab fragt bei geöffneter Kamera etwa alle 100 ms den aktuellen Zustand ab und glättet die Bewegung dazwischen. Die Figuren, Waffenbewegungen und Schadensanzeige sind vereinfachte Darstellungen. Projektile, Partikel, Skins und das komplette Flüssigkeitsverhalten des Java-Clients werden nicht simuliert. In BuildUHC stellt die Kamera bis zu 512 beobachtete Einzelblockänderungen pro Arena dar. Bei fehlendem WebGL bleibt die Karte nutzbar. Es wird kein zusätzlicher Account angemeldet.
+
+Mit **Analyse** blendest du Hitboxen, Bewegungsvektoren und den letzten empfangenen Impuls ein. Die gestrichelte Linie zeigt den kürzesten Abstand vom Auge zur Zielbox. Die violette Linie zeigt bei bekannter Blickrichtung eine Referenz von drei Blöcken. Die Reichweite beim Schlag schätzt der virtuelle Client beim Absenden des Angriffs. Der Server kann den Treffer ablehnen.
+
+### Aufnahme und Replay
+
+1. **Aufnahme** drücken und die Seite sichtbar lassen. Du kannst direkt mit den Beispieldaten üben. Während der Aufnahme fragt das Lab etwa alle 100 ms Positionen, Messwerte und die jüngsten Ereignisse ab. Verdeckte Tabs pausieren die Abfrage. In der Aufzeichnung können dadurch Lücken entstehen.
+2. **Beenden** drücken. Die Aufnahme endet auch bei 2.400 Bildern oder knapp 24 MiB. Der Clip liegt nur im Arbeitsspeicher des Tabs. Über **Export** als JSON sichern, bevor du die Seite neu lädst oder eine neue Aufnahme beginnst. Die Datei enthält Spielernamen und Protokollauszüge.
+3. Eine laufende Testserie zuerst abschließen oder stoppen. **Replay** öffnet den Clip, **Import** lädt einen zuvor exportierten Clip. Mit dem Schieberegler springst du zu einem Bild, mit den Pfeiltasten im Bedienfeld gehst du bildweise vor oder zurück. Der Geschwindigkeitswähler reicht von 0,1× bis 2×. Auch die 3D-Kamera und **Analyse** funktionieren bei der Wiedergabe.
+4. Über **Zurück zu Live** wechselst du zur aktuellen Sitzung. Während des Replays sind die Spielaktionen gesperrt. Manuell verbundene Spieler und die Testinstanz laufen weiter.
+
+Das Replay bildet die beobachteten Zustände ab. Es enthält keine vollständige Paketaufzeichnung und führt die Partie beim Import nicht erneut aus.
 
 ### Spieler und Kartendaten
 
@@ -22,15 +33,31 @@ Wähle einen Kopf oder eine Zeile in der Spielerliste. Die Detailansicht folgt d
 
 ## Einen Gegner hinzufügen
 
-1. Im Projektordner **Start-Lab.cmd** öffnen. Dafür brauchst du Node.js 22 oder neuer und die mitgelieferte `obsidian-0.16.exe`. Der Starter öffnet das [Dashboard](http://127.0.0.1:8765) und eine leere lokale Testinstanz. Falls sich der Browser nicht öffnet, die Adresse manuell aufrufen.
+1. Im Projektordner **Start-Lab.cmd** öffnen. Dafür brauchst du Node.js 22 oder neuer und die mitgelieferte `obsidian-0.26.exe`. Der Starter öffnet das [Dashboard](http://127.0.0.1:8765) und eine leere lokale Testinstanz. Falls sich der Browser nicht öffnet, die Adresse manuell aufrufen.
 2. In Minecraft Java über **Direktverbindung** mit `127.0.0.1:25566` verbinden. Der normale Server auf Port 25565 wird nicht verwendet.
 3. Im Dashboard **LabNova** hinzufügen, **Kämpfen** und die automatische Annahme auswählen.
-4. Im Spiel `/obsidian duel LabNova classic` eingeben. Alternativ im Dashboard **Unranked** auswählen und selbst mit `/obsidian queue classic` derselben Warteschlange beitreten.
-5. Mit **Verlassen / Aufgeben** eine laufende Partie aufgeben. **Trennen** schließt die Verbindung. Mit **Strg+C** in der Lab-Konsole den Testserver und das Dashboard beenden. Das Schließen des Browser-Tabs allein beendet die Prozesse nicht.
+4. Im Spiel `/obsidian duel LabNova classic` eingeben. Alternativ im Dashboard **Unranked beitreten** auswählen und selbst mit `/obsidian queue classic` derselben Warteschlange beitreten.
+5. Mit **Aufgeben** eine laufende Partie aufgeben. **Verbindung trennen** schließt die Verbindung. Mit **Strg+C** in der Lab-Konsole den Testserver und das Dashboard beenden. Das Schließen des Browser-Tabs allein beendet die Prozesse nicht.
 
-Der Gegner kann stehen bleiben, sich nähern oder kämpfen. Er reagiert auf Treffer und nutzt je nach Kit Heiltränke, Geschwindigkeit, Äpfel und Perlen. Die Bewegung setzt die ebenen Practice-Arenen auf Höhe 65 voraus. Sie ist kein vollständiger Minecraft-Client und beherrscht keine komplexe Wegfindung. Für manuelle Teamkämpfe einen Gegner als Ziel eintragen. Im automatischen 2v2 übernimmt das Werkzeug die Zielzuordnung.
+Der Gegner kann stehen bleiben, sich nähern oder kämpfen. Er reagiert auf Treffer und nutzt je nach Kit Heiltränke, Suppe, Äpfel, Bogen oder Perlen. Die Bewegung orientiert sich an der ebenen Kampffläche auf Höhe 65 oder am Dohyo-Ring auf Höhe 71. Der virtuelle Gegner beherrscht keine komplexe Wegfindung. Für manuelle Teamkämpfe einen Gegner als Ziel eintragen. Im automatischen 2v2 übernimmt das Werkzeug die Zielzuordnung.
 
 Über das Dashboard kannst du Duelle und Partys verwalten, zuschauen oder einen Rückkampf anfordern. Bei aktivierter automatischer Annahme werden sowohl Duell- als auch Party-Einladungen angenommen. Im Feld für Practice-Befehle reichen zum Beispiel `vote Highlands`, `party split classic`, `party leave`, `profile` und `history`. Das Lab erlaubt nur die in rules.mjs freigegebenen Practice-Befehle.
+
+### Kits und Warteschlange
+
+Die 14 Kits stehen für direkte Duelle und Warteschlangen zur Verfügung. Benutze im Spiel zum Beispiel `/obsidian duel LabNova boxing`. Im Dashboard ergänzt **Weiterer Practice-Befehl** das Präfix `/obsidian` selbst.
+
+| Eingabe im Dashboard | Wirkung |
+| --- | --- |
+| `queue sumo` | Unranked auf Dohyo beitreten |
+| `ranked archer` | In die gewertete Archer-Warteschlange einreihen |
+| `queue status` | Aktuellen Stand abfragen |
+| `queue ping 100` | Ping-Grenze beim Matchmaking einstellen |
+| `queue region any` | Regionseinschränkung aufheben |
+| `vote Dohyo` | Kartenstimme abgeben |
+| `top boxing` | Rangliste für Boxing abfragen |
+
+**Simulierter Ping** lässt sich beim Hinzufügen, in den Verhaltenseinstellungen und für eine Testserie setzen. Wähle Aus, 10, 30, 60, 100 oder 150 ms. **Gemischt** verteilt die fünf Verzögerungen reihum. Nach der Anmeldung verzögert der virtuelle Client eingehende und ausgehende Daten jeweils um die Hälfte des Werts. Der eigene Java-Client bleibt davon unberührt. Die tatsächliche Laufzeit kann durch Serverlast und lokale Verarbeitung höher ausfallen. Paketverlust und wechselnde Netzqualität werden nicht simuliert. Der Befehl `queue ping` ändert nur den Suchfilter.
 
 ## Automatische Serien
 
@@ -38,13 +65,25 @@ Vor dem Start alle manuellen Testspieler trennen und selbst die Testinstanz verl
 
 | Szenario | Geprüfter Ablauf |
 | --- | --- |
-| Kit-Rotation | Unranked ab dem ausgewählten Kit, anschließend zyklischer Wechsel. Für alle vier Kits mindestens vier Runden wählen. |
+| Kit-Rotation | Unranked ab dem ausgewählten Kit, anschließend zyklischer Wechsel. Für alle 14 Kits mindestens 14 Runden wählen. |
 | Ranked | Getrennte Queue, Sieg und Niederlage, symmetrische Elo-Änderung und Abgleich mit dem Profil. |
 | Verbindungsabbruch | Ein Gegner trennt sich nach dem Countdown. Der andere erhält den Sieg. Der getrennte Spieler meldet sich mit derselben Identität erneut an. |
 | Party · 2v2 | Einladungen und Beitritt, Teams aus jeweils zwei Spielern, gemeinsame Wertung. Spielerzahl durch vier teilbar. |
 | BuildUHC | Ein Spieler platziert einen Block, prüft den Verbrauch und gibt auf. Ab zwei Runden prüft das erneute Platzieren an derselben Stelle auch die Wiederverwendung des Bauplatzes. |
 
-Das Lab kontrolliert die sichtbaren Gegner, das Kit, die Rückkehr zur Lobby sowie Leben und Inventar. Bei Rotation, Ranked und 2v2 erzwingt es nach 30 Sekunden ohne Entscheidung eine Aufgabe, damit die Serie weiterläuft. Solche Aufgaben werden protokolliert. Siege und Niederlagen zählen die beteiligten Spieler. Die Anzeige für TPS, MSPT, Spielerzahl und unter Windows den Arbeitsspeicher der Serverinstanz aktualisiert sich etwa alle fünf Sekunden. Diese lokalen Testläufe ersetzen keine Latenztests mit echten Spielern.
+Die Rotation folgt dieser Reihenfolge ab dem gewählten Startkit und beginnt danach wieder vorne.
+
+1. `classic`, `nodebuff`, `combo`, `builduhc`
+2. `boxing`, `sumo`, `soup`, `gapple`
+3. `bedfight`, `fireballfight`, `pearlfight`, `archer`, `bridge`, `stickfight`
+
+Das Lab prüft die sichtbaren Gegner, die Startausrüstung stichprobenartig, die Rückkehr zur Lobby sowie Leben und Inventar. Bei Sumo und StickFight prüft es auch Karte und Starthöhe. Eine erfolgreiche Serie belegt nicht, dass jede einzelne Spielregel oder jeder natürliche Siegweg des Kits funktioniert.
+
+Bei Rotation, Ranked und 2v2 erzwingt das Lab nach 30 Sekunden ohne Entscheidung eine Aufgabe. Für Gapple, Boxing, Soup, Bridge, BedFight und FireballFight sind es 90 Sekunden. Solche Aufgaben werden protokolliert. Siege und Niederlagen zählen die beteiligten Spieler. Die Anzeige für TPS, MSPT, Spielerzahl und unter Windows den Arbeitsspeicher der Serverinstanz aktualisiert sich etwa alle fünf Sekunden. Diese lokalen Testläufe ersetzen keine Latenztests mit echten Spielern.
+
+### Messwerte und Fehlerberichte
+
+Öffne **Leistung & Fehler** für die Verlaufskurven von TPS, Millisekunden pro Tick und Arbeitsspeicher. Live zeigt das Dashboard bis zu 120 Stichproben, bei der Wiedergabe bis zu 120 Bilder bis zur gewählten Position. Mehrere Stichproben können denselben Servermesswert enthalten. Bei einer kontrollierten Aufgabe oder einem Serienfehler hält das Lab bis zu zehn Berichte vor. **Bericht exportieren** speichert einen JSON-Schnappschuss mit Grund, Spielern, Messwerten und den letzten 20 Ereignissen. Sichere benötigte Berichte vor dem Beenden der Sitzung. Fehlerberichte lassen sich nicht als Replay importieren.
 
 ## Trennung und Betrieb
 
@@ -61,7 +100,8 @@ node --test tools/lab/monitor.test.mjs tools/lab/client.test.mjs tools/lab/fight
 Die gerenderten Ansichten sind enthalten. Nach Änderungen an den Layouts im Projektordner unter PowerShell 7.4+ ausführen. Dafür werden Rust und Node.js 22.2 oder neuer benötigt.
 
 ```powershell
-rustc --edition 2024 tools/lab/export-layouts.rs -o "$env:TEMP/obsidian-atlas.exe"
+cargo build -p obsidian-practice
+rustc --edition 2024 tools/lab/export-layouts.rs --extern obsidian_practice=target/debug/libobsidian_practice.rlib -o "$env:TEMP/obsidian-atlas.exe"
 & "$env:TEMP/obsidian-atlas.exe" > "$env:TEMP/obsidian-layouts.txt"
 node tools/lab/render-maps.mjs "$env:TEMP/obsidian-layouts.txt"
 ```

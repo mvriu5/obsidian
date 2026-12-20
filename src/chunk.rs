@@ -1,12 +1,10 @@
 //! Overworld columns from Y = -64 through Y = 319.
 use crate::wire::Packet;
 use crate::{registry::BIOME, wire::var};
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::{
-        Arc, LazyLock, OnceLock,
-        mpsc::{self, Receiver, SyncSender},
-    },
+use std::sync::{
+    Arc, LazyLock, OnceLock,
+    atomic::{AtomicUsize, Ordering},
+    mpsc::{self, Receiver, SyncSender},
 };
 
 const LEVEL_CHUNK_WITH_LIGHT: i32 = 0x2f;
@@ -24,6 +22,31 @@ enum Terrain {
 static COLUMN: LazyLock<Vec<u8>> = LazyLock::new(|| encode(Terrain::Flat));
 static ISLAND: LazyLock<Vec<u8>> = LazyLock::new(|| encode(Terrain::Island));
 static AIR: LazyLock<Vec<u8>> = LazyLock::new(|| encode(Terrain::Air));
+
+/// Shared *compressed* frames for public immutable terrain around spawn.
+/// A compressed frame has the same bytes at any threshold that selects
+/// compression. Never cache edits, lighting updates, or encrypted data.
+pub fn compression_slot(body: &[u8]) -> Option<&'static OnceLock<Vec<u8>>> {
+    const SIDE: usize = 25;
+    const AREA: usize = SIDE * SIDE;
+    static SLOTS: [OnceLock<Vec<u8>>; 2 * AREA + 1] = [const { OnceLock::new() }; 2 * AREA + 1];
+    let (xy, data) = body.split_at_checked(8)?;
+    let x = i32::from_be_bytes(xy[..4].try_into().ok()?);
+    let z = i32::from_be_bytes(xy[4..].try_into().ok()?);
+    if x.unsigned_abs() > 12 || z.unsigned_abs() > 12 {
+        return None;
+    }
+    let i = (x + 12) as usize * SIDE + (z + 12) as usize;
+    if data == COLUMN.as_slice() {
+        Some(&SLOTS[i])
+    } else if data == AIR.as_slice() {
+        Some(&SLOTS[AREA + i])
+    } else if x == 0 && z == 0 && data == ISLAND.as_slice() {
+        Some(&SLOTS[2 * AREA])
+    } else {
+        None
+    }
+}
 
 fn encode(kind: Terrain) -> Vec<u8> {
     let surface = if kind == Terrain::Air { 0 } else { SOLID };
@@ -151,15 +174,13 @@ type Job = (Vec<Request>, SyncSender<Vec<ResultFrame>>);
 static WORKERS: LazyLock<Vec<SyncSender<Job>>> = LazyLock::new(|| {
     let count =
         std::thread::available_parallelism().map_or(1, |v| v.get().saturating_sub(1).clamp(1, 4));
-    (0..count).map(|id| worker(id, 1024 / count)).collect()
+    (0..count).map(worker).collect()
 });
-fn worker(id: usize, cache_limit: usize) -> SyncSender<Job> {
+fn worker(id: usize) -> SyncSender<Job> {
     let (tx, rx) = mpsc::sync_channel::<Job>(64);
     std::thread::Builder::new()
         .name(format!("chunk-stream-{id}"))
         .spawn(move || {
-            let mut cache = HashMap::new();
-            let mut fifo = VecDeque::new();
             for (requests, reply) in rx {
                 let mut frames = Vec::with_capacity(requests.len());
                 for Request {
@@ -169,22 +190,10 @@ fn worker(id: usize, cache_limit: usize) -> SyncSender<Job> {
                     lights,
                 } in requests
                 {
-                    let base = terrain.then(|| {
-                        let key = (at, void);
-                        if !cache.contains_key(&key) && fifo.len() == cache_limit {
-                            cache.remove(&fifo.pop_front().unwrap());
-                        }
-                        cache
-                            .entry(key)
-                            .or_insert_with(|| {
-                                fifo.push_back(key);
-                                match (void, at) {
-                                    (false, [x, z]) => chunk(x, z),
-                                    (true, [0, 0]) => frame(0, 0, &ISLAND),
-                                    (true, [x, z]) => frame(x, z, &AIR),
-                                }
-                            })
-                            .clone()
+                    let base = terrain.then(|| match (void, at) {
+                        (false, [x, z]) => chunk(x, z),
+                        (true, [0, 0]) => frame(0, 0, &ISLAND),
+                        (true, [x, z]) => frame(x, z, &AIR),
                     });
                     let lit = !lights.is_empty();
                     let light = (!terrain || lit).then(|| lights.packet());
@@ -202,19 +211,19 @@ fn worker(id: usize, cache_limit: usize) -> SyncSender<Job> {
     tx
 }
 
-pub fn submit(requests: Vec<Request>) -> Option<Receiver<Vec<ResultFrame>>> {
+pub fn submit(requests: Vec<Request>) -> Result<Receiver<Vec<ResultFrame>>, Vec<Request>> {
     let (tx, rx) = mpsc::sync_channel(1);
-    // Prefer a stable worker for identical batches to reuse cached terrain.
-    let [x, z] = requests.first()?.at;
-    let first = (x.wrapping_mul(31) ^ z) as usize % WORKERS.len();
+    // Login bursts at a common spawn should not queue on a single worker.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let first = NEXT.fetch_add(1, Ordering::Relaxed) % WORKERS.len();
     let mut job = (requests, tx);
     for i in 0..WORKERS.len() {
         match WORKERS[(first + i) % WORKERS.len()].try_send(job) {
-            Ok(()) => return Some(rx),
+            Ok(()) => return Ok(rx),
             Err(mpsc::TrySendError::Full(j) | mpsc::TrySendError::Disconnected(j)) => job = j,
         }
     }
-    None
+    Err(job.0)
 }
 
 // Block light is separate from sky light. Use max-composition and a

@@ -3,7 +3,7 @@ use super::*;
 use crate::settings::PRACTICE_WORLDS as WORLDS;
 use obsidian_practice::{Action, Kit};
 
-pub(super) const COMMANDS: [&str; 20] = [
+pub(super) const COMMANDS: [&str; 27] = [
     "practice",
     "kits",
     "queue",
@@ -24,6 +24,13 @@ pub(super) const COMMANDS: [&str; 20] = [
     "top",
     "hide",
     "spectate",
+    "result",
+    "friend",
+    "friends",
+    "settings",
+    "effect",
+    "season",
+    "rewards",
 ];
 
 impl Runtime {
@@ -71,18 +78,149 @@ pub(super) struct Round {
     people: Vec<(i32, String, String)>,
     hits: [u32; 2],
     damage: [f32; 2],
+    scores: std::collections::BTreeMap<i32, Stats>,
+    departed: Option<(i32, Inventory, f32)>,
+    map: usize,
 }
-pub(super) fn hit(rt: &mut Runtime, id: i32, damage: f32) {
-    if let Some(r) = rt.practice.arena(id).and_then(|n| rt.matches.get_mut(&n))
-        && r.people.len() == 2
-        && let Some(i) = r.people.iter().position(|p| p.0 == id)
-    {
-        r.hits[i] += 1;
-        r.damage[i] += damage.max(0.);
+
+#[derive(Default, Clone)]
+struct Stats {
+    swings: u32,
+    attempts: u32,
+    hits: u32,
+    combo: u32,
+    longest: u32,
+    last: u64,
+    kills: u32,
+    attacker: Option<(i32, u64)>,
+}
+impl Round {
+    fn side(&self, players: &[Player], i: usize, elo: i32) -> practice_ui::Side {
+        let (id, _, name) = &self.people[i];
+        let data = self.scores.get(id).cloned().unwrap_or_default();
+        let (inventory, hp) = players
+            .iter()
+            .find(|p| p.id == *id)
+            .map(|p| (p.inventory.clone(), p.hp))
+            .or_else(|| {
+                self.departed
+                    .as_ref()
+                    .filter(|v| v.0 == *id)
+                    .map(|v| (v.1.clone(), v.2))
+            })
+            .unwrap_or_default();
+        let pots = inventory
+            .player_slots()
+            .iter()
+            .filter(|s| s.item == crate::stack::Item::SplashHealing)
+            .map(|s| u32::from(s.count))
+            .sum();
+        practice_ui::Side {
+            name: name.clone(),
+            inventory,
+            kills: data.kills,
+            hits: data.hits,
+            misses: data.swings.max(data.attempts).saturating_sub(data.hits),
+            damage: self.damage[i],
+            longest_combo: data.longest,
+            pots,
+            hearts: hp.max(0.) / 2.,
+            elo,
+        }
     }
 }
-fn prepare(rt: &mut Runtime, world: &str, index: usize) -> Result<(), String> {
-    let cells = obsidian_practice::maps::build(index)
+fn round(rt: &mut Runtime, id: i32) -> Option<&mut Round> {
+    let n = rt.practice.arena(id)?;
+    rt.matches.get_mut(&n)
+}
+pub(super) fn departing(a: &Player, rt: &mut Runtime) {
+    if let Some(r) = round(rt, a.id) {
+        r.departed = Some((a.id, a.inventory.clone(), a.hp));
+    }
+}
+pub(super) fn attempt(rt: &mut Runtime, id: i32, swing: bool) {
+    if rt.practice.fighting(id)
+        && let Some(r) = round(rt, id)
+    {
+        let stats = r.scores.entry(id).or_default();
+        if swing {
+            stats.swings += 1
+        } else {
+            stats.attempts += 1
+        }
+    }
+}
+pub(super) fn points_only(kit: Option<Kit>) -> bool {
+    matches!(kit, Some(Kit::Boxing | Kit::Sumo | Kit::StickFight))
+}
+pub(super) fn hit(rt: &mut Runtime, id: i32, target: i32, damage: f32) -> u32 {
+    let now = rt.practice_time;
+    let Some(r) = round(rt, id) else { return 0 };
+    score_hit(r, id, target, damage, now)
+}
+pub(super) fn objective_line(rt: &Runtime, id: i32, kit: Kit) -> Option<String> {
+    if kit == Kit::Bridge {
+        let [west, east] = rt.practice.goals(id)?;
+        return Some(format!("West {west} : {east} Ost"));
+    }
+    if kit.beds() {
+        return Some(
+            if rt.practice.bed_alive(id) {
+                "Bett intakt"
+            } else {
+                "Letztes Leben"
+            }
+            .into(),
+        );
+    }
+    if kit == Kit::Boxing {
+        let r = rt.matches.get(&rt.practice.arena(id)?)?;
+        let hits = r.scores.get(&id).map_or(0, |s| s.hits);
+        return Some(format!("Treffer   {hits}/100"));
+    }
+    None
+}
+fn score_hit(r: &mut Round, id: i32, target: i32, damage: f32, now: u64) -> u32 {
+    let victim = r.scores.entry(target).or_default();
+    victim.combo = 0;
+    victim.attacker = Some((id, now));
+    let stats = r.scores.entry(id).or_default();
+    stats.hits += 1;
+    stats.combo = if now.saturating_sub(stats.last) <= 40 {
+        stats.combo + 1
+    } else {
+        1
+    };
+    stats.longest = stats.longest.max(stats.combo);
+    stats.last = now;
+    if r.people.len() == 2
+        && let Some(i) = r.people.iter().position(|p| p.0 == id)
+    {
+        r.hits[i] = stats.hits;
+        r.damage[i] += damage.max(0.);
+    }
+    stats.hits
+}
+pub(super) fn bed_hit(a: &Player, rt: &mut Runtime, clicked: [i32; 3]) -> bool {
+    if !rt.practice.break_bed(a.id, clicked) {
+        return false;
+    }
+    for packet in rt
+        .blocks
+        .remove_bed(&a.world, clicked[0])
+        .into_iter()
+        .chain([ui::chat(&format!(
+            "{} hat das gegnerische Bett zerstört!",
+            a.name
+        ))])
+    {
+        rt.events
+            .push(projectiles::Event::Packet(a.world.clone(), packet))
+    }
+    true
+}
+fn prepare(rt: &mut Runtime, world: &str, index: usize, kit: Kit) -> Result<(), String> {
+    let cells = obsidian_practice::maps::build_for(index, kit)
         .into_iter()
         .map(|(pos, name)| {
             crate::blocks::state_id(name)
@@ -105,9 +243,40 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
     let mut parts = line.split_whitespace();
     let cmd = parts.next().unwrap_or("");
     let arg = parts.next().unwrap_or("");
+    if social::command(players, actor, line) {
+        return;
+    }
     let a = &mut players[i];
+    if matches!(cmd, "queue" | "ranked" | "unranked")
+        && let Some(db) = rt.ratings.as_ref()
+    {
+        let key = a.key();
+        let kit = line
+            .split_whitespace()
+            .skip(1)
+            .find_map(Kit::parse)
+            .unwrap_or(Kit::Classic);
+        rt.practice.update_profile(
+            actor,
+            kit,
+            db.elo(&key, kit),
+            a.latency,
+            db.games(&key, kit),
+        );
+    }
     match cmd {
-        "menu" | "challenge" | "editor" => return practice_ui::open(players, i, rt, line),
+        "season" | "rewards" => {
+            if let Some(db) = rt.ratings.as_ref() {
+                a.chat(&db.season());
+                for line in db.rewards(&a.key()) {
+                    a.chat(&line)
+                }
+            }
+            return;
+        }
+        "result" | "menu" | "challenge" | "editor" => {
+            return practice_ui::open(players, i, rt, line);
+        }
         "profile" | "history" | "top" => {
             let Some(db) = rt.ratings.as_ref() else {
                 return;
@@ -119,6 +288,11 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
                 _ => ("Rangliste", db.top(Kit::parse(arg).unwrap_or(Kit::Classic))),
             };
             a.chat(title);
+            if cmd == "profile"
+                && let Some(title) = db.title(&key)
+            {
+                a.chat(&title)
+            }
             for line in lines {
                 a.chat(&line)
             }
@@ -193,7 +367,34 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
     }
     rt.practice_time += 1;
     for i in 0..players.len() {
+        let id = players[i].id;
+        if !players[i].dead
+            && !players[i].pending
+            && !players[i].spectating
+            && rt.practice.fighting(id)
+        {
+            let pos = players[i].pos;
+            match rt.practice.kit(id) {
+                Some(Kit::Sumo | Kit::StickFight) if obsidian_practice::maps::sumo_out(pos) => {
+                    players[i].die("Ring out")
+                }
+                Some(Kit::Bridge) if pos[1] < 64.95 => players[i].die("Bridge"),
+                Some(Kit::Bridge) => {
+                    let actions = rt.practice.goal(id, pos);
+                    apply(players, rt, actions);
+                }
+                _ => {}
+            }
+        }
         if players[i].dead {
+            let now = rt.practice_time;
+            if let Some(r) = round(rt, id)
+                && let Some((killer, t)) = r.scores.entry(id).or_default().attacker.take()
+                && now.saturating_sub(t) <= 200
+            {
+                r.scores.entry(killer).or_default().kills += 1;
+                social::kill(players, killer, id);
+            }
             let actions = rt.practice.death(players[i].id);
             apply(players, rt, actions);
         }
@@ -229,7 +430,7 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                             .map(|p| (p.id, p.key(), p.name.clone()))
                     })
                     .collect::<Vec<_>>();
-                if people.len() != ids.len() || prepare(rt, world, map).is_err() {
+                if people.len() != ids.len() || prepare(rt, world, map, kit).is_err() {
                     for id in ids {
                         let cancel = rt.practice.disconnect(id);
                         apply(players, rt, cancel);
@@ -243,6 +444,9 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                         people,
                         hits: [0; 2],
                         damage: [0.; 2],
+                        scores: Default::default(),
+                        departed: None,
+                        map,
                     },
                 );
                 let (_, reach, base) = rt.rules(world);
@@ -253,6 +457,50 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                 for (side, id) in ids.into_iter().enumerate() {
                     transfer(players, rt, id, Some((world, Some(kit), side)));
                     rt.plugins.event(18, id, arena as i32, kit as i32);
+                }
+            }
+            Action::Respawn(id) => {
+                if let Some(i) = players
+                    .iter()
+                    .position(|a| a.id == id && a.before_match.is_some())
+                    && let Some(kit) = rt.practice.kit(id)
+                {
+                    if let Some(r) = round(rt, id) {
+                        let stats = r.scores.entry(id).or_default();
+                        stats.attacker = None;
+                        stats.combo = 0;
+                    }
+                    players.swap(0, i);
+                    let (a, rest) = players.split_first_mut().unwrap();
+                    depart(a, rest);
+                    rt.events.extend(rt.projectiles.remove_owner(id));
+                    rt.blocks.cancel(id);
+                    a.close_workbench(rt);
+                    a.cancel_use();
+                    a.clear_items();
+                    let prev = a.inventory.state_id();
+                    a.inventory = Inventory::practice_kit(kit);
+                    if let Some(order) = rt
+                        .ratings
+                        .as_ref()
+                        .and_then(|db| db.load_layout(&a.key(), kit))
+                    {
+                        a.inventory.apply_layout(&order);
+                    }
+                    a.inventory.after_swap(prev);
+                    a.hp = 20.;
+                    a.dead = false;
+                    a.xp = 0;
+                    a.sneak = false;
+                    a.immunity = HurtResistance::default();
+                    a.teleport_facing(a.home, if a.home[0] < 0. { -90. } else { 90. }, 0.);
+                    a.emit(a.vitals());
+                    a.sync_status(rt.practice_time.saturating_mul(50));
+                    a.gain(0);
+                    a.emit(visuals::speed(a.id, false, a.items.speed()));
+                    a.batch(a.inventory.resume_packets());
+                    arrive(a, rest);
+                    players.swap(0, i);
                 }
             }
             Action::Eliminated(id) => {
@@ -270,7 +518,7 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                     let prev = a.inventory.state_id();
                     a.inventory = Inventory::default();
                     a.inventory.after_swap(prev);
-                    a.teleport_facing([0.5, 65., -12.5], 0., 0.);
+                    a.teleport_facing(observer(rt, &a.world), 0., 0.);
                     a.emit(a.vitals());
                     a.batch(a.inventory.resume_packets());
                     arrive(a, rest);
@@ -295,13 +543,24 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                         ranked,
                         [(&a.1, &a.2), (&b.1, &b.2)],
                         win,
-                        rt.practice_time.saturating_sub(r.start),
+                        rt.practice_time.saturating_sub(r.start + 60),
                         r.hits,
                         r.damage,
                     ) {
                         Ok(delta) => {
+                            let mut report = practice_ui::Report {
+                                kit,
+                                ranked,
+                                seconds: rt.practice_time.saturating_sub(r.start + 60) / 20,
+                                sides: [r.side(players, 0, delta[0]), r.side(players, 1, delta[1])],
+                            };
                             for (n, p) in r.people.iter().enumerate() {
                                 if let Some(a) = players.iter_mut().find(|a| a.id == p.0) {
+                                    if n == 1 {
+                                        report.sides.swap(0, 1)
+                                    }
+                                    a.report = Some(report.clone());
+                                    a.chat("/obsidian result | Statistik & Inventare");
                                     a.chat(&format!(
                                         "{} Treffer | {:.1} Schaden | {:+} Elo",
                                         r.hits[n], r.damage[n], delta[n]
@@ -332,6 +591,13 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
     }
 }
 
+fn observer(rt: &Runtime, world: &str) -> [f64; 3] {
+    let ring = rt
+        .matches
+        .iter()
+        .any(|(i, r)| WORLDS[*i] == world && r.map == 6);
+    [0.5, if ring { 73. } else { 65. }, -12.5]
+}
 fn transfer(
     players: &mut [Player],
     rt: &mut Runtime,
@@ -389,15 +655,27 @@ fn transfer(
             }
             a.items.uhc = kit == Kit::BuildUhc;
             let left = side % 2 == 0;
-            a.home = [
-                if left { -9.5 } else { 10.5 },
-                65.,
-                0.5 + (side / 2) as f64 * 2.5,
-            ];
+            a.home = match kit {
+                Kit::Sumo | Kit::StickFight => [
+                    if left { -3.5 } else { 4.5 },
+                    71.,
+                    0.5 + (side / 2) as f64 * 1.5,
+                ],
+                Kit::Bridge => [
+                    if left { -9.5 } else { 10.5 },
+                    65.,
+                    0.5 + [0., 1., -1.][side / 2 % 3],
+                ],
+                _ => [
+                    if left { -9.5 } else { 10.5 },
+                    65.,
+                    0.5 + (side / 2) as f64 * 2.5,
+                ],
+            };
             (a.home, if left { -90. } else { 90. }, 0.)
         } else {
             a.spectating = true;
-            ([0.5, 65., -12.5], 0., 0.)
+            (observer(rt, &a.world), 0., 0.)
         }
     } else {
         let old = a.before_match.take().expect("paired Practice transfer");
@@ -425,4 +703,54 @@ fn transfer(
     a.batch(rt.projectiles.visible(&a.world));
     arrive(a, rest);
     players.swap(i, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Round {
+        Round {
+            start: 0,
+            people: vec![
+                (1, "a".into(), "Alice".into()),
+                (2, "b".into(), "Bob".into()),
+            ],
+            hits: [0; 2],
+            damage: [0.; 2],
+            scores: Default::default(),
+            departed: None,
+            map: 0,
+        }
+    }
+    #[test]
+    fn report_retains_departed_gear_and_counts_one_swing_per_attack() {
+        let mut r = fixture();
+        r.departed = Some((1, Inventory::practice_kit(Kit::Classic), 9.));
+        score_hit(&mut r, 1, 2, 2., 5);
+        let s = r.scores.get_mut(&1).unwrap();
+        s.swings = 3;
+        s.attempts = 2;
+        let side = r.side(&[], 0, -16);
+        assert_eq!(
+            (side.hits, side.misses, side.hearts, side.elo),
+            (1, 2, 4.5, -16)
+        );
+        assert!(!side.inventory.player_slots()[27].is_empty());
+    }
+    #[test]
+    fn combo_breaks_on_counterhit_or_timeout_without_losing_points() {
+        let mut r = fixture();
+        for t in [10, 20, 61] {
+            score_hit(&mut r, 1, 2, 0., t);
+        }
+        assert_eq!(r.scores[&1].combo, 1);
+        score_hit(&mut r, 2, 1, 0., 62);
+        assert_eq!(r.scores[&1].combo, 0);
+        for i in 4..=100 {
+            assert_eq!(score_hit(&mut r, 1, 2, 0., i as u64 + 62), i);
+        }
+        assert_eq!(r.hits, [100, 1]);
+        assert_eq!(r.damage, [0.; 2]);
+        assert_eq!(r.scores[&1].longest, 97);
+    }
 }

@@ -1,5 +1,6 @@
 //! Obsidian event ABI. The only imports are the bounded "obsidian" functions
 //! below. The host chooses each module's config and persistence paths.
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -45,6 +46,20 @@ fn read_small(path: &Path) -> io::Result<String> {
 }
 
 #[derive(Default)]
+struct Viewer {
+    world: String,
+    admin: bool,
+    count: i32,
+}
+
+struct Timer {
+    left: u32,
+    period: u32,
+    actor: i32,
+    token: i32,
+}
+
+#[derive(Default)]
 struct Host {
     limits: StoreLimits,
     config: Values,
@@ -58,7 +73,8 @@ struct Host {
     admin: bool,
     args: String,
     ui: Vec<Ui>,
-    timers: Vec<(u32, i32, i32)>,
+    timers: Vec<Timer>,
+    viewers: Arc<BTreeMap<i32, Viewer>>,
     calls: u8,
     ticks: u32,
 }
@@ -173,6 +189,58 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     l.func_wrap("obsidian", "is_admin", |c: Caller<'_, Host>| {
         i32::from(c.data().admin)
     })?;
+    l.func_wrap(
+        "obsidian",
+        "has_permission",
+        |mut c: Caller<'_, Host>, ptr: i32, len: i32| -> i32 {
+            let Some(key) = string(&mut c, ptr, len, 27).filter(|k| valid_key(k)) else {
+                return 0;
+            };
+            let h = c.data();
+            let permission = h.config.get(&format!("perm_{key}")).copied().unwrap_or(0);
+            i32::from(
+                h.actor > 0
+                    && match permission {
+                        1 => h.admin || h.viewers.get(&h.actor).is_some_and(|v| v.admin),
+                        2 => true,
+                        _ => false,
+                    },
+            )
+        },
+    )?;
+    l.func_wrap(
+        "obsidian",
+        "world_name",
+        |mut c: Caller<'_, Host>, ptr: i32, cap: i32| -> i32 {
+            if !c.data_mut().budget() || ptr < 0 || cap < 0 {
+                return -1;
+            }
+            let h = c.data();
+            let Some(v) = h
+                .viewers
+                .get(&h.actor)
+                .filter(|v| v.world.len() <= cap as usize)
+            else {
+                return -1;
+            };
+            let name = v.world.clone();
+            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+                return -1;
+            };
+            if mem.write(&mut c, ptr as usize, name.as_bytes()).is_err() {
+                return -1;
+            }
+            name.len() as i32
+        },
+    )?;
+    l.func_wrap(
+        "obsidian",
+        "world_population",
+        |c: Caller<'_, Host>| -> i32 {
+            let h = c.data();
+            h.viewers.get(&h.actor).map_or(-1, |v| v.count)
+        },
+    )?;
     // Display labels are read-only metadata, independent of a player's session.
     l.func_wrap(
         "obsidian",
@@ -222,7 +290,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         "obsidian",
         "ui",
         |mut c: Caller<'_, Host>, kind: i32, ptr: i32, len: i32| -> i32 {
-            let text = if kind == 9 && len == 0 {
+            let text = if (9..=11).contains(&kind) && len == 0 {
                 if !c.data_mut().budget() {
                     return 0;
                 }
@@ -236,8 +304,8 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let h = c.data_mut();
             if h.actor <= 0
                 || h.ui.len() >= 16
-                || !(1..=9).contains(&kind)
-                || (h.practice_event && kind > 5)
+                || !(1..=11).contains(&kind)
+                || (h.practice_event && (6..=9).contains(&kind))
                 || text.chars().any(|ch| ch.is_control() && ch != '\n')
             {
                 return 0;
@@ -258,8 +326,49 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             if !h.budget() || !(1..=72_000).contains(&delay) || h.timers.len() >= 32 {
                 return 0;
             }
-            h.timers.push((delay as u32, h.actor, token));
+            h.timers.push(Timer {
+                left: delay as u32,
+                period: 0,
+                actor: h.actor,
+                token,
+            });
             1
+        },
+    )?;
+    l.func_wrap(
+        "obsidian",
+        "every",
+        |mut c: Caller<'_, Host>, period: i32, token: i32| -> i32 {
+            let h = c.data_mut();
+            if !h.budget()
+                || !(1..=72_000).contains(&period)
+                || h.timers.len() >= 32
+                || h.timers
+                    .iter()
+                    .any(|t| t.actor == h.actor && t.token == token)
+            {
+                return 0;
+            }
+            h.timers.push(Timer {
+                left: period as u32,
+                period: period as u32,
+                actor: h.actor,
+                token,
+            });
+            1
+        },
+    )?;
+    l.func_wrap(
+        "obsidian",
+        "cancel_timer",
+        |mut c: Caller<'_, Host>, token: i32| -> i32 {
+            let h = c.data_mut();
+            if !h.budget() {
+                return 0;
+            }
+            let before = h.timers.len();
+            h.timers.retain(|t| t.actor != h.actor || t.token != token);
+            (before - h.timers.len()) as i32
         },
     )?;
     for (name, config) in [("config", true), ("get", false)] {
@@ -359,26 +468,27 @@ impl Plugin {
                     eprintln!("Plugin data {}: {e}", self.name)
                 }
             }
-            let mut due = Vec::new();
-            self.store
-                .data_mut()
-                .timers
-                .retain_mut(|(ticks, actor, token)| {
-                    *ticks = ticks.saturating_sub(1);
-                    if *ticks == 0 && due.len() < 4 {
-                        due.push((*actor, *token));
-                        false
-                    } else {
-                        true
-                    }
-                });
-            for (actor, token) in due {
-                self.call((11, actor, token, 0))?;
+            for timer in &mut h.timers {
+                timer.left = timer.left.saturating_sub(1);
+            }
+            // Requeue repeats at the tail so short periods cannot starve overdue work.
+            for _ in 0..4 {
+                let timers = &mut self.store.data_mut().timers;
+                let Some(i) = timers.iter().position(|t| t.left == 0) else {
+                    break;
+                };
+                let mut timer = timers.remove(i);
+                let args = (11, timer.actor, timer.token, 0);
+                if timer.period != 0 {
+                    timer.left = timer.period;
+                    timers.push(timer);
+                }
+                self.call(args)?;
             }
         }
         let result = self.call(args)?;
         if args.0 == 2 {
-            self.store.data_mut().timers.retain(|t| t.1 != args.1)
+            self.store.data_mut().timers.retain(|t| t.actor != args.1)
         }
         Ok(result)
     }
@@ -388,6 +498,33 @@ impl Plugin {
 pub struct Plugins(Vec<Plugin>);
 
 impl Plugins {
+    pub fn sync_viewers<'a>(&mut self, players: impl Iterator<Item = (i32, &'a str, bool, bool)>) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut counts = BTreeMap::new();
+        let mut viewers = BTreeMap::new();
+        for (actor, world, admin, hidden) in players {
+            if !hidden {
+                *counts.entry(world).or_insert(0) += 1;
+            }
+            viewers.insert(
+                actor,
+                Viewer {
+                    world: world.into(),
+                    admin,
+                    count: 0,
+                },
+            );
+        }
+        for viewer in viewers.values_mut() {
+            viewer.count = counts.get(viewer.world.as_str()).copied().unwrap_or(0);
+        }
+        let viewers = Arc::new(viewers);
+        for p in &mut self.0 {
+            p.store.data_mut().viewers = Arc::clone(&viewers);
+        }
+    }
     pub fn load() -> Result<Self, String> {
         Self::from_dir(Path::new("plugins")).map_err(|e| format!("plugins: {e}"))
     }
@@ -519,7 +656,7 @@ impl Plugins {
             2 => 16 | 32,
             3 | 6..=9 | 12 | 14 | 15 | 17 => 1,
             4 => 4 | 8,
-            5 | 13 | 16 | 18..=20 => 0,
+            5 | 13 | 16 | 18..=22 => 0,
             _ => return 0,
         };
         let mut flags = 0;
@@ -544,6 +681,50 @@ mod tests {
 
     fn module(body: &str) -> Plugin {
         Plugin::new("test".into(),format!(r#"(module (func (export "obsidian_event") (param i32 i32 i32 i32) (result i32) {body}))"#).as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn viewer_scope_repeating_timer_and_npc_callback() {
+        let mut plugin = Plugin::new(
+            "instance".into(),
+            include_bytes!("../plugins/guide.wat.example"),
+        )
+        .unwrap();
+        plugin
+            .store
+            .data_mut()
+            .config
+            .insert("perm_guide".into(), 1);
+        let mut p = Plugins(vec![plugin]);
+        p.sync_viewers(
+            [
+                (1, "hub", true, false),
+                (2, "hub", false, false),
+                (3, "hub", false, true),
+                (4, "away", true, false),
+            ]
+            .into_iter(),
+        );
+        p.event(21, 1, 0, 0);
+        p.event(21, 2, 0, 0);
+        let items = p.drain_ui();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|u| u.actor == 1));
+        assert_eq!(items[0].kind, 9);
+        assert_eq!(items[1].kind, 11);
+        assert_eq!(p.0[0].store.data().viewers[&1].count, 2);
+        for i in 1..=40 {
+            p.event(5, 0, 0, i);
+        }
+        let items = p.drain_ui();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|u| u.text == "hub"));
+        p.event(22, 1, 990_000_000, 0);
+        assert!(p.0[0].store.data().timers.is_empty());
+        assert_eq!(p.drain_ui()[0].kind, 10);
+        p.event(21, 1, 0, 0);
+        p.event(2, 1, 0, 0);
+        assert!(p.0[0].store.data().timers.is_empty());
     }
 
     #[test]

@@ -10,9 +10,9 @@ const host='127.0.0.1', port=8765, origin='http://'+host+':'+port;
 const files=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/style.css',['style.css','text/css']]]);
 
 files.set('/atlas.js',['atlas.js','text/javascript']);
-for(const file of ['geometry.js','camera.js']) files.set('/'+file,[file,'text/javascript']);
+for(const file of ['geometry.js','camera.js','replay.js']) files.set('/'+file,[file,'text/javascript']);
 files.set('/art.js',['art.js','text/javascript']);
-for(let i=0;i<7;i++) for(const suffix of ['','-top']) {
+for(let i=0;i<8;i++) for(const suffix of ['','-top']) {
   const file='map-'+i+suffix+'.png';
   files.set('/'+file,[file,'image/png']);
 }

@@ -47,7 +47,14 @@ test('item use, attack attempts and expiry are separate from hp',()=>{
 test('all calibrated map images available from strict static routes',async()=>{
   const file=await readFile(new URL('./public/atlas.js',import.meta.url),'utf8');
   const models=JSON.parse(file.match(/\[[\s\S]*\]/)[0]);
-  assert.equal(models.length,7);
+  assert.equal(models.length,8);
+  assert.equal(models[7].name,'Dohyo');
+  const geometry=await readFile(new URL('./public/geometry.js',import.meta.url),'utf8');
+  const {arenas}=JSON.parse(geometry.match(/\{.*\}/)[0]);
+  assert.equal(arenas.length,models.length-1);
+  const ring=Buffer.from(arenas[6],'base64');
+  // Coordinates use an offset of 128. The ring surface is one block below the feet.
+  assert.ok(ring.some((x,i)=>i%4===0 && x===128 && ring[i+1]===127 && ring[i+2]===128));
   for(const m of models)for(const p of [m.top,m.iso]){
     const handle=handler({});
     let buffer;
@@ -76,4 +83,19 @@ test('camera receives orientation and bounded BuildUHC edits once per arena',()=
   assert.equal(players[0].yaw,-90);
   assert.deepEqual(players[0].blocks,[[4,0,2,14]]);
   assert.equal(players[1].blocks,undefined);
+});
+
+test('attack estimates use eye height and target bounds; old velocity decays',()=>{
+  const p=record(1,2);
+  p.client.peers.get(2).sneak=true;
+  const xyz=Buffer.alloc(24);
+  [1.25,65,3].forEach((v,i)=>xyz.writeDoubleBE(v,8*i));
+  observeAction(p,31,[xyz,Buffer.alloc(8)],1234);
+  observeAction(p,1,[Buffer.from([2])],1234);
+  const a=snapshot([p],1250);
+  assert.deepEqual(a.players[0].velocity,[.25,0,0]);
+  assert.deepEqual(a.guests[0].hitbox,[.6,1.5]);
+  assert.equal(a.players[0].reach,3.702);
+  assert.equal(a.players[0].attackTarget,'P2');
+  assert.deepEqual(snapshot([p],1500).players[0].velocity,[0,0,0]);
 });

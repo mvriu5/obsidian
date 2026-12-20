@@ -14,6 +14,8 @@ mod practice;
 mod practice_ui;
 #[path = "ratings.rs"]
 mod ratings;
+#[path = "social.rs"]
+mod social;
 #[path = "storage.rs"]
 mod storage;
 #[path = "watch.rs"]
@@ -57,6 +59,8 @@ struct Player {
     watch: watch::Watch,
     hud: hud::Hud,
     panel: practice_ui::Panel,
+    social: social::Settings,
+    report: Option<practice_ui::Report>,
     spectating: bool,
     hidden: bool,
     verified: bool,
@@ -131,6 +135,8 @@ impl Player {
     fn new(id: i32, uuid: [u8; 16], name: String, out: SyncSender<Packet>, home: [f64; 3]) -> Self {
         Self {
             before_match: None,
+            report: None,
+            social: Default::default(),
             watch: Default::default(),
             hud: Default::default(),
             panel: Default::default(),
@@ -250,6 +256,9 @@ impl Player {
         }
     }
     fn attack(&mut self, others: &mut [Player], target: i32, now: u64, rt: &mut Runtime) {
+        if features::npc_click(self, target, rt) {
+            return;
+        }
         let (pvp, reach, c) = rt.rules(&self.world);
         if (self.before_match.is_some() && !rt.practice.can_hit(self.id, target))
             || !pvp
@@ -275,6 +284,7 @@ impl Player {
         }) else {
             return;
         };
+        practice::attempt(rt, self.id, false);
         let (distance, rewind) = match b.physics.hit(
             &rt.blocks,
             &self.world,
@@ -317,7 +327,13 @@ impl Player {
             && self.velocity[1] < 0.
             && now.saturating_sub(self.last_move) < 150;
         let weapon = self.inventory.held(0);
-        let mut raw = c.damage(self.inventory.weapon(), crit, weapon.sharpness);
+        let kit = rt.practice.kit(self.id);
+        let point_mode = practice::points_only(kit);
+        let mut raw = if point_mode {
+            1.
+        } else {
+            c.damage(self.inventory.weapon(), crit, weapon.sharpness)
+        };
         let blocked = b.blocking();
         if blocked {
             raw = (raw + 1.) * 0.5
@@ -336,11 +352,21 @@ impl Player {
         };
         let before = b.hp;
         let shield_broke = blocked && b.damage_shield(applied);
-        b.mitigate(applied);
-        practice::hit(rt, self.id, before - b.hp);
-        b.items.ignite(now, weapon.fire_aspect);
+        if !point_mode {
+            b.mitigate(applied);
+            b.items.ignite(now, weapon.fire_aspect);
+        }
+        let total = practice::hit(rt, self.id, target, before - b.hp);
+        if kit == Some(obsidian_practice::Kit::Boxing) {
+            let label = format!("{} • {total}/100", self.name);
+            self.emit(ui::actionbar(&label));
+            b.emit(ui::actionbar(&label));
+            if total >= 100 {
+                b.die("Boxing");
+            }
+        }
         let mut broken = false;
-        if weapon.item.is_sword() || weapon.item.is_pickaxe() {
+        if !point_mode && (weapon.item.is_sword() || weapon.item.is_pickaxe()) {
             self.inventory.damage(0, 1);
             broken = self.inventory.held(0).is_empty();
             self.batch(self.inventory.resync());
@@ -417,7 +443,11 @@ impl Player {
                     direction,
                     facing,
                     self.sprint,
-                    weapon.knockback,
+                    if kit == Some(obsidian_practice::Kit::StickFight) {
+                        2
+                    } else {
+                        weapon.knockback
+                    },
                 );
                 if self.debug {
                     self.chat(&format!(
@@ -547,6 +577,7 @@ impl Player {
                 if !r.is_empty() {
                     return Err(invalid());
                 }
+                practice::attempt(rt, self.id, true);
                 self.broadcast(others, vec![p::animation(self.id, 0)])
             }
             30..=33 if !self.pending => {
@@ -561,7 +592,7 @@ impl Player {
                     }
                     self.watch.context(
                         self.items.speed(),
-                        !physics::can_crit(&rt.blocks, &self.world, self.pos, self.sneak),
+                        physics::special_motion(&rt.blocks, &self.world, self.pos, self.sneak),
                     );
                     self.watch
                         .movement(self.pos, next, self.ground, now, self.latency);
@@ -614,7 +645,9 @@ impl Player {
                             return Ok(());
                         }
                     } else {
-                        self.land(step.damage, others);
+                        if !practice::points_only(rt.practice.kit(self.id)) {
+                            self.land(step.damage, others);
+                        }
                     }
                 }
                 if kind == 31 || kind == 32 {
@@ -762,6 +795,9 @@ fn add(
             return;
         }
     };
+    if rt.cfg.practice.enabled {
+        social::load(&mut a);
+    }
     a.properties = properties;
     a.local_owner = count == 0;
     a.admin = control::admin(&rt.cfg, &a.name, a.local_owner);
@@ -824,6 +860,18 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
             Ok(s) => println!("{s}"),
             Err(e) => eprintln!("Rejected: {e}"),
         },
+        ["season", "next"] if rt.cfg.practice.enabled => {
+            if rt.matches.is_empty() && !players.iter().any(|a| rt.practice.queued(a.id)) {
+                if let Some(db) = rt.ratings.as_mut() {
+                    match db.rotate() {
+                        Ok(msg) => println!("{msg}"),
+                        Err(e) => eprintln!("{e}"),
+                    }
+                }
+            } else {
+                println!("Finish all matches and queues first.");
+            }
+        }
         ["backup"] => println!(
             "{:?}",
             rt.persist(players)
@@ -1107,6 +1155,7 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
         while let Some(i) = players.iter().position(|a| a.closed) {
             let mut a = players.swap_remove(i);
             if rt.cfg.practice.enabled {
+                practice::departing(&a, &mut rt);
                 let actions = rt.practice.disconnect(a.id);
                 practice::apply(&mut players, &mut rt, actions);
             }
@@ -1139,7 +1188,7 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
                 .event(5, 0, 0, (start.elapsed().as_millis() / 50) as i32);
             features::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
             if rt.cfg.practice.enabled {
-                hud::tick(&mut players, &rt);
+                hud::tick(&mut players, &mut rt);
             }
             watch::tick(&mut players, start.elapsed().as_millis() as u64);
             // Queue combat, corrections and UI before the tick's bulk terrain.

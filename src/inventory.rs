@@ -835,6 +835,9 @@ impl Inventory {
     pub(crate) fn player_slots(&self) -> &[Stack] {
         &self.slots[9..OFF]
     }
+    pub(crate) fn armor_slots(&self) -> &[Stack] {
+        &self.slots[5..9]
+    }
     pub(crate) fn player_slots_mut(&mut self) -> &mut [Stack] {
         &mut self.slots[9..OFF]
     }
@@ -901,6 +904,10 @@ impl Inventory {
             let mut stack = Stack::new(item, count);
             match slot {
                 5..=8 => stack.protection = gear.protection,
+                9..=12 if kit == obsidian_practice::Kit::Gapple => {
+                    stack.protection = gear.protection
+                }
+                MAIN if kit == obsidian_practice::Kit::Archer => stack.power = 2,
                 MAIN => stack.sharpness = gear.sharpness,
                 38 if kit == obsidian_practice::Kit::BuildUhc => stack.power = 3,
                 44 if kit == obsidian_practice::Kit::BuildUhc => {
@@ -1002,7 +1009,10 @@ impl Inventory {
         }
     }
     pub fn armor(&self) -> u8 {
-        self.slots[5..9].iter().map(|s| s.item.armor_points()).sum()
+        self.armor_slots()
+            .iter()
+            .map(|s| s.item.armor_points())
+            .sum()
     }
     pub fn protection(&self) -> u8 {
         self.slots[5..9].iter().map(|s| s.protection.min(4)).sum()
@@ -1403,12 +1413,53 @@ mod tests {
     fn practice_loadouts_are_valid_fresh_inventories() {
         use Item::*;
         use obsidian_practice::Kit;
-        for kit in [Kit::Classic, Kit::NoDebuff, Kit::Combo, Kit::BuildUhc] {
+        for kit in Kit::ALL {
             let inv = round_trip(&Inventory::practice_kit(kit));
             assert_eq!(inv.selected_slot(), 0);
             assert!(inv.held(1).is_empty() && inv.cursor.is_empty());
             assert!(inv.slots[..5].iter().all(|s| s.is_empty()));
             match kit {
+                Kit::StickFight => assert_eq!(inv.held(0).item, Stick),
+                Kit::Archer => {
+                    assert_eq!(inv.held(0).item, Bow);
+                    assert_eq!(inv.held(0).power, 2);
+                    assert!(inv.has_arrow());
+                }
+                Kit::BedFight | Kit::FireballFight => {
+                    assert_eq!(inv.held(0).item, StoneSword);
+                    assert_eq!(inv.slots[37], Stack::new(WhiteWool, 64));
+                    assert_eq!(
+                        inv.slots[41].item.name() == "fire_charge",
+                        kit == Kit::FireballFight
+                    );
+                }
+                Kit::PearlFight => assert_eq!(inv.slots[37], Stack::new(EnderPearl, 16)),
+                Kit::Bridge => {
+                    assert!(inv.has_arrow());
+                    assert_eq!(inv.slots[39], Stack::new(WhiteWool, 64));
+                }
+                Kit::Boxing => {
+                    assert_eq!(inv.held(0).item, DiamondSword);
+                    assert_eq!(inv.armor(), 0);
+                    assert_eq!(inv.slots.iter().filter(|s| !s.is_empty()).count(), 1);
+                }
+                Kit::Sumo => assert!(inv.slots.iter().all(|s| s.is_empty())),
+                Kit::Soup => {
+                    assert_eq!(inv.held(0).item, DiamondSword);
+                    assert_eq!(inv.armor(), 15);
+                    assert_eq!(
+                        inv.player_slots()
+                            .iter()
+                            .filter(|s| s.item == MushroomStew)
+                            .count(),
+                        35
+                    );
+                }
+                Kit::Gapple => {
+                    assert_eq!(inv.held(0).sharpness, 5);
+                    assert_eq!(inv.slots[MAIN + 1], Stack::new(GoldenApple, 64));
+                    assert_eq!(inv.protection(), 16);
+                }
                 Kit::Classic => {
                     assert_eq!(inv.held(0).item, IronSword);
                     assert_eq!(inv.armor(), 15);

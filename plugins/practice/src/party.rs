@@ -118,6 +118,12 @@ impl Practice {
                 };
                 let team = &self.parties[&id];
                 let mode = args[0];
+                if mode == "ffa" && kit.objective() {
+                    out.push(reply(
+                        "Dieses Kit braucht zwei Teams. Nutze /obsidian party split.",
+                    ));
+                    return;
+                }
                 if team.len() < 2
                     || (mode == "split" && !team.len().is_multiple_of(2))
                     || (mode == "2v2" && !matches!(team.len(), 2 | 4))
@@ -130,6 +136,7 @@ impl Practice {
                     return;
                 }
                 let entry = Entry {
+                    since: now,
                     players: team.clone(),
                     kit,
                     ranked: false,

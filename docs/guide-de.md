@@ -1,10 +1,10 @@
-# Obsidian 0.16.0
+# Obsidian 0.26.0
 
 Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Beim Beitritt startet ihr in der schwebenden Lobby Astral Court. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.16.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.26.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
@@ -18,7 +18,19 @@ Mit `enabled = true` und `lobby = true` unter `[practice]` startet jeder Beitrit
 
 ![Citadel, Oasis und Glacier](images/practice.svg)
 
-Für ein schnelles 1v1 geben beide Spieler `/obsidian queue classic` ein. Die Warteschlangen sind pro Kit getrennt. Zur Auswahl stehen `classic` mit Eisenausrüstung, Angel und Bogen, `nodebuff` mit Heiltränken und Enderperlen sowie `combo` mit kürzerer Trefferimmunität.
+Für ein schnelles 1v1 geben beide Spieler `/obsidian queue classic` ein. Jedes der 14 Kits hat eine eigene Warteschlange.
+
+| Kit | Ziel und Ausrüstung |
+| --- | --- |
+| `classic` | Mit Eisenausrüstung, Angel und Bogen kämpfen. |
+| `nodebuff` · `combo` | Heiltränke und Enderperlen nutzen oder mit kürzerer Trefferimmunität kämpfen. |
+| `boxing` | Als Erster 100 Treffer landen. |
+| `sumo` · `stickfight` | Den Gegner mit der Faust oder einem Stock von der Plattform Dohyo stoßen. |
+| `soup` · `gapple` | Mit Pilzsuppe oder Goldäpfeln heilen. |
+| `archer` · `pearlfight` | Mit dem Bogen auf Abstand bleiben oder mit Enderperlen die Distanz überbrücken. |
+| `bedfight` · `fireballfight` | Die rosa Wolle am gegnerischen Stützpunkt abbauen. Danach kann das gegnerische Team nicht mehr respawnen. FireballFight ergänzt vier Feuerkugeln. |
+| `bridge` | Die gegnerische 3×3-Zielfläche betreten. Nach jedem Punkt starten beide Seiten erneut. Wer zuerst fünf Punkte erzielt, gewinnt. |
+| `builduhc` | Bauen, Wasser und Lava einsetzen und Heilung einteilen. |
 
 **BuildUHC** startest du mit `/obsidian queue builduhc` oder `/obsidian duel Alex builduhc`. Nach dem Countdown kannst du bis zu fünf Blöcke über dem Boden bauen, eigene und gegnerische Blöcke abbauen sowie Wasser und Lava setzen und aufnehmen. Boden und Mauern sind geschützt. Nach jedem Duell wird die Arena zurückgesetzt. Es gibt keine natürliche Heilung. Sechs Goldäpfel regenerieren jeweils zwei Herzen, drei als Golden Head benannte Goldäpfel jeweils vier Herzen über zehn Sekunden.
 
@@ -29,7 +41,7 @@ Mit `/obsidian duel Alex nodebuff` forderst du Alex direkt heraus. Alex hat 30 S
 Öffne mit dem Netherstern oder `/obsidian menu` das Menü. Belegte Hotbar-Plätze bleiben erhalten. Mit `/obsidian editor classic` kannst du zwei Plätze tauschen und speichern. Die drei NPCs öffnen Menü, Rangliste und Profil.
 
 - `/obsidian ranked classic` und `/obsidian unranked classic` nutzen getrennte Warteschlangen. Nur Ranked-1v1 verändert die Elo pro Kit ab 1000 Punkten.
-- Mit `/obsidian vote Ember` stimmst du vor der Paarung ab. BuildUHC startet ohne Stimme auf Highlands, Combo und NoDebuff auf Zenith oder Ember.
+- Mit `/obsidian vote Ember` stimmst du vor der Paarung ab. Bei Gleichstand entscheidet der Zufall. Sumo und StickFight spielen immer auf Dohyo. BedFight, FireballFight und Bridge nutzen feste Varianten von Highlands und erfordern zwei Seiten.
 - `/obsidian party invite Alex` und `/obsidian party accept` bilden eine Gruppe. Der Leiter startet mit `/obsidian party split classic`, `/obsidian party ffa combo` oder `/obsidian party 2v2 nodebuff`.
 - Mit `/obsidian hide` blendest du Spieler in der Lobby aus. `/obsidian spectate Alex` und `/obsidian leave` starten und beenden das Zuschauen.
 - `/obsidian profile`, `/obsidian history` und `/obsidian top classic` zeigen Statistik, letzte Duelle und Rangliste. Mehr als zwei Teilnehmer werden nicht individuell gewertet. `/obsidian rematch` fordert den letzten Gegner ohne Elo-Einsatz heraus.
@@ -38,6 +50,32 @@ Mit `/obsidian duel Alex nodebuff` forderst du Alex direkt heraus. Alex hat 30 S
 Bis zu 32 Matches erhalten eigene temporäre Arenen. Nach drei Sekunden Countdown beginnt das Duell. Nach zehn Minuten endet es automatisch. Ein Disconnect zählt als Aufgabe. Vor dem Duell vorhandene Gegenstände, Position, Leben und XP werden wiederhergestellt. Die temporären Kits bleiben in der Arena.
 
 Das native Rust-Plugin ist in der mitgelieferten Konfiguration aktiviert. Ohne `[practice]` mit `enabled = true` bleibt es deaktiviert. Zum Umschalten neu starten. Die Namen `practice0` bis `practice31` sind bei aktivem Plugin reserviert. Laufende Duelle vor einem Reload abschließen. Das ältere Wasm-Beispiel `duel.wat.example` bitte deaktiviert lassen.
+
+### Rangliste und Saisons
+
+Die ersten fünf gewerteten Duelle pro Kit sind Platzierungsspiele. Die Suche beginnt bei ±100 Elo und erweitert sich alle fünf Sekunden um 100 Punkte. Nach einer Minute entfällt die Elo-Grenze. Eine Paarung zwischen Spielern mit und ohne abgeschlossene Platzierung ist frühestens nach zehn Sekunden möglich. Für die letzten drei Ranked-Gegner der Sitzung gelten mindestens 20 Sekunden Wartezeit.
+
+| Befehl | Wirkung |
+| --- | --- |
+| `/obsidian queue ping 120` | Begrenzt den gegnerischen Ping in Ranked auf 120 ms. Mit 0 deaktivieren. |
+| `/obsidian queue region eu` | Beschränkt die Suche auf denselben Regionsnamen oder `any`. Das ändert den Standort des Servers nicht. |
+| `/obsidian queue status` | Zeigt die bisherige und die geschätzte restliche Wartezeit. |
+| `/obsidian result` | Öffnet die Auswertung des letzten Duells. |
+| `/obsidian season` und `/obsidian rewards` | Zeigen die laufende Saison und verdiente Titel. |
+
+Für einen Saisonwechsel müssen alle Arenen und Warteschlangen leer sein. Erstelle zuerst mit `obsidian backup` eine Sicherung. Der Konsolenbefehl `obsidian season next` archiviert die Statistiken und setzt jedes Kit auf 1.000 Elo zurück. Pro Spieler gibt es einen Titel für das höchstbewertete Kit mit mindestens fünf gewerteten Duellen.
+
+### Freunde und Einstellungen
+
+Mit `/obsidian friend add Alex` sendest du dem eingeloggten Spieler Alex eine Anfrage. Alex kann mit `/obsidian friend accept <Name>` zustimmen oder mit `/obsidian friend deny <Name>` ablehnen. `/obsidian friends` zeigt Freunde und offene Anfragen. Zum Entfernen dient `/obsidian friend remove Alex`.
+
+Mit `/obsidian settings particles off` blendest du Partikel aus. Für `scoreboard`, `requests` und `portals` gelten ebenfalls `on` und `off`. Mit `/obsidian effect hearts` wählst du einen Effekt für Kills. Weitere Werte sind `spark`, `portal`, `cloud` und `none`.
+
+### Practice Lab
+
+Das [Practice Lab](../tools/lab/README.md) benötigt Node.js 22 oder neuer und `obsidian-0.26.exe` im Projektordner. `Start-Lab.cmd` öffnet das Dashboard unter `http://127.0.0.1:8765` und startet eine leere Testinstanz in einem eigenen temporären Ordner. Füge Testspieler im Dashboard hinzu oder verbinde deinen Java-Client mit `127.0.0.1:25566`. Der Online-Test belegt denselben Port. Starte die beiden Werkzeuge getrennt.
+
+Lass den Tab bei einer Aufnahme sichtbar, damit keine Messlücken entstehen. Ein Replay zeigt beobachtete Zustände, während die Live-Instanz weiterläuft. Exportierte Clips enthalten Spielernamen und Protokollauszüge. Mit **Strg+C** in der Lab-Konsole stoppst du Dashboard und Testinstanz.
 
 ## Im Spiel
 
@@ -131,6 +169,8 @@ Standard ist lokaler Offline-Betrieb. Für den direkten Online-Modus ist unter `
 `Test-Online.cmd` startet eine getrennte Welt im Ordner `online-test` für zwei lokale Java-Clients auf `127.0.0.1:25566`. Dieser Server verlangt die direkte Anmeldung mit einem gültigen Konto. Die normale Konfiguration bleibt unverändert. Mit `obsidian stop` schließen.
 
 ## Entwicklungsstand und Tests
+
+Das [Prüfprotokoll für eine öffentliche Beta](beta-readiness.md) dokumentiert die noch erforderlichen Nachweise. Dazu gehören die Anmeldung mit echten Konten, eine Wiederherstellung aus dem Backup und Spieltests mit Menschen.
 
 Ziel sind 20 TPS. `performance` zeigt Messwerte. Die zentrale Spielschleife nutzt räumliche Abfragen und kann größere Projektilgruppen parallel verarbeiten. Absturzberichte liegen in `crash-reports`. Der mitgelieferte Build ist ein Entwicklungsbuild.
 

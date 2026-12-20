@@ -1,5 +1,5 @@
 //! Practice presentation. Virtual guides are private to each lobby viewer.
-use super::{Player, Runtime, practice};
+use super::{Player, Runtime, practice, practice_ui};
 use crate::{
     physics, players as p,
     stack::{Item, Stack},
@@ -41,7 +41,7 @@ static GUIDES: [Guide; 3] = [
         pos: [3.5, 92., -15.5],
         yaw: 124.,
         held: Item::Book,
-        command: "profile",
+        command: "menu profile",
     },
 ];
 
@@ -72,10 +72,95 @@ impl Guide {
 #[derive(Default)]
 pub(super) struct Hud {
     guides: bool,
+    labels: [String; 6],
+    portal: Option<usize>,
     next_click: u64,
     board: Vec<String>,
     header: String,
     rows: HashMap<i32, Row>,
+}
+
+const DISPLAY_BASE: i32 = 1_940_000_100;
+const PORTALS: [([f64; 3], &str, &str); 3] = [
+    ([-3.5, 92., -9.5], "Freunde", "menu friends"),
+    ([4.5, 92., -9.5], "Einstellungen", "menu settings"),
+    ([0.5, 92., 12.5], "Practice", "menu"),
+];
+
+fn display(pos: [f64; 3], id: i32) -> Packet {
+    let mut data = Vec::new();
+    var(&mut data, id);
+    let mut uuid = *b"Obsidian-Labels!";
+    uuid[6] = 0x42;
+    uuid[8] = 0x8a;
+    uuid[12..].copy_from_slice(&id.to_be_bytes());
+    data.extend(uuid);
+    var(&mut data, 137); // minecraft:text_display
+    data.extend(pos.into_iter().flat_map(f64::to_be_bytes));
+    data.extend([0; 5]);
+    (1, data)
+}
+
+fn caption(id: i32, text: &str) -> Packet {
+    let mut data = Vec::new();
+    var(&mut data, id);
+    // Billboard center and a trusted text component. Shadow with a
+    // translucent background keeps the label legible in bright sunlight.
+    data.extend([15, 0, 3, 23, 5]);
+    data.extend(ui::actionbar(text).1);
+    data.extend([27, 0, 1, 255]);
+    (102, data)
+}
+
+fn label(a: &mut Player, index: usize, pos: [f64; 3], text: String) {
+    let id = DISPLAY_BASE + index as i32;
+    if a.hud.labels[index].is_empty() {
+        a.emit(display(pos, id));
+    }
+    if a.hud.labels[index] != text {
+        a.emit(caption(id, &text));
+        a.hud.labels[index] = text;
+    }
+}
+
+fn inside(pos: [f64; 3], center: [f64; 3]) -> bool {
+    (pos[1] - center[1]).abs() < 1.8 && (pos[0] - center[0]).hypot(pos[2] - center[2]) < 1.25
+}
+
+fn portals(players: &mut [Player], rt: &mut Runtime) {
+    if !rt.cfg.lobby() {
+        return;
+    }
+    for i in 0..players.len() {
+        let a = &mut players[i];
+        if a.world != "lobby"
+            || !a.ready
+            || a.closed
+            || a.pending
+            || a.spectating
+            || a.dead
+            || !a.social.portals
+        {
+            continue;
+        }
+        let zone = PORTALS
+            .iter()
+            .position(|(center, ..)| inside(a.pos, *center));
+        if zone == a.hud.portal {
+            continue;
+        }
+        a.hud.portal = zone;
+        if let Some(index) = zone
+            && !practice_ui::opened(a)
+            && a.menu == 0
+            && a.container.is_none()
+            && !a.inventory.is_open()
+        {
+            let actor = a.id;
+            a.emit(ui::sound(a.pos, ui::Sound::Pickup));
+            practice::command(players, rt, actor, PORTALS[index].2);
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -122,6 +207,19 @@ fn update_board(a: &mut Player, lines: Vec<String>) {
 
 pub(super) fn clear(a: &mut Player) {
     let old = std::mem::take(&mut a.hud);
+    if !old.labels[0].is_empty() {
+        let mut ids = Vec::new();
+        var(
+            &mut ids,
+            old.labels.iter().filter(|s| !s.is_empty()).count() as i32,
+        );
+        for (index, text) in old.labels.iter().enumerate() {
+            if !text.is_empty() {
+                var(&mut ids, DISPLAY_BASE + index as i32);
+            }
+        }
+        a.emit((79, ids));
+    }
     if old.guides {
         for guide in &GUIDES {
             a.batch(p::remove(guide.id, guide.uuid()));
@@ -151,7 +249,10 @@ fn status(a: &Player, rt: &Runtime) -> &'static str {
     }
 }
 
-pub(super) fn tick(players: &mut [Player], rt: &Runtime) {
+pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
+    if rt.practice_time.is_multiple_of(4) {
+        portals(players, rt);
+    }
     if !rt.cfg.practice.enabled || !rt.practice_time.is_multiple_of(20) || players.is_empty() {
         return;
     }
@@ -159,15 +260,14 @@ pub(super) fn tick(players: &mut [Player], rt: &Runtime) {
     let rows: Vec<_> = players
         .iter()
         .map(|a| {
-            let elo = rt
-                .ratings
-                .as_ref()
-                .map_or(1000, |db| db.elo(&a.key(), Kit::Classic));
+            let kit = rt.practice.kit(a.id).unwrap_or(Kit::Classic);
+            let elo = rt.ratings.as_ref().map_or(1000, |db| db.elo(&a.key(), kit));
             let ping = a.latency.min(i32::MAX as u64) as i32;
             let label = format!(
-                "{}  •  {}  •  {elo} Elo  •  {ping} ms",
+                "{}  •  {}  •  {} {elo} Elo  •  {ping} ms",
                 a.name,
-                status(a, rt)
+                status(a, rt),
+                kit.name()
             );
             (
                 elo,
@@ -179,14 +279,35 @@ pub(super) fn tick(players: &mut [Player], rt: &Runtime) {
             )
         })
         .collect();
-    let (queue, _) = rt.practice.counts(Kit::Classic, true);
+    let (queue, playing) = Kit::ALL
+        .into_iter()
+        .flat_map(|kit| [true, false].map(|ranked| rt.practice.counts(kit, ranked)))
+        .fold((0, 0), |(q, p), (queued, active)| (q + queued, p + active));
+    let ranking = if players
+        .iter()
+        .any(|a| a.world == "lobby" && a.ready && !a.closed)
+    {
+        rt.ratings
+            .as_ref()
+            .map(|db| {
+                db.top(Kit::Classic)
+                    .into_iter()
+                    .take(3)
+                    .map(|s| s.replace(" | classic | ", " • "))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     for i in 0..players.len() {
         let viewer = &players[i];
         if viewer.closed || !viewer.ready || viewer.dead || viewer.pending {
             continue;
         }
         let lobby = viewer.world == "lobby" && rt.cfg.lobby();
-        let private = lobby && viewer.hidden;
+        let private = lobby && viewer.hidden || viewer.spectating;
         let visible: Vec<_> = players
             .iter()
             .enumerate()
@@ -209,6 +330,35 @@ pub(super) fn tick(players: &mut [Player], rt: &Runtime) {
             a.hud.guides = true;
         }
         let active = rt.practice.arena(a.id).is_some();
+        let kit = rt.practice.kit(a.id).unwrap_or(Kit::Classic);
+        let elo = rows[i].0;
+        if lobby && !a.spectating {
+            let games = rt.ratings.as_ref().map_or(0, |db| db.games(&a.key(), kit));
+            for (index, text) in [
+                format!("{queue} warten  •  {playing} spielen"),
+                format!("Classic Top 3\n{ranking}"),
+                format!("{}  •  {elo} Elo\n{games} Ranked-Spiele", kit.name()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let [x, y, z] = GUIDES[index].pos;
+                label(a, index, [x, y + 2.55, z], text);
+            }
+            for (index, ([x, y, z], name, _)) in PORTALS.iter().copied().enumerate() {
+                if a.social.portals {
+                    label(a, index + 3, [x, y + 1.85, z], format!("◇  {name}  ◇"));
+                    if a.social.particles && (a.pos[0] - x).hypot(a.pos[2] - z) < 24. {
+                        a.emit(ui::particles([x, y + 0.65, z], ui::Effect::Portal));
+                    }
+                } else if !a.hud.labels[index + 3].is_empty() {
+                    let mut remove = vec![1];
+                    var(&mut remove, DISPLAY_BASE + index as i32 + 3);
+                    a.emit((79, remove));
+                    a.hud.labels[index + 3].clear();
+                }
+            }
+        }
         let caption = if lobby {
             "Astral Court"
         } else if active {
@@ -218,7 +368,10 @@ pub(super) fn tick(players: &mut [Player], rt: &Runtime) {
         };
         let header = format!("{caption}   •   {} sichtbar", visible.len());
         if header != a.hud.header {
-            a.emit(ui::tab(&header, "Classic Elo   •   /obsidian profile"));
+            a.emit(ui::tab(
+                &header,
+                "Profil   /obsidian profile   •   Freunde   /obsidian friends",
+            ));
             a.hud.header = header;
         }
         if a.hud.rows.len() != visible.len()
@@ -237,22 +390,23 @@ pub(super) fn tick(players: &mut [Player], rt: &Runtime) {
         if !changed.is_empty() {
             a.emit(tab_update(&changed));
         }
-        let elo = rows[i].0;
-        let lines = if a.spectating {
+        let lines = if !a.social.scoreboard {
+            vec![]
+        } else if a.spectating {
             vec!["Zuschauermodus".into(), format!("Ping   {} ms", a.latency)]
         } else if lobby {
             vec![
                 a.name.clone(),
-                format!("Classic   {elo} Elo"),
+                format!("{}   {elo} Elo", kit.name()),
                 format!("Ping   {} ms", a.latency),
                 String::new(),
                 if a.hidden {
                     "Spieler ausgeblendet".into()
                 } else {
-                    format!("Classic Ranked   {queue} warten")
+                    format!("{queue} warten  •  {playing} spielen")
                 },
-                if rt.practice.queued(a.id) {
-                    "In Queue   /obsidian leave".into()
+                if let Some(eta) = rt.practice.eta(a.id, rt.practice_time) {
+                    format!("Queue   ca. {eta} s")
                 } else {
                     "Spielen   /obsidian menu".into()
                 },
@@ -267,9 +421,10 @@ pub(super) fn tick(players: &mut [Player], rt: &Runtime) {
             vec![
                 map.into(),
                 status(a, rt).into(),
-                format!("Leben   {:.1} HP", a.hp),
+                practice::objective_line(rt, a.id, kit)
+                    .unwrap_or_else(|| format!("Leben   {:.1} HP", a.hp)),
                 format!("Ping   {} ms", a.latency),
-                format!("Classic   {elo} Elo"),
+                format!("{}   {elo} Elo", kit.name()),
             ]
         } else {
             vec![]
@@ -355,6 +510,47 @@ pub(super) fn interact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_display_frames_cache_and_clear() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(10);
+        let mut a = Player::new(1, [1; 16], "Alex".into(), tx, [0.; 3]);
+        label(&mut a, 0, [1., 92., -1.], "Classic".into());
+        let (packet, body) = rx.try_recv().unwrap();
+        assert_eq!(packet, 1);
+        let mut reader = body.as_slice();
+        assert_eq!(int(&mut reader).unwrap(), DISPLAY_BASE);
+        let _ = bytes::<16>(&mut reader).unwrap();
+        assert_eq!(int(&mut reader).unwrap(), 137);
+        let (packet, body) = rx.try_recv().unwrap();
+        assert_eq!(packet, 102);
+        let mut reader = body.as_slice();
+        assert_eq!(int(&mut reader).unwrap(), DISPLAY_BASE);
+        assert_eq!(&reader[..6], &[15, 0, 3, 23, 5, 8]);
+        assert_eq!(reader.last(), Some(&255));
+        label(&mut a, 0, [1., 92., -1.], "Classic".into());
+        assert!(rx.try_recv().is_err());
+        label(&mut a, 0, [1., 92., -1.], "Sumo".into());
+        assert_eq!(rx.try_recv().unwrap().0, 102);
+        clear(&mut a);
+        assert_eq!(rx.try_recv().unwrap().0, 79);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn portal_areas_leave_the_spawn_clear_and_do_not_overlap() {
+        for (center, _, _) in PORTALS {
+            assert!(!inside(obsidian_practice::lobby::SPAWN, center));
+            assert_eq!(
+                PORTALS
+                    .iter()
+                    .filter(|(other, ..)| inside(center, *other))
+                    .count(),
+                1
+            );
+            assert!(!inside([center[0], center[1] + 2., center[2]], center));
+        }
+    }
 
     #[test]
     fn guides_do_not_appear_as_online_players() {
