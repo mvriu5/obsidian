@@ -1,0 +1,995 @@
+//! Immutable flat or void terrain with sparse edits grouped by chunk.
+#[path = "dynamics.rs"]
+mod dynamics;
+use crate::stack::Item;
+use crate::wire::{Packet, bytes, int, invalid, var};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+type Cell = [i32; 3];
+type Point = [f64; 3];
+const ACTION: i32 = 41;
+const USE_ON: i32 = 66;
+const FACES: [Cell; 6] = [
+    [0, -1, 0],
+    [0, 1, 0],
+    [0, 0, -1],
+    [0, 0, 1],
+    [-1, 0, 0],
+    [1, 0, 0],
+];
+
+type Column = [i32; 2];
+type Snapshot = Vec<(Cell, i32)>;
+#[derive(Default)]
+struct Edits {
+    active: BTreeSet<(u64, Cell)>,
+    columns: BTreeMap<Column, BTreeMap<Cell, i32>>,
+    count: usize,
+    revision: u64,
+}
+struct Mining {
+    world: String,
+    cell: Cell,
+    state: i32,
+    tool: Item,
+    finish: u64,
+}
+#[derive(Default)]
+pub struct Blocks {
+    clock: u64,
+    maps: BTreeMap<String, Edits>,
+    void: BTreeSet<String>,
+    digging: BTreeMap<i32, Mining>,
+    revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Medium {
+    Water,
+    Lava,
+    Ladder,
+    Fire,
+    Slime,
+    Web,
+    Ice,
+    BlueIce,
+    SoulSand,
+    Hay,
+    Other,
+}
+
+fn column([x, _, z]: Cell) -> Column {
+    [x.div_euclid(16), z.div_euclid(16)]
+}
+
+macro_rules! states {
+    ($($name:literal => $id:literal),* $(,)?)=>{
+        pub fn state_id(name:&str)->Option<i32>{
+            match name.strip_prefix("minecraft:").unwrap_or(name){
+                $($name=>Some($id),)*
+                _=>None,
+            }
+        }
+        pub fn state_name(id:i32)->Option<&'static str>{
+            match id{
+                90..=104=>Some("minecraft:water"),106..=120=>Some("minecraft:lava"),
+                7310|7312|7314=>Some("minecraft:ladder"),
+                $($id=>Some(concat!("minecraft:",$name)),)*
+                _=>None,
+            }
+        }
+    }
+}
+// Default states, Java protocol 779. Non-default ladder orientations
+// are retained when placing blocks and restoring native snapshots.
+states! {
+"air"=>0,
+"bedrock"=>88,
+"fire"=>4962,
+"water"=>89,
+"lava"=>105,
+"stone"=>1,
+"granite"=>2,
+"polished_granite"=>3,
+"diorite"=>4,
+"polished_diorite"=>5,
+"andesite"=>6,
+"polished_andesite"=>7,
+"grass_block"=>9,
+"dirt"=>10,
+"cobblestone"=>14,
+"oak_planks"=>15,
+"sand"=>121,
+"gravel"=>127,
+"coal_ore"=>136,
+"iron_ore"=>134,
+"copper_ore"=>33224,
+"gold_ore"=>132,
+"diamond_ore"=>6863,
+"coal_block"=>15173,
+"amethyst_block"=>27588,
+"iron_block"=>3831,
+"copper_block"=>33216,
+"gold_block"=>3830,
+"diamond_block"=>6865,
+"netherite_block"=>26004,
+"oak_log"=>140,
+"oak_wood"=>211,
+"oak_leaves"=>294,
+"glass"=>661,
+"lapis_block"=>664,
+"sandstone"=>677,
+"cobweb"=>2362,
+"white_wool"=>2409,
+"brown_mushroom"=>3828,
+"red_mushroom"=>3829,
+"sugar_cane"=>9028,
+"oak_slab"=>16005,
+"bricks"=>3832,
+"mossy_cobblestone"=>4924,
+"obsidian"=>4925,
+"torch"=>4926,
+"chest"=>5544,
+"crafting_table"=>6866,
+"furnace"=>6884,
+"ladder"=>7308,
+"snow"=>8589,
+"ice"=>8597,
+"packed_ice"=>15174,
+"blue_ice"=>19461,
+"soul_sand"=>9081,
+"snow_block"=>8598,
+"cactus"=>9010,
+"clay"=>9027,
+"pumpkin"=>10479,
+"carved_pumpkin"=>9102,
+"jack_o_lantern"=>9106,
+"glowstone"=>9099,
+"stone_bricks"=>9901,
+"melon"=>10480,
+"vine"=>10536,
+"nether_bricks"=>11481,
+"end_stone"=>11624,
+"end_stone_bricks"=>17602,
+"emerald_block"=>11882,
+"oak_stairs"=>5474,
+"anvil"=>13375,
+"quartz_block"=>13503,
+"hay_block"=>15154,
+"magma_block"=>17655,
+"redstone_block"=>13491,
+"slime_block"=>14792,
+"tnt"=>3834,
+"stone_button"=>8574,
+"oak_button"=>12840,
+"stone_pressure_plate"=>8464,
+"oak_pressure_plate"=>8530,
+"iron_trapdoor"=>14842,
+"rail"=>7316,
+}
+fn blocks_motion(state: i32) -> bool {
+    !matches!(
+        state,
+        0 | 89
+            ..=120
+                | 2362
+                | 3828
+                | 3829
+                | 4926
+                | 4962
+                | 7308
+                | 7310
+                | 7312
+                | 7314
+                | 7316
+                | 8464
+                | 8530
+                | 8574
+                | 8589
+                | 9028
+                | 10536
+                | 12840
+    )
+}
+
+// Collision shapes in sixteenths of a block. All supported stairs use the
+// registry's default orientation (straight, lower half, facing north).
+fn boxes(state: i32) -> &'static [[u8; 6]] {
+    match state {
+        16005 => &[[0, 0, 0, 16, 8, 16]], // bottom slab
+        5474 => &[[0, 0, 0, 16, 8, 16], [0, 8, 0, 16, 16, 8]],
+        14842 => &[[0, 0, 0, 16, 3, 16]], // closed trapdoor
+        5544 => &[[1, 0, 1, 15, 14, 15]],
+        9010 => &[[1, 0, 1, 15, 15, 15]],
+        9081 => &[[0, 0, 0, 16, 14, 16]],
+        13375 => &[
+            [2, 0, 0, 14, 4, 16],
+            [4, 4, 3, 12, 5, 13],
+            [6, 5, 4, 10, 10, 12],
+            [3, 10, 0, 13, 16, 16],
+        ],
+        _ if blocks_motion(state) => &[[0, 0, 0, 16, 16, 16]],
+        _ => &[],
+    }
+}
+
+fn intersects_ray(from: Point, to: Point, lo: Point, hi: Point) -> bool {
+    let (mut start, mut end) = (0_f64, 1_f64);
+    for i in 0..3 {
+        let delta = to[i] - from[i];
+        if delta.abs() < 1e-10 {
+            if from[i] < lo[i] || from[i] >= hi[i] {
+                return false;
+            }
+        } else {
+            let a = (lo[i] - from[i]) / delta;
+            let b = (hi[i] - from[i]) / delta;
+            start = start.max(a.min(b));
+            end = end.min(a.max(b));
+            if start > end {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn mining(state: i32, tool: Item) -> (u64, Option<Item>) {
+    use Item::*;
+    let Some(block) = state_name(state).and_then(Item::from_name) else {
+        return (0, None);
+    };
+    let shovel = tool.name().ends_with("_shovel");
+    let axe = tool.name().ends_with("_axe");
+    let pick = tool.is_pickaxe();
+    let (hardness, effective, required) = match block {
+        Torch | SlimeBlock | Tnt | BrownMushroom | RedMushroom | SugarCane => (0., false, 0),
+        Glass => (0.3, false, 0),
+        WhiteWool => (0.8, false, 0),
+        OakPlanks | OakWood | OakLog | OakStairs | OakSlab => (2., axe, 0),
+        Chest | CraftingTable => (2.5, axe, 0),
+        Ladder => (0.4, axe, 0),
+        GrassBlock | Gravel => (0.6, shovel, 0),
+        Dirt | Sand | Clay => (0.5, shovel, 0),
+        SnowBlock | Snow => (0.2, shovel, 0),
+        OakLeaves | Vine => (0.2, false, 0),
+        Cobweb => (4., false, 0),
+        Cobblestone | Bricks | MossyCobblestone => (2., pick, 1),
+        Obsidian | NetheriteBlock => (50., pick, 4),
+        GoldOre | DiamondOre | DiamondBlock | GoldBlock | EmeraldBlock => (3., pick, 3),
+        IronOre | CopperOre | IronBlock | CopperBlock => (3., pick, 2),
+        CoalOre => (3., pick, 1),
+        Furnace => (3.5, pick, 1),
+        _ => (1.5, pick, 1),
+    };
+    let harvest = required == 0 || pick && tool.tier() >= required;
+    let speed = if block == Cobweb && tool.is_sword() {
+        15.
+    } else if effective {
+        tool.mining_speed()
+    } else {
+        1.
+    };
+    let divisor = if harvest { 30. } else { 100. };
+    let ticks = (hardness * divisor / speed).ceil() as u64;
+    let drop = match block {
+        _ if !harvest => None,
+        Glass => None,
+        CoalOre => Some(Coal),
+        DiamondOre => Some(Diamond),
+        Cobweb if tool.is_sword() => Some(String),
+        Cobweb => None,
+        Snow | SnowBlock if shovel => Some(Snowball),
+        Snow | SnowBlock => None,
+        Stone => Some(Cobblestone),
+        GrassBlock => Some(Dirt),
+        _ => Some(block),
+    };
+    (if ticks <= 1 { 0 } else { ticks * 50 }, drop)
+}
+
+pub struct Change {
+    pub reply: Vec<Packet>,
+    pub broadcast: Vec<Packet>,
+    pub placed: bool,
+    pub broken: bool,
+    pub drop_item: Option<Item>,
+}
+
+fn pack([x, y, z]: Cell) -> [u8; 8] {
+    let bits = (i64::from(x) << 38) | ((i64::from(z) & 0x3ff_ffff) << 12) | (i64::from(y) & 4095);
+    bits.to_be_bytes()
+}
+fn unpack(raw: [u8; 8]) -> Cell {
+    let n = i64::from_be_bytes(raw);
+    [
+        (n >> 38) as i32,
+        (n << 52 >> 52) as i32,
+        (n << 26 >> 38) as i32,
+    ]
+}
+fn update(cell: Cell, state: i32) -> Packet {
+    let mut body = pack(cell).to_vec();
+    var(&mut body, state);
+    (9, body)
+}
+fn overlaps([px, py, pz]: Point, cell: Cell) -> bool {
+    let [x, y, z] = cell.map(f64::from);
+    px + 0.3 > x
+        && px - 0.3 < x + 1.
+        && py + 1.8 > y
+        && py < y + 1.
+        && pz + 0.3 > z
+        && pz - 0.3 < z + 1.
+}
+
+impl Blocks {
+    pub fn is_void(&self, world: &str) -> bool {
+        self.void.contains(world)
+    }
+
+    pub fn set_void(&mut self, world: &str, enabled: bool) {
+        if self.is_void(world) == enabled {
+            return;
+        }
+        if enabled {
+            self.void.insert(world.to_owned());
+        } else {
+            self.void.remove(world);
+        }
+        self.digging.retain(|_, m| m.world != world);
+        self.revision += 1;
+        self.maps.entry(world.to_owned()).or_default().revision = self.revision;
+    }
+
+    pub fn solid(&self, world: &str, cell: Cell) -> bool {
+        blocks_motion(self.state(world, cell))
+    }
+
+    pub fn shapes(&self, world: &str, cell: Cell) -> impl Iterator<Item = (Point, Point)> + use<> {
+        boxes(self.state(world, cell)).iter().map(move |b| {
+            let corner = |offset: usize| {
+                std::array::from_fn(|i| f64::from(cell[i]) + f64::from(b[i + offset]) / 16.)
+            };
+            (corner(0), corner(3))
+        })
+    }
+    fn state(&self, world: &str, cell: Cell) -> i32 {
+        if cell[1] < 64 {
+            return i32::from(!self.is_void(world) || crate::world::island(cell));
+        }
+        self.maps
+            .get(world)
+            .and_then(|map| map.columns.get(&column(cell)))
+            .and_then(|col| col.get(&cell))
+            .copied()
+            .unwrap_or(0)
+    }
+    pub fn material(&self, world: &str, cell: Cell) -> Option<Item> {
+        match self.state(world, cell) {
+            89 => Some(Item::WaterBucket),
+            105 => Some(Item::LavaBucket),
+            v => state_name(v).and_then(Item::from_name),
+        }
+    }
+
+    /// Validate remote container access using the server-side position.
+    /// Ignore only the target itself while tracing to its center.
+    pub fn reachable(&self, world: &str, pos: Point, cell: Cell) -> bool {
+        let eye = [pos[0], pos[1] + 1.62, pos[2]];
+        let p = cell.map(|i| f64::from(i) + 0.5);
+        let distance = (eye[0] - p[0]).hypot(eye[1] - p[1]).hypot(eye[2] - p[2]);
+        distance <= 5. && self.state(world, cell) != 0 && self.trace(world, eye, p, Some(cell))
+    }
+    pub fn medium(&self, world: &str, cell: Cell) -> Medium {
+        match self.state(world, cell) {
+            89..=104 => Medium::Water,
+            105..=120 => Medium::Lava,
+            4962 => Medium::Fire,
+            7308 | 7310 | 7312 | 7314 | 10536 => Medium::Ladder,
+            14792 => Medium::Slime,
+            2362 => Medium::Web,
+            8597 | 15174 => Medium::Ice,
+            19461 => Medium::BlueIce,
+            9081 => Medium::SoulSand,
+            15154 => Medium::Hay,
+            _ => Medium::Other,
+        }
+    }
+
+    pub fn collides(&self, world: &str, pos: Point) -> bool {
+        if !pos.iter().all(|n| n.is_finite() && n.abs() < 30_000_000.) {
+            return true;
+        }
+        let [x, y, z] = pos.map(|n| n.floor() as i32);
+        for i in x - 1..=x + 1 {
+            for j in y..=y + 2 {
+                for k in z - 1..=z + 1 {
+                    if self.shapes(world, [i, j, k]).any(|(lo, hi)| {
+                        pos[0] + 0.3 > lo[0]
+                            && pos[0] - 0.3 < hi[0]
+                            && pos[1] + 1.8 > lo[1]
+                            && pos[1] < hi[1]
+                            && pos[2] + 0.3 > lo[2]
+                            && pos[2] - 0.3 < hi[2]
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+    #[cfg(test)]
+    pub fn ground(&self, world: &str, mut pos: Point) -> bool {
+        if self.collides(world, pos) {
+            return false;
+        }
+        pos[1] -= 1e-5;
+        self.collides(world, pos)
+    }
+
+    /// Walk grid planes in order. Crossing an edge or corner steps through all
+    /// tied axes simultaneously. Only visited voxels require lookups.
+    pub fn clear(&self, world: &str, from: Point, to: Point) -> bool {
+        self.trace(world, from, to, None)
+    }
+    fn trace(&self, world: &str, from: Point, to: Point, except: Option<Cell>) -> bool {
+        if !from
+            .into_iter()
+            .chain(to)
+            .all(|n| n.is_finite() && n.abs() < 30_000_000.)
+        {
+            return false;
+        }
+        let mut cell = from.map(|v| v.floor() as i32);
+        let target = to.map(|v| v.floor() as i32);
+        let mut next = [f64::INFINITY; 3];
+        let mut step = [0; 3];
+        let mut interval = [0.; 3];
+        for i in 0..3 {
+            let d = to[i] - from[i];
+            if cell[i] != target[i] {
+                step[i] = if d > 0. { 1 } else { -1 };
+                let edge = cell[i] + i32::from(d > 0.);
+                next[i] = (f64::from(edge) - from[i]) / d;
+                interval[i] = 1. / d.abs();
+            }
+        }
+        for _ in 0..512 {
+            if Some(cell) != except
+                && self
+                    .shapes(world, cell)
+                    .any(|(lo, hi)| intersects_ray(from, to, lo, hi))
+            {
+                return false;
+            }
+            if cell == target {
+                return true;
+            }
+            let t = next[0].min(next[1]).min(next[2]);
+            for i in 0..3 {
+                if next[i] == t {
+                    cell[i] += step[i];
+                    next[i] = if cell[i] == target[i] {
+                        f64::INFINITY
+                    } else {
+                        next[i] + interval[i]
+                    };
+                }
+            }
+        }
+        false
+    }
+
+    pub fn chunk_updates(&self, world: &str, chunk: Column) -> Vec<Packet> {
+        let Some(col) = self.maps.get(world).and_then(|m| m.columns.get(&chunk)) else {
+            return vec![];
+        };
+        if col.len() <= 16 {
+            return col.iter().map(|(&p, &id)| update(p, id)).collect();
+        }
+        let mut sections = BTreeMap::<i32, Vec<i32>>::new();
+        for (&[x, y, z], &id) in col {
+            let local = ((x & 15) << 8) | ((z & 15) << 4) | (y & 15);
+            sections.entry(y >> 4).or_default().push((id << 12) | local);
+        }
+        let [x, z] = chunk.map(i64::from);
+        sections
+            .into_iter()
+            .map(|(y, values)| {
+                let packed = (x << 42) | ((z & 0x3f_ffff) << 20) | i64::from(y);
+                let mut data = packed.to_be_bytes().to_vec();
+                var(&mut data, values.len() as i32);
+                for v in values {
+                    var(&mut data, v)
+                }
+                (87, data)
+            })
+            .collect()
+    }
+    pub fn lights(&self, world: &str, [cx, cz]: Column) -> Vec<(Cell, u8)> {
+        let mut lights = vec![];
+        if let Some(map) = self.maps.get(world) {
+            for x in cx - 1..=cx + 1 {
+                for z in cz - 1..=cz + 1 {
+                    if let Some(col) = map.columns.get(&[x, z]) {
+                        for (&cell, &id) in col {
+                            let level = match id {
+                                4926 => 14,
+                                105..=120 | 4962 | 9099 | 9106 => 15,
+                                17655 => 3,
+                                _ => continue,
+                            };
+                            lights.push((cell, level));
+                        }
+                    }
+                }
+            }
+        }
+        lights
+    }
+    pub fn light_revision(&self, world: &str) -> u64 {
+        self.maps.get(world).map_or(0, |m| m.revision)
+    }
+    pub fn cancel(&mut self, actor: i32) {
+        self.digging.remove(&actor);
+    }
+    pub fn remove(&mut self, world: &str) {
+        self.void.remove(world);
+        self.maps.remove(world);
+        self.digging.retain(|_, m| m.world != world);
+    }
+    pub fn snapshot(&self, world: &str) -> Snapshot {
+        self.maps
+            .get(world)
+            .into_iter()
+            .flat_map(|m| m.columns.values())
+            .flatten()
+            .map(|(&p, &s)| (p, s))
+            .collect()
+    }
+    pub fn restore(&mut self, world: &str, data: &[(Cell, i32)]) -> Result<(), String> {
+        if data.len() > 262144 {
+            return Err("too many block edits".into());
+        }
+        let mut edits = Edits::default();
+        for &(p, state) in data {
+            if !(64..320).contains(&p[1])
+                || p[0].unsigned_abs() > 29_999_984
+                || p[2].unsigned_abs() > 29_999_984
+                || state_name(state).is_none()
+            {
+                return Err(format!("invalid block edit {p:?} = {state}"));
+            }
+            if state == 0 {
+                continue;
+            }
+            if edits
+                .columns
+                .entry(column(p))
+                .or_default()
+                .insert(p, state)
+                .is_some()
+            {
+                return Err("duplicate block edit".into());
+            }
+            edits.count += 1;
+        }
+        // A template replaces edits only. The instance owns the terrain type.
+        self.digging.retain(|_, m| m.world != world);
+        self.revision += 1;
+        edits.revision = self.revision;
+        self.maps.insert(world.to_owned(), edits);
+        for &(p, _) in data {
+            self.schedule(world, p);
+        }
+        Ok(())
+    }
+    fn edit(&mut self, world: &str, p: Cell, state: i32) -> bool {
+        if !(64..320).contains(&p[1]) {
+            return false;
+        }
+        let map = self.maps.entry(world.to_owned()).or_default();
+        let k = column(p);
+        if state == 0 {
+            let Some(col) = map.columns.get_mut(&k) else {
+                return false;
+            };
+            if col.remove(&p).is_none() {
+                return false;
+            }
+            if col.is_empty() {
+                map.columns.remove(&k);
+            }
+            map.count -= 1;
+        } else {
+            if map.count >= 262144 {
+                return false;
+            }
+            let col = map.columns.entry(k).or_default();
+            if col.contains_key(&p) {
+                return false;
+            }
+            col.insert(p, state);
+            map.count += 1;
+        }
+        self.digging.retain(|_, m| m.cell != p || m.world != world);
+        self.revision += 1;
+        map.revision = self.revision;
+        self.wake(world, p);
+        true
+    }
+    // Return the first medium or solid block hit and the last empty cell.
+    fn ray(&self, world: &str, from: Point, to: Point) -> Option<(Cell, Cell)> {
+        if !from
+            .into_iter()
+            .chain(to)
+            .all(|n| n.is_finite() && n.abs() < 30_000_000.)
+        {
+            return None;
+        }
+        let d: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
+        if d[0].hypot(d[1]).hypot(d[2]) > 5.001 {
+            return None;
+        }
+        let mut cell = from.map(|a| a.floor() as i32);
+        let mut prev = cell;
+        for _ in 0..16 {
+            if !matches!(self.state(world, cell),0|90..=104|106..=120) {
+                return Some((cell, prev));
+            }
+            let t: [f64; 3] = std::array::from_fn(|i| {
+                if d[i] == 0. {
+                    f64::INFINITY
+                } else {
+                    (f64::from(cell[i] + i32::from(d[i] > 0.)) - from[i]) / d[i]
+                }
+            });
+            let enter = t[0].min(t[1]).min(t[2]);
+            if enter > 1. {
+                break;
+            }
+            prev = cell;
+            for i in 0..3 {
+                if t[i] == enter {
+                    cell[i] += d[i].signum() as i32
+                }
+            }
+        }
+        None
+    }
+    pub fn scoop(&mut self, world: &str, from: Point, to: Point) -> Option<(Item, Packet)> {
+        let (p, _) = self.ray(world, from, to)?;
+        let item = match self.state(world, p) {
+            89 => Item::WaterBucket,
+            105 => Item::LavaBucket,
+            _ => return None,
+        };
+        self.edit(world, p, 0).then(|| (item, update(p, 0)))
+    }
+    pub fn pour(&mut self, world: &str, from: Point, to: Point, bucket: Item) -> Option<Packet> {
+        let (hit, p) = self.ray(world, from, to)?;
+        let state = match bucket {
+            Item::WaterBucket => 89,
+            Item::LavaBucket => 105,
+            _ => return None,
+        };
+        (self.solid(world, hit) && self.edit(world, p, state)).then(|| update(p, state))
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn interact(
+        &mut self,
+        world: &str,
+        packet: &Packet,
+        pos: Point,
+        can_build: bool,
+        held: Item,
+        occupants: &[Point],
+        actor: i32,
+        now: u64,
+    ) -> io::Result<Option<Change>> {
+        let mut data = packet.1.as_slice();
+        let placing = match packet.0 {
+            USE_ON => true,
+            ACTION => false,
+            _ => return Ok(None),
+        };
+        let op = int(&mut data)?;
+        if !placing && (4..=9).contains(&op) {
+            return Ok(None);
+        }
+        if op < 0 || op > if placing { 1 } else { 3 } {
+            return Err(invalid());
+        }
+        let clicked = unpack(bytes(&mut data)?);
+        let face = usize::from(bytes::<1>(&mut data)?[0]);
+        let offset = FACES.get(face).ok_or_else(invalid)?;
+        let mut dest = clicked;
+        let mut point = clicked.map(|i| f64::from(i) + 0.5);
+        if placing {
+            for i in 0..3 {
+                dest[i] += offset[i];
+                let f = f32::from_be_bytes(bytes(&mut data)?);
+                if !(-0.001..=1.001).contains(&f) {
+                    return Err(invalid());
+                }
+                point[i] = f64::from(clicked[i]) + f64::from(f.clamp(0.001, 0.999));
+            }
+            if bytes::<2>(&mut data)?.iter().any(|&v| v > 1) {
+                return Err(invalid());
+            }
+        }
+        let seq = int(&mut data)?;
+        if seq < 0 || !data.is_empty() {
+            return Err(invalid());
+        }
+        let mut ack = vec![];
+        var(&mut ack, seq);
+        let eye = [pos[0], pos[1] + 1.62, pos[2]];
+        let range = (eye[0] - point[0])
+            .hypot(eye[1] - point[1])
+            .hypot(eye[2] - point[2]);
+        let state = self.state(world, clicked);
+        let allowed = can_build
+            && (64..320).contains(&dest[1])
+            && range <= 5.
+            && state != 0
+            && self.trace(world, eye, point, Some(clicked));
+        let mut placed = false;
+        let mut broken = false;
+        let mut drop_item = None;
+        if placing {
+            self.cancel(actor);
+            let block = match held {
+                Item::Ladder if face >= 2 => Some(7308 + 2 * (face as i32 - 2)),
+                Item::Ladder | Item::WaterBucket | Item::LavaBucket | Item::Air => None,
+                Item::FlintAndSteel if face == 1 => Some(4962),
+                Item::Torch if face != 1 => None,
+                _ => state_id(held.name()),
+            };
+            if allowed
+                && blocks_motion(state)
+                && let Some(id) = block
+            {
+                let free = !blocks_motion(id)
+                    || (!overlaps(pos, dest) && !occupants.iter().any(|&p| overlaps(p, dest)));
+                placed = free && self.edit(world, dest, id);
+            }
+        } else if allowed && !matches!(state, 88..=120) {
+            let (duration, drop) = mining(state, held);
+            let finish = match op {
+                0 => {
+                    self.cancel(actor);
+                    if duration > 0 {
+                        self.digging.insert(
+                            actor,
+                            Mining {
+                                world: world.to_owned(),
+                                cell: clicked,
+                                state,
+                                tool: held,
+                                finish: now.saturating_add(duration),
+                            },
+                        );
+                    }
+                    duration == 0
+                }
+                1 => false,
+                3 => self.digging.remove(&actor).is_some_and(|m| {
+                    m.world == world
+                        && m.cell == clicked
+                        && m.state == state
+                        && m.tool == held
+                        && now >= m.finish
+                }),
+                _ => {
+                    self.cancel(actor);
+                    false
+                }
+            };
+            if finish && self.edit(world, clicked, 0) {
+                broken = true;
+                drop_item = drop;
+            }
+        } else {
+            self.cancel(actor);
+        }
+        let mut reply = vec![];
+        let mut broadcast = vec![];
+        if range <= 8. && (-64..320).contains(&dest[1]) {
+            let change = update(dest, self.state(world, dest));
+            if placed || broken {
+                broadcast.push(change.clone())
+            }
+            reply.push(change);
+        }
+        reply.push((5, ack));
+        Ok(Some(Change {
+            reply,
+            broadcast,
+            placed,
+            broken,
+            drop_item,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ray_and_player_share_slab_and_stair_shapes() {
+        let mut b = Blocks::default();
+        b.restore("a", &[([0, 64, 0], 16005), ([2, 64, 0], 5474)])
+            .unwrap();
+        assert!(b.clear("a", [-0.5, 64.6, 0.5], [1.5, 64.6, 0.5]));
+        assert!(!b.clear("a", [-0.5, 64.4, 0.5], [1.5, 64.4, 0.5]));
+        assert!(!b.collides("a", [0.5, 64.5, 0.5]));
+        assert!(b.collides("a", [0.5, 64.4, 0.5]));
+        assert!(b.clear("a", [1.5, 64.8, 0.75], [3.5, 64.8, 0.75]));
+        assert!(!b.clear("a", [1.5, 64.8, 0.25], [3.5, 64.8, 0.25]));
+    }
+    #[test]
+    fn terrain_survives_template_not_world_deletion() {
+        let mut b = Blocks::default();
+        b.set_void("sky", true);
+        assert!(b.solid("sky", [8, 63, 8]));
+        assert!(!b.solid("sky", [16, 63, 8]));
+        assert!(!b.collides("sky", [17., -130., 8.]));
+        assert!(b.solid("world", [16, 63, 8]));
+        b.restore("sky", &[([16, 64, 8], 1)]).unwrap();
+        assert!(!b.solid("sky", [16, 63, 8]));
+        assert!(b.solid("sky", [16, 64, 8]));
+        b.remove("sky");
+        assert!(b.solid("sky", [16, 63, 8]));
+        assert!(!b.solid("sky", [16, 64, 8]));
+    }
+    #[test]
+    fn workbench_requires_clear_reach() {
+        let mut b = Blocks::default();
+        let pos = [0.5, 64., 0.5];
+        let table = [3, 64, 0];
+        assert!(!b.reachable("w", pos, table));
+        b.edit("w", table, 6866);
+        assert!(b.reachable("w", pos, table));
+        assert!(!b.reachable("w", [-10., 64., 0.5], table));
+        b.edit("w", [2, 64, 0], 1);
+        b.edit("w", [2, 65, 0], 1);
+        assert!(!b.reachable("w", pos, table));
+    }
+    fn place_packet(x: i32) -> Packet {
+        let mut d = vec![0];
+        d.extend(pack([x, 63, 0]));
+        d.push(1);
+        for n in [0.5f32, 1., 0.5] {
+            d.extend(n.to_be_bytes())
+        }
+        d.extend([0, 0, 129, 1]);
+        (USE_ON, d)
+    }
+    #[test]
+    fn placement_and_break() {
+        let mut b = Blocks::default();
+        let pos = [0.5, 64., 0.5];
+        let packet = place_packet(-2);
+        let change = b
+            .interact("a", &packet, pos, true, Item::Stone, &[], 1, 0)
+            .unwrap()
+            .unwrap();
+        assert!(change.placed && !change.broken);
+        assert_eq!(change.reply, [update([-2, 64, 0], 1), (5, vec![129, 1])]);
+        assert_eq!(change.broadcast, [update([-2, 64, 0], 1)]);
+        assert!(!b.solid("b", [-2, 64, 0]));
+        assert!(b.ground("a", [-1.5, 65., 0.5]));
+        assert!(!b.clear("a", pos, [-3., 64., 0.5]));
+        assert!(b.clear("a", [-3., 65., 0.5], [1., 65., 0.5]));
+        let mut d = vec![0];
+        d.extend(pack([-2, 64, 0]));
+        d.extend([1, 0]);
+        let tool = Item::DiamondPickaxe;
+        let start = (ACTION, d.clone());
+        d[0] = 3;
+        let stop = (ACTION, d);
+        b.interact("a", &start, pos, true, tool, &[], 1, 100)
+            .unwrap();
+        assert!(
+            !b.interact("a", &stop, pos, true, tool, &[], 1, 110)
+                .unwrap()
+                .unwrap()
+                .broken
+        );
+        b.interact("a", &start, pos, true, tool, &[], 1, 120)
+            .unwrap();
+        let result = b
+            .interact("a", &stop, pos, true, tool, &[], 1, 500)
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.drop_item, Some(Item::Cobblestone));
+        assert!(result.broken && !result.placed);
+        assert!(b.clear("a", pos, [-3., 64., 0.5]));
+    }
+    #[test]
+    fn reject_collisions_invalid_and_remote() {
+        let mut b = Blocks::default();
+        for x in [0, 2, 20] {
+            let c = b
+                .interact(
+                    "a",
+                    &place_packet(x),
+                    [0.5, 64., 0.5],
+                    true,
+                    Item::Stone,
+                    &[[2.5, 64., 0.5]],
+                    1,
+                    0,
+                )
+                .unwrap()
+                .unwrap();
+            assert!(!c.placed && c.broadcast.is_empty());
+            assert_eq!(c.reply.last(), Some(&(5, vec![129, 1])));
+        }
+        assert!(
+            b.interact(
+                "a",
+                &(USE_ON, vec![0]),
+                [0.; 3],
+                true,
+                Item::Stone,
+                &[],
+                1,
+                0
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn streamed_changes() {
+        let mut b = Blocks::default();
+        assert!(b.edit("a", [64, 64, 0], 1));
+        assert!(b.edit("a", [1, 64, 0], 4926));
+        assert_eq!(b.chunk_updates("a", [4, 0]), [update([64, 64, 0], 1)]);
+        let saved = b.snapshot("a");
+        b.restore("b", &saved).unwrap();
+        assert_eq!(b.lights("b", [0, 0]), [([1, 64, 0], 14)]);
+        assert!(b.restore("b", &[([0, 63, 0], 1)]).is_err());
+        assert_eq!(saved, b.snapshot("b"));
+        b.remove("a");
+        assert!(b.chunk_updates("a", [0, 0]).is_empty());
+    }
+    #[test]
+    fn buckets_and_media() {
+        let mut b = Blocks::default();
+        let a = [0.5, 66., 0.5];
+        let z = [0.5, 62., 0.5];
+        b.pour("a", a, z, Item::LavaBucket).unwrap();
+        assert_eq!(b.medium("a", [0, 64, 0]), Medium::Lava);
+        assert!(!b.solid("a", [0, 64, 0]));
+        assert_eq!(b.scoop("a", a, z).unwrap().0, Item::LavaBucket);
+        assert!(b.scoop("a", a, z).is_none());
+    }
+    #[test]
+    fn tool_delay_and_harvest_tier() {
+        use Item::*;
+        assert_eq!(mining(1, Air), (7500, None));
+        assert_eq!(mining(1, DiamondPickaxe), (300, Some(Cobblestone)));
+        assert_eq!(mining(6863, WoodenPickaxe).1, None);
+        assert_eq!(mining(6863, IronPickaxe).1, Some(Diamond));
+        assert_eq!(mining(136, WoodenPickaxe).1, Some(Coal));
+        assert!(mining(140, DiamondAxe).0 < mining(140, DiamondPickaxe).0);
+    }
+    #[test]
+    fn batch_per_section() {
+        let mut b = Blocks::default();
+        for n in 0..128 {
+            b.edit("a", [n % 16, 64, n / 16], 1);
+        }
+        let updates = b.chunk_updates("a", [0, 0]);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].0, 87);
+        assert_eq!(&updates[0].1[8..10], &[128, 1]);
+    }
+}

@@ -1,0 +1,17 @@
+;; Copy to plugins/duel.wat and restart or reload.
+;; Event results are bit flags. No imports or filesystem access required.
+(module
+  (func (export "obsidian_event")
+    (param $kind i32) (param $actor i32) (param $target i32) (param $value i32)
+    (result i32)
+    ;; Join. Capacity two. Give each accepted player a sword.
+    (if (i32.eq (local.get $kind) (i32.const 1))
+      (then (return (select (i32.const 1) (i32.const 2)
+        (i32.ge_u (local.get $value) (i32.const 2))))))
+    ;; Departure. Clear scores and reset remaining players.
+    (if (i32.eq (local.get $kind) (i32.const 2))
+      (then (return (i32.const 48))))
+    ;; Lethal hit. Score a point for the attacker and reset both players.
+    (if (i32.eq (local.get $kind) (i32.const 4))
+      (then (return (i32.const 12))))
+    i32.const 0))

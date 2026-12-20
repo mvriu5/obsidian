@@ -1,0 +1,17 @@
+# Isolated test of direct Java account authentication.
+port = 25566
+local_admin = false
+operators = []
+view_distance = 3
+pvp = true
+reach = 3.0
+[network]
+bind = "127.0.0.1"
+online_mode = true
+max_players = 2
+compression = 256
+motd = "Obsidian | Lokaler Kontotest"
+[combat]
+[instances.world]
+radius = 1024
+

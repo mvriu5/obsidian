@@ -1,0 +1,879 @@
+#[path = "control.rs"]
+mod control;
+#[path = "features.rs"]
+mod features;
+#[path = "storage.rs"]
+mod storage;
+use crate::ui;
+pub use features::startup;
+#[path = "items.rs"]
+mod items;
+#[path = "simulation.rs"]
+mod simulation;
+use crate::{
+    ONLINE, PACKETS, Relaxed, STOP,
+    inventory::Inventory,
+    join, players as p,
+    plugins::Plugins,
+    settings::Settings,
+    wire::*,
+    world::{self, Worlds},
+};
+use crate::{blocks::Blocks, physics, projectiles, visuals};
+use obsidian_combat::HurtResistance;
+use std::{
+    io,
+    sync::mpsc::{Receiver, RecvTimeoutError, SyncSender},
+    time::{Duration, Instant},
+};
+
+pub enum Event {
+    Join {
+        id: i32,
+        uuid: [u8; 16],
+        name: String,
+        properties: Vec<p::Property>,
+        out: SyncSender<Packet>,
+    },
+    Input(i32, Packet),
+    Leave(i32),
+    Command(String),
+}
+struct Player {
+    admin: bool,
+    local_owner: bool,
+    debug: bool,
+    hitboxes: bool,
+    sneak: bool,
+    physics: physics::Motion,
+    items: items::State,
+    properties: Vec<p::Property>,
+    chunks: world::Stream,
+    diagnostics: features::Diagnostics,
+    dead: bool,
+    xp: i32,
+    menu: usize,
+    menu_frames: Vec<Packet>,
+    npc: bool,
+    last_chat: Option<u64>,
+    fast: bool,
+    id: i32,
+    uuid: [u8; 16],
+    name: String,
+    out: SyncSender<Packet>,
+    pos: [f64; 3],
+    original_home: [f64; 3],
+    home: [f64; 3],
+    velocity: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    ground: bool,
+    sprint: bool,
+    inventory: Inventory,
+    hp: f32,
+    immunity: HurtResistance,
+    ticket: i32,
+    pending: bool,
+    ready: bool,
+    closed: bool,
+    score: u32,
+    last_move: u64,
+    world: String,
+    ping: Option<u64>,
+    latency: u64,
+}
+fn message(kind: i32, s: &str) -> Packet {
+    let mut b = vec![8];
+    b.extend((s.len() as u16).to_be_bytes());
+    b.extend(s.as_bytes());
+    if kind == 125 {
+        b.push(1)
+    }
+    (kind, b)
+}
+impl Player {
+    fn new(id: i32, uuid: [u8; 16], name: String, out: SyncSender<Packet>, home: [f64; 3]) -> Self {
+        Self {
+            admin: false,
+            local_owner: false,
+            debug: false,
+            hitboxes: false,
+            sneak: false,
+            physics: Default::default(),
+            items: Default::default(),
+            properties: vec![],
+            chunks: Default::default(),
+            diagnostics: Default::default(),
+            dead: false,
+            xp: 0,
+            menu: 0,
+            menu_frames: Vec::new(),
+            npc: false,
+            last_chat: None,
+            fast: false,
+            id,
+            uuid,
+            name,
+            out,
+            pos: home,
+            original_home: home,
+            home,
+            velocity: [0.; 3],
+            yaw: 0.,
+            pitch: 0.,
+            ground: true,
+            sprint: false,
+            inventory: Inventory::default(),
+            hp: 20.,
+            immunity: HurtResistance::default(),
+            ticket: 1,
+            pending: true,
+            ready: false,
+            closed: false,
+            score: 0,
+            last_move: 0,
+            world: "world".into(),
+            ping: None,
+            latency: 0,
+        }
+    }
+
+    fn chat(&mut self, txt: &str) {
+        self.emit(ui::chat(txt))
+    }
+    fn impulse(&mut self, v: [f64; 3], now: u64) {
+        self.physics.impulse(v, now);
+        self.emit(p::velocity(self.id, v))
+    }
+
+    fn emit(&mut self, packet: Packet) {
+        if self.out.try_send(packet).is_err() {
+            self.closed = true
+        }
+    }
+    fn batch(&mut self, packets: Vec<Packet>) {
+        for packet in packets {
+            self.emit(packet)
+        }
+    }
+    fn show(&self) -> Vec<Packet> {
+        let mut frames = p::spawn_with(self.id, self.uuid, &self.name, self.pos, &self.properties);
+        frames.push(self.inventory.full_equipment(self.id));
+        frames.push(visuals::pose(self.id, self.sneak, self.sprint));
+        frames.extend(self.movement());
+        frames
+    }
+    fn movement(&self) -> Vec<Packet> {
+        p::movement(self.id, self.pos, self.yaw, self.pitch, self.ground)
+    }
+    fn teleport(&mut self, pos: [f64; 3]) {
+        self.ticket += 1;
+        self.pending = true;
+        self.physics = Default::default();
+        self.pos = pos;
+        self.velocity = [0.; 3];
+        self.sprint = false;
+        self.ground = world::ground(pos);
+        self.yaw = 0.;
+        self.pitch = 0.;
+
+        self.emit(join::teleport(self.pos, self.ticket));
+    }
+    fn reset(&mut self) {
+        self.dead = false;
+        self.hp = 20.;
+        self.clear_items();
+        self.immunity = HurtResistance::default();
+        self.teleport(self.home);
+        self.emit(self.vitals());
+    }
+    fn broadcast(&self, others: &mut [Player], packets: Vec<Packet>) {
+        for b in others.iter_mut().filter(|b| b.world == self.world) {
+            b.batch(packets.clone())
+        }
+    }
+    fn attack(&mut self, others: &mut [Player], target: i32, now: u64, rt: &mut Runtime) {
+        let (pvp, reach, c) = rt.rules(&self.world);
+        if !pvp || !self.ready || self.pending {
+            return;
+        }
+        let Some(b) = others.iter_mut().find(|b| {
+            b.id == target && b.world == self.world && b.ready && !b.pending && !b.dead && !b.closed
+        }) else {
+            return;
+        };
+        let Some((distance, rewind)) = b.physics.hit(
+            &rt.blocks,
+            &self.world,
+            b.pos,
+            b.sneak,
+            self.pos,
+            self.yaw,
+            self.pitch,
+            self.sneak,
+            reach,
+            now,
+            self.latency,
+        ) else {
+            if self.debug {
+                self.chat(&format!(
+                    "Miss | max {reach:.2} | aim or obstruction | ping {} ms",
+                    self.latency
+                ));
+            }
+            return;
+        };
+        let dx = b.pos[0] - self.pos[0];
+        let dz = b.pos[2] - self.pos[2];
+        let crit = physics::can_crit(&rt.blocks, &self.world, self.pos, self.sneak)
+            && !self.ground
+            && self.velocity[1] < 0.
+            && now.saturating_sub(self.last_move) < 150;
+        let weapon = self.inventory.held(0);
+        let mut raw = c.damage(self.inventory.weapon(), crit, weapon.sharpness);
+        if b.items.blocking() {
+            raw = (raw + 1.) * 0.5
+        }
+        if rt.plugins.event(3, self.id, target, (raw * 100.) as i32) & 1 != 0 {
+            return;
+        }
+        let Some((applied, fresh)) = b.immunity.hit_ms(&c, now, raw) else {
+            if self.debug {
+                self.chat("Hit blocked | hurt resistance");
+            }
+            return;
+        };
+        let before = b.hp;
+        b.mitigate(applied);
+        if weapon.item.is_sword() || weapon.item.is_pickaxe() {
+            self.inventory.damage(0, 1);
+            self.batch(self.inventory.resync());
+        }
+        if self.debug {
+            self.chat(&format!(
+                "Hit {} | {:.2} HP | damage {:.2} | reach {distance:.2} | rewind {rewind} ms | sprint {} | crit {}",
+                b.name,
+                b.hp,
+                before-b.hp,
+                self.sprint,
+                crit
+            ));
+        }
+        let gear = b.inventory.full_equipment(b.id);
+        self.emit(gear.clone());
+        b.emit(gear.clone());
+        let mut fx = vec![gear, self.inventory.full_equipment(self.id)];
+        if fresh {
+            fx.push(p::hurt(target));
+            fx.push(ui::hit_sound(b.pos, crit));
+        }
+        if crit && fresh {
+            fx.push(ui::crit_particles(b.pos));
+            fx.push(p::animation(target, 4))
+        }
+        if b.hp <= 0. {
+            self.knockout(others, target, rt, &mut fx);
+        } else {
+            b.emit(b.vitals());
+            if fresh {
+                let previous = if now.saturating_sub(b.last_move) <= 100 {
+                    b.velocity
+                } else {
+                    [0.; 3]
+                };
+                let angle = f64::from(self.yaw).to_radians();
+                let facing = [-angle.sin(), angle.cos()];
+                let direction = if dx.hypot(dz) < 1e-8 {
+                    facing
+                } else {
+                    [dx, dz]
+                };
+                let v = c.directed_knockback(
+                    previous,
+                    direction,
+                    facing,
+                    self.sprint,
+                    weapon.knockback,
+                );
+                if self.debug {
+                    self.chat(&format!(
+                        "Knockback | X {:.3} Y {:.3} Z {:.3}",
+                        v[0], v[1], v[2]
+                    ));
+                }
+                b.impulse(v, now);
+                if self.sprint {
+                    self.sprint = false;
+                    self.emit(visuals::speed(self.id, false, self.items.speed()));
+                    self.broadcast(others, vec![visuals::pose(self.id, self.sneak, false)]);
+                }
+            }
+        }
+        self.batch(fx.clone());
+        self.broadcast(others, fx)
+    }
+    fn input(
+        &mut self,
+        others: &mut [Player],
+        (kind, body): Packet,
+        now: u64,
+        rt: &mut Runtime,
+    ) -> io::Result<()> {
+        self.diagnostics.packet(kind, body.len());
+        if self.special_input(others, kind, &body, now, rt)?
+            || self.item_input(others, kind, &body, now, rt)?
+        {
+            return Ok(());
+        }
+        let mut r = body.as_slice();
+        match kind {
+            0 => {
+                let ack = join::confirmation(&mut r)?;
+                if self.pending && ack.ticket == self.ticket {
+                    // Teleports are absolute. Keep the authoritative target on the server.
+                    if !ack.matches(self.pos) {
+                        self.correct();
+                        return Ok(());
+                    }
+                    self.yaw = ack.yaw;
+                    self.pitch = ack.pitch;
+                    self.pending = false;
+                    self.broadcast(others, self.movement());
+                }
+            }
+            44 => self.ready = true,
+            1 => {
+                let target = int(&mut r)?;
+                if !r.is_empty() {
+                    return Err(invalid());
+                }
+                self.attack(others, target, now, rt)
+            }
+            28 => {
+                let t = u64::from_be_bytes(bytes(&mut r)?);
+                if self.ping != Some(t) {
+                    return Err(invalid());
+                }
+                self.ping = None;
+                self.latency = now.saturating_sub(t)
+            }
+            42 => {
+                if int(&mut r)? == self.id {
+                    let previous = self.sprint;
+                    match int(&mut r)? {
+                        1 => self.sprint = self.items.can_sprint(),
+                        2 => self.sprint = false,
+                        _ => (),
+                    }
+                    if previous == self.sprint {
+                        return Ok(());
+                    }
+                    self.broadcast(
+                        others,
+                        vec![visuals::pose(self.id, self.sneak, self.sprint)],
+                    );
+                    self.emit(visuals::speed(self.id, self.sprint, self.items.speed()));
+                }
+            }
+            43 => {
+                let [flags] = bytes(&mut r)?;
+                let sneak = flags & 32 != 0;
+                if sneak == self.sneak {
+                    return Ok(());
+                }
+                self.sneak = sneak;
+                self.broadcast(
+                    others,
+                    vec![visuals::pose(self.id, self.sneak, self.sprint)],
+                );
+            }
+            46 => {
+                // ServerboundPunchPacket is a unit packet in Java 26.4.1.
+                if !r.is_empty() {
+                    return Err(invalid());
+                }
+                self.broadcast(others, vec![p::animation(self.id, 0)])
+            }
+            30..=33 if !self.pending => {
+                if kind <= 31 {
+                    let mut next = [0.; 3];
+                    for n in &mut next {
+                        *n = f64::from_be_bytes(bytes(&mut r)?);
+                        if !n.is_finite() {
+                            return Err(invalid());
+                        }
+                    }
+                    // Rejected destinations must not consume a landing.
+                    if rt.worlds.is_void(&self.world) && next[1] < -120. && self.pos[1] < -115. {
+                        self.die("Fell into the void");
+                        return Ok(());
+                    }
+                    if !rt.worlds.inside(&self.world, next)
+                        || rt.plugins.event(12, self.id, 0, (next[1] * 100.) as i32) & 1 != 0
+                    {
+                        self.correct();
+                        return Ok(());
+                    }
+                    let step = self.physics.validate(
+                        &rt.blocks,
+                        &self.world,
+                        self.pos,
+                        next,
+                        now,
+                        self.sprint,
+                        self.sneak,
+                        self.items.speed(),
+                    );
+                    let Some(step) = step else {
+                        self.correct();
+                        return Ok(());
+                    };
+                    self.items.travel(step.velocity, self.sprint, self.ground);
+                    self.velocity = step.velocity;
+                    self.ground = step.ground;
+                    self.pos = step.pos;
+                    self.last_move = now;
+                    self.physics.record(now, self.pos, self.sneak);
+
+                    self.land(step.damage, others);
+                }
+                if kind == 31 || kind == 32 {
+                    self.yaw = f32::from_be_bytes(bytes(&mut r)?);
+                    self.pitch = f32::from_be_bytes(bytes(&mut r)?);
+                    if !self.yaw.is_finite() || !self.pitch.is_finite() {
+                        return Err(invalid());
+                    }
+                }
+                let _flags = bytes::<1>(&mut r)?;
+                self.ground = physics::grounded(&rt.blocks, &self.world, self.pos);
+                self.broadcast(others, self.movement())
+            }
+            _ => return Ok(()),
+        }
+        if !r.is_empty() && !matches!(kind, 18 | 41 | 42) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+impl Runtime {
+    fn rules(&self, world: &str) -> (bool, f64, obsidian_combat::Config) {
+        let (pvp, reach, c) = self.cfg.rules(world);
+        let (r, v) = self.overrides.get(world).copied().unwrap_or((reach, *c));
+        (pvp, r, v)
+    }
+}
+struct Runtime {
+    access: storage::Access,
+    spawns: std::collections::BTreeMap<String, [f64; 3]>,
+    writer: storage::Writer,
+    blocks: Blocks,
+    projectiles: projectiles::Projectiles,
+    events: Vec<projectiles::Event>,
+    overrides: std::collections::BTreeMap<String, (f64, obsidian_combat::Config)>,
+    cfg: Settings,
+    plugins: Plugins,
+    worlds: Worlds,
+}
+fn arrive(a: &mut Player, others: &mut [Player]) {
+    for b in others {
+        if a.world != b.world {
+            continue;
+        }
+        b.batch(a.show());
+        a.batch(b.show());
+    }
+}
+fn depart(a: &mut Player, others: &mut [Player]) {
+    for b in others {
+        if a.world != b.world {
+            continue;
+        }
+        b.batch(p::remove(a.id, a.uuid));
+        a.batch(p::remove(b.id, b.uuid));
+    }
+}
+fn add(
+    players: &mut Vec<Player>,
+    rt: &mut Runtime,
+    id: i32,
+    uuid: [u8; 16],
+    name: String,
+    out: SyncSender<Packet>,
+    properties: Vec<p::Property>,
+) {
+    let n = &rt.cfg.network;
+    let count = players.len();
+    if !rt.access.allowed(&name) {
+        let _ = out.try_send(message(33, "Access denied"));
+        return;
+    }
+    if count >= n.max_players
+        || players
+            .iter()
+            .any(|a| a.uuid == uuid || a.name.eq_ignore_ascii_case(&name))
+    {
+        let _ = out.try_send(message(33, "Full server or duplicate profile"));
+        return;
+    }
+    let flags = rt.plugins.event(1, id, 0, count as i32);
+    if flags & 1 != 0 {
+        let _ = out.try_send(message(33, "Join denied by plugin"));
+        return;
+    }
+    let home = (0..64)
+        .map(|i| {
+            [
+                8. + f64::from(i / 8) * 0.8,
+                64.,
+                6.75 + f64::from(i % 2) * 2.5 + f64::from((i % 8) / 2) * 0.8,
+            ]
+        })
+        .find(|pos| !players.iter().any(|a| a.home == *pos))
+        .unwrap_or([8., 64., 8.]);
+    let mut a = Player::new(id, uuid, name, out, rt.spawn_point("world", home));
+    let restored = match storage::load_player(&mut a, &rt.cfg) {
+        Ok(value) => value,
+        Err(e) => {
+            eprintln!("Cannot load player {}: {e}", a.name);
+            a.emit(message(
+                33,
+                "Player data unavailable. Contact the server operator.",
+            ));
+            rt.plugins.event(2, id, 0, 0);
+            return;
+        }
+    };
+    a.original_home = home;
+    a.properties = properties;
+    a.local_owner = count == 0;
+    a.admin = control::admin(&rt.cfg, &a.name, a.local_owner);
+    while rt.blocks.collides("world", a.pos) && a.pos[1] < 319. {
+        a.pos[1] += 1.;
+    }
+    a.home = a.pos;
+    if flags & 2 != 0 && !restored {
+        a.inventory.sword()
+    }
+    a.batch(join::packets(
+        id,
+        a.home[0],
+        a.home[2],
+        a.home[1],
+        n.max_players,
+        n.online_mode,
+    ));
+    a.emit(p::info_with(uuid, &a.name, &a.properties));
+    if restored {
+        a.close_workbench(rt);
+        a.batch(a.inventory.resume_packets());
+        a.emit(a.vitals());
+        a.gain(0);
+    } else {
+        a.batch(a.inventory.sync());
+    }
+    a.emit(ui::tab("Obsidian", "Java 26.4.1"));
+    a.emit(ui::border(rt.worlds.radius(&a.world)));
+
+    a.batch(rt.projectiles.visible(&a.world));
+    a.emit(crate::commands::tree(
+        a.admin,
+        &rt.plugins.commands(a.admin),
+    ));
+    a.emit(visuals::speed(a.id, false, false));
+    arrive(&mut a, players);
+    println!("+ {}", a.name);
+    players.push(a)
+}
+
+#[derive(Default)]
+struct Metrics {
+    ticks: u64,
+    busy: Duration,
+    tps: f64,
+    mspt: f64,
+    peak: f64,
+    window_peak: f64,
+}
+fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
+    let cmd = cmd.trim().trim_start_matches('/');
+    let cmd = cmd.strip_prefix("obsidian ").unwrap_or(cmd);
+    let args = cmd.split_whitespace().collect::<Vec<_>>();
+    match args.as_slice() {
+        [
+            "save" | "ban" | "unban" | "whitelist" | "spawn" | "template" | "reset" | "import"
+            | "export",
+            ..,
+        ] => match storage::manage(&args, players, rt) {
+            Ok(s) => println!("{s}"),
+            Err(e) => eprintln!("Rejected: {e}"),
+        },
+        ["performance"] => println!("{}", m.report()),
+        ["plugins"] => println!("{:?}", rt.plugins.names()),
+        ["version"] => println!("Obsidian {}", env!("CARGO_PKG_VERSION")),
+        ["list"] => {
+            println!("players={}", players.len());
+            for a in players {
+                println!(
+                    "{} world={} health={} ping={}ms",
+                    a.name, a.world, a.hp, a.latency
+                )
+            }
+        }
+        ["stats"] => println!(
+            "players={} packets={} tps={:.2} mspt={:.3}",
+            players.len(),
+            PACKETS.load(Relaxed),
+            m.tps,
+            m.mspt
+        ),
+        ["reload"] => {
+            let result = control::reload(players, rt);
+            match result {
+                Ok(()) => println!("Reloaded combat and plugins"),
+                Err(e) => eprintln!("Reload rejected: {e}"),
+            }
+        }
+        ["worlds"] => println!("{}", rt.worlds.names().collect::<Vec<_>>().join(" ")),
+        ["create", name, "void"] => {
+            let ok = rt.worlds.create(name);
+            if ok {
+                rt.worlds.set_void(name, true);
+                rt.blocks.set_void(name, true)
+            }
+            println!("created={ok}")
+        }
+        ["create", name] => println!("created={}", rt.worlds.create(name)),
+        ["remove", name] => println!(
+            "removed={}",
+            !rt.cfg.instances.contains_key(*name)
+                && !players.iter().any(|a| a.world == *name)
+                && rt.worlds.remove(name)
+                && {
+                    rt.blocks.remove(name);
+                    rt.spawns.remove(*name);
+                    rt.overrides.remove(*name);
+                    rt.projectiles.remove_world(name);
+                    true
+                }
+        ),
+        ["border", name, r] => {
+            let radius = r.parse::<f64>().unwrap_or_default();
+            let clear = players
+                .iter()
+                .filter(|a| a.world == *name)
+                .all(|a| a.pos[0].abs().max(a.pos[2].abs()) + 0.3 <= radius);
+            let changed = clear && rt.worlds.set_border(name, radius);
+            if changed {
+                for a in players.iter_mut().filter(|a| a.world == *name) {
+                    a.emit(ui::border(radius));
+                }
+            }
+            println!("border_changed={changed}")
+        }
+        ["move", name, dest] if rt.worlds.contains(dest) => {
+            if let Some(i) = players
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(name))
+            {
+                players.swap(0, i);
+                let (a, rest) = players.split_first_mut().unwrap();
+                a.close_workbench(rt);
+                rt.blocks.cancel(a.id);
+                depart(a, rest);
+                a.emit(rt.projectiles.hide(&a.world));
+                rt.events.extend(rt.projectiles.remove_owner(a.id));
+                a.world = dest.to_string();
+                a.clear_ui();
+                a.home = rt.spawn_point(dest, a.original_home);
+                a.reset();
+                a.emit(ui::border(rt.worlds.radius(&a.world)));
+
+                a.batch(rt.projectiles.visible(&a.world));
+                arrive(a, rest);
+                println!("Moved {name} to {dest}")
+            } else {
+                println!("Unknown player")
+            }
+        }
+        ["kick", name] => {
+            if let Some(a) = players
+                .iter_mut()
+                .find(|a| a.name.eq_ignore_ascii_case(name))
+            {
+                a.emit(message(33, "Disconnected by console"));
+                a.closed = true
+            }
+        }
+        ["give" | "enchant", name, ..] => control::console_item(players, name, &args),
+        ["sword", name] => {
+            if let Some(i) = players
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(name))
+            {
+                players.swap(0, i);
+                let (a, rest) = players.split_first_mut().unwrap();
+                a.inventory.sword();
+                a.batch(a.inventory.sync());
+                a.broadcast(rest, vec![a.inventory.equipment(a.id)])
+            }
+        }
+        _ => println!(
+            "list | stats | reload | worlds | create NAME [void] | spawn WORLD X Y Z | save | template WORLD NAME | reset WORLD TEMPLATE | import/export WORLD RX RZ | ban/unban NAME | whitelist on/off/add/remove | version | performance | plugins | remove NAME | border WORLD RADIUS | move PLAYER WORLD | give PLAYER ITEM [COUNT] | enchant PLAYER TYPE LEVEL | sword PLAYER | kick PLAYER | stop"
+        ),
+    }
+}
+
+pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
+    world::set_view(cfg.view_distance);
+    let mut rt = Runtime {
+        access: match storage::Access::load() {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("Access: {e}");
+                return;
+            }
+        },
+        spawns: Default::default(),
+        writer: Default::default(),
+        cfg,
+        plugins,
+        worlds: Worlds::default(),
+        blocks: Default::default(),
+        projectiles: Default::default(),
+        events: vec![],
+        overrides: Default::default(),
+    };
+    let mut players = Vec::<Player>::new();
+    rt.cfg
+        .populate(&mut rt.worlds)
+        .expect("validated world configuration");
+    for w in rt.worlds.names() {
+        rt.blocks.set_void(w, rt.worlds.is_void(w));
+    }
+    if let Err(e) = rt.restore() {
+        eprintln!("World load failed: {e}");
+        return;
+    }
+    let start = Instant::now();
+    let mut save_at = start + Duration::from_secs(60);
+    let mut next = start;
+    let mut stats = start;
+    let mut keep = start + Duration::from_secs(10);
+    let mut m = Metrics::default();
+    let step = Duration::from_millis(50);
+    while !STOP.load(Relaxed) {
+        let first = match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => None,
+        };
+        let begin = Instant::now();
+        for event in first.into_iter().chain(rx.try_iter()).take(128) {
+            let now = start.elapsed().as_millis() as u64;
+            match event {
+                Event::Command(cmd) => command(&cmd, &mut players, &mut rt, &m),
+                Event::Join {
+                    id,
+                    uuid,
+                    name,
+                    out,
+                    properties,
+                } => add(&mut players, &mut rt, id, uuid, name, out, properties),
+                Event::Input(id, (7 | 8, body)) => {
+                    control::handle(&mut players, id, &body, &mut rt, &m)
+                }
+                Event::Input(id, packet) => {
+                    if let Some(i) = players.iter().position(|a| a.id == id && !a.closed) {
+                        players.swap(0, i);
+                        let (a, rest) = players.split_first_mut().unwrap();
+                        let (kind, size) = (packet.0, packet.1.len());
+                        if let Err(error) = a.input(rest, packet, now, &mut rt) {
+                            eprintln!(
+                                "Session {id}: play packet {kind:#04x} ({size} bytes): {error}"
+                            );
+                            a.emit(message(
+                                33,
+                                &format!(
+                                    "Obsidian: invalid play packet {kind:#04x} ({size} bytes)"
+                                ),
+                            ));
+                            a.closed = true
+                        }
+                    }
+                }
+                Event::Leave(id) => {
+                    if let Some(a) = players.iter_mut().find(|a| a.id == id) {
+                        a.closed = true
+                    }
+                }
+            }
+        }
+        while let Some(i) = players.iter().position(|a| a.closed) {
+            let a = players.swap_remove(i);
+            if let Err(e) = rt.save_leaving(&a) {
+                eprintln!("Player save failed for {}: {e}", a.name)
+            }
+            println!("- {}", a.name);
+            rt.blocks.cancel(a.id);
+            rt.events.extend(rt.projectiles.remove_owner(a.id));
+            let flags = rt.plugins.event(2, a.id, 0, 0);
+            for b in players.iter_mut().filter(|b| a.world == b.world) {
+                b.batch(p::remove(a.id, a.uuid));
+                if flags & 16 != 0 {
+                    b.score = 0
+                }
+                if flags & 32 != 0 {
+                    b.reset()
+                }
+            }
+        }
+        ONLINE.store(players.len(), Relaxed);
+        let time = Instant::now();
+        if time >= next {
+            m.ticks += 1;
+            simulation::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
+            rt.plugins
+                .event(5, 0, 0, (start.elapsed().as_millis() / 50) as i32);
+            features::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
+            next += step;
+            if next <= time {
+                next = time + step
+            }
+        }
+        if time >= keep {
+            let now = start.elapsed().as_millis() as u64;
+            for a in &mut players {
+                if a.ping.is_some() {
+                    a.closed = true
+                } else {
+                    a.ping = Some(now);
+                    a.emit((46, now.to_be_bytes().to_vec()))
+                }
+            }
+            keep = time + Duration::from_secs(10)
+        }
+        if time >= save_at {
+            rt.autosave(&players);
+            save_at = time + Duration::from_secs(60)
+        }
+        m.window_peak = m.window_peak.max(begin.elapsed().as_secs_f64() * 1000.);
+        m.busy += begin.elapsed();
+        if stats.elapsed() >= Duration::from_secs(5) {
+            m.tps = m.ticks as f64 / stats.elapsed().as_secs_f64();
+            m.mspt = m.busy.as_secs_f64() * 1000. / m.ticks.max(1) as f64;
+            m.busy = Duration::ZERO;
+            m.peak = m.window_peak;
+            m.window_peak = 0.;
+            m.ticks = 0;
+            stats = Instant::now()
+        }
+    }
+    if let Err(e) = rt.persist(&players) {
+        eprintln!("Save failed: {e}")
+    }
+    for a in &mut players {
+        a.emit(message(33, "Server stopping"))
+    }
+}

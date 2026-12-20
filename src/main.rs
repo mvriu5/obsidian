@@ -1,0 +1,318 @@
+#![forbid(unsafe_code)]
+mod anvil;
+mod arena;
+mod auth;
+mod blocks;
+mod chunk;
+mod commands;
+mod inventory;
+mod join;
+mod physics;
+mod players;
+mod plugins;
+mod projectiles;
+mod registry;
+mod settings;
+mod stack;
+mod ui;
+mod visuals;
+mod wire;
+mod world;
+use arena::Event;
+use settings::{Network, Settings};
+use std::{
+    io::{self, BufRead},
+    net::{Shutdown, TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        mpsc::{self, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use wire::*;
+const VERSION: &str = "26.4.1";
+const PROTOCOL: i32 = 779;
+static ONLINE: AtomicUsize = AtomicUsize::new(0);
+static STOP: AtomicBool = AtomicBool::new(false);
+static PACKETS: AtomicUsize = AtomicUsize::new(0);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    arena::startup();
+    let cfg = Settings::load()?;
+    let proxy = auth::Velocity::from_env(&cfg.network, cfg.local_admin)?.map(Arc::new);
+    let plugins = plugins::Plugins::load()?;
+    let n = Arc::new(cfg.network.clone());
+    let key = if n.online_mode {
+        Some(Arc::new(auth::Server::new()))
+    } else {
+        None
+    };
+    let listener = TcpListener::bind((n.bind, cfg.port))?;
+    listener.set_nonblocking(true)?;
+    let (tx, rx) = mpsc::sync_channel(1024);
+    ctrlc::set_handler(|| STOP.store(true, Relaxed))?;
+    let game = thread::spawn(move || arena::run(rx, cfg, plugins));
+    let console = tx.clone();
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if matches!(line.trim(), "stop" | "obsidian stop" | "/obsidian stop") {
+                STOP.store(true, Relaxed);
+                break;
+            }
+            if console.send(Event::Command(line)).is_err() {
+                break;
+            }
+        }
+    });
+    println!(
+        "Obsidian {} | Java {VERSION} | {} | {} | help for commands",
+        env!("CARGO_PKG_VERSION"),
+        listener.local_addr()?,
+        if proxy.is_some() {
+            "Velocity modern v1"
+        } else if n.online_mode {
+            "online"
+        } else {
+            "offline"
+        }
+    );
+    let active = Arc::new(());
+    // The listener owns the map. Only live session guards keep entries active.
+    let mut peers: Vec<(std::net::IpAddr, std::sync::Weak<()>)> = Vec::new();
+    let mut index = 0_i32;
+    while !STOP.load(Relaxed) && !game.is_finished() {
+        match listener.accept() {
+            Ok((stream, remote)) => {
+                if Arc::strong_count(&active) > n.max_players + 8 {
+                    continue;
+                }
+                peers.retain(|(_, guard)| guard.strong_count() > 0);
+                let ip = remote.ip().to_canonical();
+                if !ip.is_loopback() && peers.iter().filter(|(addr, _)| *addr == ip).count() >= 8 {
+                    continue;
+                }
+                let peer = Arc::new(());
+                peers.push((ip, Arc::downgrade(&peer)));
+                index = index.checked_add(1).unwrap_or(1);
+                let guard = active.clone();
+                let events = tx.clone();
+                let n = n.clone();
+                let key = key.clone();
+                let proxy = proxy.clone();
+                thread::spawn(move || {
+                    if let Err(e) =
+                        session(stream, index, events, &n, key.as_deref(), proxy.as_deref())
+                        && !matches!(
+                            e.kind(),
+                            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                        )
+                    {
+                        eprintln!("Session {index}: {e}")
+                    }
+                    drop(guard);
+                    drop(peer);
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => {
+                eprintln!("Listener: {e}");
+                break;
+            }
+        }
+    }
+    drop(listener);
+    STOP.store(true, Relaxed);
+    game.join().map_err(|_| "server runtime failed")?;
+    let until = Instant::now() + Duration::from_secs(2);
+    while Arc::strong_count(&active) > 1 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10))
+    }
+    println!("Obsidian stopped");
+    Ok(())
+}
+fn session(
+    mut s: TcpStream,
+    id: i32,
+    tx: SyncSender<Event>,
+    n: &Network,
+    key: Option<&auth::Server>,
+    proxy: Option<&auth::Velocity>,
+) -> io::Result<()> {
+    s.set_nonblocking(false)?;
+    s.set_nodelay(true)?;
+    s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    s.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let (0, hello) = read(&mut s)? else {
+        return Err(invalid());
+    };
+    let mut r = hello.as_slice();
+    let protocol = int(&mut r)?;
+    let host = text(&mut r, 1024)?;
+    if proxy.is_some() && host.contains('\0') {
+        return Err(invalid());
+    }
+    let _port = bytes::<2>(&mut r)?;
+    let intention = int(&mut r)?;
+    if !r.is_empty() {
+        return Err(invalid());
+    }
+    match intention {
+        1 => {
+            if read(&mut s)? != (0, vec![]) {
+                return Err(invalid());
+            }
+            let mut b = vec![];
+            let status = serde_json::json!({"version":{"name":VERSION,"protocol":PROTOCOL},"players":{"max":n.max_players,"online":ONLINE.load(Relaxed)},"description":{"text":n.motd},"enforcesSecureChat":false});
+            string(&mut b, &status.to_string());
+            send(&mut s, (0, b))?;
+            if let (1, p) = read(&mut s)?
+                && p.len() == 8
+            {
+                send(&mut s, (1, p))?
+            }
+            return Ok(());
+        }
+        2 => (),
+        _ => return Err(invalid()),
+    }
+    let (0, start) = read(&mut s)? else {
+        return Err(invalid());
+    };
+    let mut r = start.as_slice();
+    let name = text(&mut r, 16)?;
+    if protocol != PROTOCOL
+        || ONLINE.load(Relaxed) >= n.max_players
+        || name.is_empty()
+        || !name.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'_')
+    {
+        let mut b = vec![];
+        string(
+            &mut b,
+            r#"{"text":"Obsidian requires Java 26.4.1, a valid name and a free slot."}"#,
+        );
+        return send(&mut s, (0, b));
+    }
+    let claimed = bytes::<16>(&mut r)?;
+    if !r.is_empty() {
+        return Err(invalid());
+    }
+    // Protocol 779 stages both options until the Login Finished boundary.
+    // Login Finished and its acknowledgement still use plain framing.
+    let mut secret = key
+        .map(|server| server.authenticate(&mut s, &name, claimed))
+        .transpose()?;
+    let (uuid, properties) = if let Some(proxy) = proxy {
+        proxy.forward(&mut s, &name)?
+    } else {
+        (
+            claimed,
+            secret
+                .as_mut()
+                .map(|session| std::mem::take(&mut session.properties))
+                .unwrap_or_default(),
+        )
+    };
+    let threshold = usize::try_from(n.compression).ok();
+    if threshold.is_some() {
+        let mut b = vec![];
+        var(&mut b, n.compression);
+        send(&mut s, (3, b))?
+    }
+    let mut ok = uuid.to_vec();
+    string(&mut ok, &name);
+    var(&mut ok, properties.len() as i32);
+    for (field, value, signature) in &properties {
+        string(&mut ok, field);
+        string(&mut ok, value);
+        ok.push(u8::from(signature.is_some()));
+        if let Some(sig) = signature {
+            string(&mut ok, sig)
+        }
+    }
+    ok.extend(auth::session_id());
+    ok.push(u8::from(secret.is_some()) | (u8::from(threshold.is_some()) << 1));
+    send(&mut s, (2, ok))?;
+    if read(&mut s)? != (3, vec![]) {
+        return Err(invalid());
+    }
+    let (mut reader, mut writer) = auth::activate(s, secret)?;
+    let mut features = vec![1];
+    string(&mut features, "minecraft:vanilla");
+    transmit(&mut writer, (13, features), threshold)?;
+    let mut packs = vec![1];
+    for part in ["minecraft", "core", VERSION] {
+        string(&mut packs, part)
+    }
+    transmit(&mut writer, (15, packs.clone()), threshold)?;
+    let mut configured = false;
+    let mut budget = 64;
+    loop {
+        if budget == 0 {
+            return Err(invalid());
+        }
+        budget -= 1;
+        let (kind, p) = receive(&mut reader, threshold)?;
+        match kind {
+            7 if !configured => {
+                if p != packs {
+                    return Err(io::Error::other("Vanilla core pack 26.4.1 required"));
+                }
+                for packet in registry::packets() {
+                    transmit(&mut writer, packet, threshold)?
+                }
+                transmit(&mut writer, (3, vec![]), threshold)?;
+                configured = true;
+            }
+            3 if configured && p.is_empty() => break,
+            0 | 1 | 2 | 6 => (),
+            _ => return Err(invalid()),
+        }
+    }
+    let (out, rx) = mpsc::sync_channel::<Packet>(2048);
+    let output = thread::spawn(move || {
+        for p in rx {
+            if transmit(&mut writer, p, threshold).is_err() {
+                break;
+            }
+        }
+        let _ = writer.shutdown(Shutdown::Both);
+    });
+    tx.send(Event::Join {
+        id,
+        uuid,
+        name,
+        properties,
+        out,
+    })
+    .map_err(|_| invalid())?;
+    let mut since = Instant::now();
+    let mut count = 0;
+    let mut total = 0;
+    let result = loop {
+        match receive(&mut reader, threshold) {
+            Ok(packet) => {
+                if since.elapsed() >= Duration::from_secs(1) {
+                    since = Instant::now();
+                    count = 0;
+                    total = 0
+                }
+                count += 1;
+                total += packet.1.len();
+                if count > n.packets_per_second || total > 524288 {
+                    break Err(io::Error::other("packet budget exceeded"));
+                }
+                PACKETS.fetch_add(1, Relaxed);
+                if tx.try_send(Event::Input(id, packet)).is_err() {
+                    break Err(invalid());
+                }
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = tx.send(Event::Leave(id));
+    let _ = output.join();
+    result
+}

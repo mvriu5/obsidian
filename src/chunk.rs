@@ -1,0 +1,337 @@
+//! Overworld columns from Y = -64 through Y = 319.
+use crate::wire::Packet;
+use crate::{registry::BIOME, wire::var};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        LazyLock,
+        mpsc::{self, Receiver, SyncSender},
+    },
+};
+
+const LEVEL_CHUNK_WITH_LIGHT: i32 = 0x2f;
+const SECTIONS: usize = 24;
+const SOLID: usize = 8;
+pub const FLOOR: i32 = -64 + SOLID as i32 * 16;
+
+// Columns of the same kind share everything after the signed coordinates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Terrain {
+    Flat,
+    Island,
+    Air,
+}
+static COLUMN: LazyLock<Vec<u8>> = LazyLock::new(|| encode(Terrain::Flat));
+static ISLAND: LazyLock<Vec<u8>> = LazyLock::new(|| encode(Terrain::Island));
+static AIR: LazyLock<Vec<u8>> = LazyLock::new(|| encode(Terrain::Air));
+
+fn encode(kind: Terrain) -> Vec<u8> {
+    let surface = if kind == Terrain::Air { 0 } else { SOLID };
+    let mut bytes = Vec::with_capacity(3200);
+    // Surface and both motion-blocking heightmaps. Heights are relative to
+    // min Y. Seven 9-bit samples fit per word, with padding in the last word.
+    var(&mut bytes, 3);
+    for kind in [1, 4, 5] {
+        var(&mut bytes, kind);
+        var(&mut bytes, 37);
+        for start in (0..256).step_by(7) {
+            let mut word = 0_u64;
+            for i in 0..7.min(256 - start) {
+                word |= (surface as u64 * 16) << (9 * i);
+            }
+            bytes.extend(word.to_be_bytes());
+        }
+    }
+
+    let mut sections = Vec::with_capacity(8 * SECTIONS);
+    for index in 0..SECTIONS {
+        let stone = kind == Terrain::Flat && index < SOLID;
+        let island = kind == Terrain::Island && index + 1 == SOLID;
+        let count: u16 = if stone {
+            4096
+        } else if island {
+            1024
+        } else {
+            0
+        };
+        sections.extend(count.to_be_bytes());
+        sections.extend([0, 0]); // No liquid.
+        if island {
+            // Four bits per entry, palette [air, stone]. X changes fastest,
+            // then Z, then Y. Packed word count is implicit in protocol 779.
+            sections.extend([4, 2, 0, 1]);
+            sections.extend([0; 1536]); // Y 48..59
+            sections.extend([0x11; 512]); // Y 60..63
+        } else {
+            sections.extend([0, u8::from(stone)]);
+        }
+        sections.push(0); // Single-biome palette.
+        var(&mut sections, BIOME);
+    }
+    var(&mut bytes, sections.len() as i32);
+    bytes.extend(sections);
+    var(&mut bytes, 0); // No block entities.
+
+    // Light bitsets use little-endian bytes. Bit zero denotes the layer
+    // below the world. The client infers full skylight above the first
+    // open layer. All block light is dark, including both boundary layers.
+    let open = 1_u32 << (surface + 1);
+    for mask in [open, 0, open - 1, (1 << (SECTIONS + 2)) - 1] {
+        let length = 4 - mask.leading_zeros() / 8;
+        var(&mut bytes, length as i32);
+        bytes.extend_from_slice(&mask.to_le_bytes()[..length as usize]);
+    }
+    var(&mut bytes, 1);
+    var(&mut bytes, 2048);
+    bytes.extend([0xff; 2048]);
+    var(&mut bytes, 0);
+    bytes
+}
+
+pub fn chunk(x: i32, z: i32) -> (i32, Vec<u8>) {
+    frame(x, z, &COLUMN)
+}
+
+fn frame(x: i32, z: i32, column: &[u8]) -> Packet {
+    let mut payload = Vec::with_capacity(8 + column.len());
+    payload.extend(x.to_be_bytes());
+    payload.extend(z.to_be_bytes());
+    payload.extend_from_slice(column);
+    (LEVEL_CHUNK_WITH_LIGHT, payload)
+}
+
+pub type Coord = [i32; 2];
+pub type Light = ([i32; 3], u8);
+pub struct Request {
+    pub at: Coord,
+    pub terrain: bool,
+    pub void: bool,
+    pub lights: Vec<Light>,
+}
+
+pub struct ResultFrame {
+    pub at: Coord,
+    pub terrain: Option<Packet>,
+    pub light: Option<Packet>,
+}
+
+type Job = (Vec<Request>, SyncSender<Vec<ResultFrame>>);
+
+// Only the immutable substrate is cached across worlds. Edits are applied
+// at delivery time, so queued frames cannot undo an intervening block edit.
+static WORKER: LazyLock<SyncSender<Job>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::sync_channel::<Job>(64);
+    std::thread::Builder::new()
+        .name("chunk-stream".into())
+        .spawn(move || {
+            let mut cache = HashMap::new();
+            let mut fifo = VecDeque::new();
+            for (requests, reply) in rx {
+                let mut frames = Vec::with_capacity(requests.len());
+                for Request {
+                    at,
+                    terrain,
+                    void,
+                    lights,
+                } in requests
+                {
+                    let base = terrain.then(|| {
+                        let key = (at, void);
+                        if !cache.contains_key(&key) && fifo.len() == 1024 {
+                            cache.remove(&fifo.pop_front().unwrap());
+                        }
+                        cache
+                            .entry(key)
+                            .or_insert_with(|| {
+                                fifo.push_back(key);
+                                match (void, at) {
+                                    (false, [x, z]) => chunk(x, z),
+                                    (true, [0, 0]) => frame(0, 0, &ISLAND),
+                                    (true, [x, z]) => frame(x, z, &AIR),
+                                }
+                            })
+                            .clone()
+                    });
+                    let light = (!terrain || !lights.is_empty()).then(|| illumination(at, &lights));
+                    frames.push(ResultFrame {
+                        at,
+                        terrain: base,
+                        light,
+                    });
+                }
+                let _ = reply.try_send(frames);
+            }
+        })
+        .expect("start chunk worker");
+    tx
+});
+
+pub fn submit(requests: Vec<Request>) -> Option<Receiver<Vec<ResultFrame>>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    WORKER.try_send((requests, tx)).ok().map(|()| rx)
+}
+
+// Block light is separate from sky light. Use max-composition and a
+// Manhattan falloff, including sources across chunk borders. This first
+// approximation does not account for shadows cast by edited blocks.
+fn illumination([cx, cz]: Coord, sources: &[Light]) -> Packet {
+    let mut body = Vec::new();
+    var(&mut body, cx);
+    var(&mut body, cz);
+    let mut layers: [Option<Box<[u8; 2048]>>; SECTIONS] = std::array::from_fn(|_| None);
+    let mut mask = 0u32;
+    for &([x, y, z], power) in sources {
+        let sx = x - cx * 16;
+        let sz = z - cz * 16;
+        let power = i32::from(power.min(15));
+        for z in 0..16 {
+            let reach = power - (z - sz).abs();
+            if reach <= 0 {
+                continue;
+            }
+            for x in 0..16 {
+                let peak = reach - (x - sx).abs();
+                if peak <= 0 {
+                    continue;
+                }
+                for h in (y - peak + 1).max(FLOOR)..(y + peak).min(320) {
+                    let level = (peak - (h - y).abs()) as u8;
+                    let section = (h as usize + 64) / 16;
+                    mask |= 1 << (section + 1);
+                    let layer = layers[section].get_or_insert_with(|| Box::new([0; 2048]));
+                    let index = ((h % 16 * 16 + z) * 16 + x) as usize;
+                    let shift = (index % 2) * 4;
+                    let byte = &mut layer[index / 2];
+                    if (*byte >> shift) & 15 < level {
+                        *byte = (*byte & !(15 << shift)) | (level << shift);
+                    }
+                }
+            }
+        }
+    }
+    for bits in [0, mask, 0, ((1 << (SECTIONS + 2)) - 1) ^ mask] {
+        let len = (4 - bits.leading_zeros() / 8) as usize;
+        var(&mut body, len as i32);
+        body.extend(&bits.to_le_bytes()[..len]);
+    }
+    var(&mut body, 0);
+    var(&mut body, mask.count_ones() as i32);
+    for layer in layers.iter().flatten() {
+        var(&mut body, 2048);
+        body.extend_from_slice(layer.as_slice());
+    }
+    (50, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn void_and_spawn_chunk_have_distinct_heightmaps_and_palettes() {
+        for (island, column) in [(true, ISLAND.as_slice()), (false, AIR.as_slice())] {
+            let mut data = column;
+            assert_eq!(read_var(&mut data), 3);
+            for kind in [1, 4, 5] {
+                assert_eq!(read_var(&mut data), kind);
+                assert_eq!(read_var(&mut data), 37);
+                let first = u64::from_be_bytes(data[..8].try_into().unwrap()) & 511;
+                assert_eq!(first, if island { 128 } else { 0 });
+                data = &data[37 * 8..];
+            }
+            let length = read_var(&mut data);
+            let mut section = &data[..length];
+            for index in 0..24 {
+                if island && index == 7 {
+                    assert_eq!(&section[..8], &[4, 0, 0, 0, 4, 2, 0, 1]);
+                    for y in 48..64 {
+                        let offset = 8 + (y - 48) * 128;
+                        let stone = crate::world::island([8, y as i32, 7]);
+                        let byte = if stone { 0x11 } else { 0 };
+                        assert!(section[offset..offset + 128].iter().all(|&b| b == byte));
+                    }
+                    section = &section[2056..];
+                } else {
+                    assert_eq!(&section[..6], &[0; 6]);
+                    section = &section[6..];
+                }
+                assert_eq!(read_var(&mut section), 0);
+                assert_eq!(read_var(&mut section), BIOME as usize);
+            }
+            assert!(section.is_empty());
+        }
+    }
+
+    #[test]
+    fn adjacent_torch_lights_border_and_removal_clears_mask() {
+        let (id, body) = illumination([0, 0], &[([16, 64, 0], 14)]);
+        assert_eq!(id, 50);
+        let mut data = &body[2..];
+        assert_eq!(read_var(&mut data), 0);
+        assert_eq!(read_var(&mut data), 2);
+        assert_eq!(&data[..2], &[0, 2]);
+        data = &data[2..];
+        assert_eq!(read_var(&mut data), 0);
+        let empty = read_var(&mut data);
+        data = &data[empty..];
+        assert_eq!(read_var(&mut data), 0);
+        assert_eq!(read_var(&mut data), 1);
+        assert_eq!(read_var(&mut data), 2048);
+        assert_eq!(data[7], 0xdc);
+        assert_eq!(
+            illumination([0, 0], &[]).1,
+            [0, 0, 0, 0, 0, 4, 255, 255, 255, 3, 0, 0]
+        );
+    }
+
+    fn read_var(data: &mut &[u8]) -> usize {
+        let mut n = 0;
+        for shift in (0..35).step_by(7) {
+            let byte = data[0];
+            *data = &data[1..];
+            n |= usize::from(byte & 127) << shift;
+            if byte < 128 {
+                return n;
+            }
+        }
+        panic!("invalid VarInt")
+    }
+
+    #[test]
+    fn overworld_column_matches_spawn_and_light() {
+        let (id, payload) = chunk(-2, 9);
+        assert_eq!(id, 47);
+        assert_eq!(&payload[..8], &[255, 255, 255, 254, 0, 0, 0, 9]);
+        let mut data = &payload[8..];
+        assert_eq!(read_var(&mut data), 3);
+        for kind in [1, 4, 5] {
+            assert_eq!(read_var(&mut data), kind);
+            assert_eq!(read_var(&mut data), 37);
+            for column in 0..256 {
+                let offset = column / 7 * 8;
+                let word = u64::from_be_bytes(data[offset..offset + 8].try_into().unwrap());
+                assert_eq!((word >> (column % 7 * 9)) & 511, 128);
+            }
+            data = &data[37 * 8..];
+        }
+        let length = read_var(&mut data);
+        let rest = data.len() - length;
+        for bottom in (-64..320).step_by(16) {
+            let solid = bottom < 64;
+            assert_eq!(
+                &data[..7],
+                &[if solid { 16 } else { 0 }, 0, 0, 0, 0, u8::from(solid), 0]
+            );
+            data = &data[7..];
+            assert_eq!(read_var(&mut data), BIOME as usize);
+        }
+        assert_eq!(data.len(), rest);
+        assert_eq!(read_var(&mut data), 0);
+        assert_eq!(&data[..12], &[2, 0, 2, 0, 2, 255, 1, 4, 255, 255, 255, 3]);
+        data = &data[12..];
+        assert_eq!(read_var(&mut data), 1);
+        assert_eq!(read_var(&mut data), 2048);
+        assert_eq!(&data[..2048], &[255; 2048]);
+        assert_eq!(&data[2048..], &[0]);
+    }
+}

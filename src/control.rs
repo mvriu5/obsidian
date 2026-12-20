@@ -1,0 +1,291 @@
+use super::*;
+use crate::stack::{Item, Stack};
+
+pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), String> {
+    let cfg = Settings::load()?;
+    if cfg.view_distance != rt.cfg.view_distance
+        || cfg.network != rt.cfg.network
+        || cfg.port != rt.cfg.port
+    {
+        return Err("Network changes require restart".into());
+    }
+    let mut worlds = rt.worlds.clone();
+    for name in rt
+        .cfg
+        .instances
+        .keys()
+        .filter(|n| !cfg.instances.contains_key(*n))
+    {
+        if name == "world" {
+            worlds.set_border(name, 1024.);
+        } else {
+            worlds.remove(name);
+        }
+    }
+    cfg.populate(&mut worlds)?;
+    if players.iter().any(|a| !worlds.inside(&a.world, a.pos)) {
+        return Err("Move players out before removing or shrinking their world".into());
+    }
+    if worlds
+        .names()
+        .any(|w| worlds.is_void(w) != rt.worlds.is_void(w))
+    {
+        return Err("Restart required to change terrain type".into());
+    }
+    let access = storage::Access::load()?;
+    rt.plugins.flush().map_err(|e| e.to_string())?;
+    let plugins = Plugins::load()?;
+    rt.access = access;
+    for name in rt.worlds.names().filter(|n| !worlds.contains(n)) {
+        rt.spawns.remove(name);
+        rt.blocks.remove(name);
+        rt.projectiles.remove_world(name)
+    }
+    rt.worlds = worlds;
+    rt.cfg = cfg;
+    rt.plugins = plugins;
+    rt.overrides.clear();
+    for a in players.iter_mut() {
+        a.admin = admin(&rt.cfg, &a.name, a.local_owner);
+        if !rt.access.allowed(&a.name) {
+            a.emit(message(33, "Access revoked"));
+            a.closed = true;
+        }
+        a.clear_ui();
+        a.emit(ui::border(rt.worlds.radius(&a.world)));
+        a.diagnostics = Default::default();
+        a.debug = false;
+        a.hitboxes = false;
+        a.emit(crate::commands::tree(
+            a.admin,
+            &rt.plugins.commands(a.admin),
+        ));
+    }
+    Ok(())
+}
+pub(super) fn admin(cfg: &Settings, name: &str, local_owner: bool) -> bool {
+    cfg.operators.iter().any(|s| s.eq_ignore_ascii_case(name))
+        || (cfg.operators.is_empty()
+            && local_owner
+            && cfg.local_admin
+            && cfg.network.bind.is_loopback()
+            && !cfg.network.online_mode)
+}
+
+fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
+    let (_, reach, c) = rt.cfg.rules(world);
+    let (mut reach, mut rules) = rt.overrides.get(world).copied().unwrap_or((reach, *c));
+    let msg = match args {
+        ["profile", "default"] => {
+            rt.overrides.remove(world);
+            return format!("{world}: default (config)");
+        }
+        ["profile", profile @ ("legacy" | "combo")] => {
+            rules = obsidian_combat::Config::default();
+            reach = 3.;
+            if *profile == "combo" {
+                rules.hurt_resistance_ticks = 5;
+                rules.horizontal = 0.32;
+                rules.vertical = 0.30;
+                rules.vertical_limit = 0.30;
+            }
+            format!("{world}: {profile}")
+        }
+        ["reach", v] => {
+            let Ok(value) = v.parse() else {
+                return "Reach: 1..6".into();
+            };
+            if !(1.0..=6.).contains(&value) {
+                return "Reach: 1..6".into();
+            }
+            reach = value;
+            format!("{world}: reach {value}")
+        }
+        ["knockback", axis, v] => {
+            let Ok(value) = v.parse() else {
+                return "Knockback: 0..2".into();
+            };
+            if !(0.0..=2.).contains(&value) {
+                return "Knockback: 0..2".into();
+            }
+            match *axis {
+                "horizontal" => rules.horizontal = value,
+                "vertical" => {
+                    rules.vertical = value;
+                    rules.vertical_limit = value;
+                }
+                "sprint" => rules.sprint_horizontal = value,
+                _ => return "horizontal | vertical | sprint".into(),
+            }
+            format!("{world}: knockback {axis} {value}")
+        }
+        _ => {
+            return format!(
+                "{world}: reach {reach}, horizontal {}, vertical {}, sprint {}, immunity {} ms",
+                rules.horizontal,
+                rules.vertical,
+                rules.sprint_horizontal,
+                rules.hurt_resistance_ticks * 50
+            );
+        }
+    };
+    rt.overrides.insert(world.to_owned(), (reach, rules));
+    msg
+}
+const HELP: &str = "/obsidian stats | ping | version | performance | worlds | entities | plugins | debug movement/damage/packets | reload | combat profile legacy/ combo/ default | combat knockback horizontal/vertical/sprint <n> | combat reach <n> | combat debug | hitbox debug";
+pub(super) fn console_item(players: &mut [Player], name: &str, parts: &[&str]) {
+    let Some(i) = players
+        .iter()
+        .position(|a| a.name.eq_ignore_ascii_case(name))
+    else {
+        return;
+    };
+    players.swap(i, 0);
+    let (a, others) = players.split_first_mut().unwrap();
+    let result = match parts {
+        ["give", _, id] | ["give", _, id, _] => {
+            let count = parts.get(3).unwrap_or(&"1").parse::<u8>().unwrap_or(0);
+            if let Some(item) = Item::from_name(id)
+                && count > 0
+                && count <= item.max_stack()
+            {
+                let left = a.inventory.insert(Stack::new(item, count));
+                format!("Given {} x {}", count - left.count, id)
+            } else {
+                "Invalid item or count".into()
+            }
+        }
+        ["enchant", _, kind, level]
+            if level
+                .parse::<u8>()
+                .ok()
+                .is_some_and(|n| a.inventory.enchant(kind, n)) =>
+        {
+            format!("Enchanted: {kind} {level}")
+        }
+        _ => "Invalid arguments or incompatible item".into(),
+    };
+
+    a.batch(a.inventory.resync());
+    a.broadcast(others, vec![a.inventory.full_equipment(a.id)]);
+    println!("{result}");
+}
+pub(super) fn handle(
+    players: &mut [Player],
+    actor: i32,
+    body: &[u8],
+    rt: &mut Runtime,
+    m: &Metrics,
+) {
+    let mut r = body;
+    let Ok(command) = text(&mut r, 1024) else {
+        return;
+    };
+    let Some(i) = players
+        .iter()
+        .position(|a| a.id == actor && a.ready && !a.closed)
+    else {
+        return;
+    };
+    let mut parts = command.trim_start_matches('/').split_ascii_whitespace();
+    if parts.next() != Some("obsidian") {
+        players[i].chat("Use /obsidian help");
+        return;
+    }
+    let parts = parts.collect::<Vec<_>>();
+    let admin = players[i].admin;
+    let world = players[i].world.clone();
+    if let Some(first) = parts.first()
+        && !matches!(
+            *first,
+            "help"
+                | "stats"
+                | "ping"
+                | "version"
+                | "performance"
+                | "worlds"
+                | "entities"
+                | "plugins"
+                | "debug"
+                | "combat"
+                | "hitbox"
+                | "reload"
+        )
+        && rt.plugins.command(actor, admin, &parts.join(" "))
+    {
+        return;
+    }
+    let msg = match parts.as_slice() {
+        [] | ["help"] if admin => HELP.into(),
+        [] | ["help"] => "/obsidian stats | ping | version".into(),
+        ["version"] => format!(
+            "Obsidian {} | Java {} | protocol {}",
+            env!("CARGO_PKG_VERSION"),
+            crate::VERSION,
+            crate::PROTOCOL
+        ),
+        ["ping"] => format!("Ping: {} ms", players[i].latency),
+        ["stats"] => format!(
+            "Players {} | TPS {:.2} | MSPT {:.3} | Packets {}",
+            ONLINE.load(Relaxed),
+            m.tps,
+            m.mspt,
+            PACKETS.load(Relaxed)
+        ),
+        _ if !admin => "Operator permission required".into(),
+        ["performance"] => m.report(),
+        ["worlds"] => rt
+            .worlds
+            .names()
+            .map(|w| format!("{w} ({})", rt.worlds.radius(w)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        ["entities"] => format!(
+            "{} players | {} other entities in {}",
+            players.iter().filter(|p| p.world == world).count(),
+            rt.projectiles.count(&world),
+            world
+        ),
+        ["plugins"] => format!(
+            "Plugins ({}): {}",
+            rt.plugins.names().len(),
+            rt.plugins.names().join(", ")
+        ),
+        ["debug", key] => players[i].diagnostics.toggle(key),
+        ["reload"] => match reload(players, rt) {
+            Ok(()) => "Reloaded combat, worlds and plugins".into(),
+            Err(e) => format!(
+                "Reload rejected: {}",
+                e.lines().next().unwrap_or("invalid input")
+            ),
+        },
+        ["combat", "debug"] => {
+            players[i].debug ^= true;
+            format!("Combat debug: {}", players[i].debug)
+        }
+        ["hitbox", "debug"] => {
+            players[i].hitboxes ^= true;
+            format!("Hitbox debug: {}", players[i].hitboxes)
+        }
+        ["combat", args @ ..] => combat(rt, &world, args),
+        _ => "Use /obsidian help".into(),
+    };
+    if let Some(a) = players.iter_mut().find(|a| a.id == actor) {
+        a.chat(&msg)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn internal_only() {
+        let mut c: Settings = toml::from_str("port=25565\nlocal_admin=true\n[combat]").unwrap();
+        assert!(admin(&c, "A", true));
+        assert!(!admin(&c, "A", false));
+        c.network.online_mode = true;
+        assert!(!admin(&c, "A", true));
+        c.operators.push("X".into());
+        assert!(admin(&c, "x", false));
+        assert!(!admin(&c, "A", true));
+    }
+}

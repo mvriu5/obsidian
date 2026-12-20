@@ -1,0 +1,236 @@
+//! Deterministic PvP calculations. The server validates hits and applies armor,
+//! potions, velocity synchronization and sprint reset.
+
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub damage_scale: f32,
+    pub critical_multiplier: f32,
+    pub sharpness_per_level: f32,
+    pub horizontal: f64,
+    pub vertical: f64,
+    pub vertical_limit: f64,
+    pub friction: f64,
+    pub sprint_horizontal: f64,
+    pub sprint_vertical: f64,
+    pub hurt_resistance_ticks: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            damage_scale: 1.0,
+            critical_multiplier: 1.5,
+            sharpness_per_level: 1.25,
+            horizontal: 0.4,
+            vertical: 0.4,
+            vertical_limit: 0.4,
+            friction: 2.0,
+            sprint_horizontal: 0.5,
+            sprint_vertical: 0.1,
+            hurt_resistance_ticks: 10,
+        }
+    }
+}
+
+impl Config {
+    /// Full hit damage in health points, before mitigation. New materials
+    /// are mapped onto legacy tiers. Unrecognized items count as fists.
+    pub fn damage(&self, item: &str, critical: bool, sharpness: u8) -> f32 {
+        let name = item.strip_prefix("minecraft:").unwrap_or(item);
+        let (material, tool) = name.split_once('_').unwrap_or(("", ""));
+        let tier = match material {
+            "wooden" | "golden" => Some(0.0),
+            "stone" | "copper" => Some(1.0),
+            "iron" => Some(2.0),
+            "diamond" | "netherite" => Some(3.0),
+            _ => None,
+        };
+        let base = match (tier, tool) {
+            (Some(t), "sword") => 5.0 + t,
+            (Some(t), "axe") => 4.0 + t,
+            (Some(t), "pickaxe") => 3.0 + t,
+            (Some(t), "shovel") => 2.0 + t,
+            _ => 1.0,
+        };
+        let multiplier = if critical {
+            self.critical_multiplier
+        } else {
+            1.0
+        };
+        (base * multiplier + self.sharpness_per_level * f32::from(sharpness)) * self.damage_scale
+    }
+
+    /// Velocity in blocks per tick. Direction points from attacker to target
+    /// on the XZ plane. Supply facing direction when players overlap.
+    pub fn knockback(
+        &self,
+        velocity: [f64; 3],
+        direction: [f64; 2],
+        sprinting: bool,
+        enchantment: u8,
+    ) -> [f64; 3] {
+        self.directed_knockback(velocity, direction, direction, sprinting, enchantment)
+    }
+
+    /// Base push follows the line between the bodies. Sprint and weapon
+    /// bonuses follow the attacker's horizontal look vector instead.
+    pub fn directed_knockback(
+        &self,
+        velocity: [f64; 3],
+        direction: [f64; 2],
+        facing: [f64; 2],
+        sprinting: bool,
+        enchantment: u8,
+    ) -> [f64; 3] {
+        let [dx, dz] = direction;
+        let distance = dx.hypot(dz);
+        if !distance.is_finite() || distance < 1e-8 {
+            return velocity;
+        }
+        let levels = f64::from(enchantment) + f64::from(u8::from(sprinting));
+        let length = facing[0].hypot(facing[1]);
+        let [fx, fz] = if length.is_finite() && length >= 1e-8 {
+            facing.map(|n| n / length)
+        } else {
+            [dx / distance, dz / distance]
+        };
+        let bonus = self.sprint_horizontal * levels;
+        let [x, y, z] = velocity;
+        let friction = self.friction.max(1.0);
+        let vertical = (y / friction + self.vertical).min(self.vertical_limit);
+        [
+            x / friction + dx / distance * self.horizontal + fx * bonus,
+            vertical
+                + if levels > 0.0 {
+                    self.sprint_vertical
+                } else {
+                    0.0
+                },
+            z / friction + dz / distance * self.horizontal + fz * bonus,
+        ]
+    }
+}
+
+/// One window per victim, shared across attackers. Reset on respawn.
+/// Skip this if the host already applies its own hurt resistance.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HurtResistance {
+    previous: Option<(u64, f32)>,
+}
+
+impl HurtResistance {
+    /// During immunity, apply only the difference from a stronger hit.
+    /// The replacement does not extend the original window.
+    pub fn apply(&mut self, config: &Config, tick: u64, damage: f32) -> Option<f32> {
+        self.apply_ms(config, tick.saturating_mul(50), damage)
+    }
+
+    pub fn apply_ms(&mut self, config: &Config, now: u64, damage: f32) -> Option<f32> {
+        self.hit_ms(config, now, damage).map(|(amount, _)| amount)
+    }
+
+    /// Returns (unmitigated damage, new hit). A stronger replacement in the
+    /// same window deals its difference without a second knockback impulse.
+    pub fn hit_ms(&mut self, config: &Config, now: u64, damage: f32) -> Option<(f32, bool)> {
+        if !damage.is_finite() || damage <= 0.0 {
+            return None;
+        }
+        if let Some((start, peak)) = self.previous
+            && now.checked_sub(start)? < config.hurt_resistance_ticks.saturating_mul(50)
+        {
+            if damage <= peak {
+                return None;
+            }
+            self.previous = Some((start, damage));
+            return Some((damage - peak, false));
+        }
+        self.previous = Some((now, damage));
+        Some((damage, true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn angled_sprint_adds_facing_push() {
+        let c = Config::default();
+        let v = c.directed_knockback([0.; 3], [3., 4.], [0., 2.], true, 0);
+        for (got, expected) in v.into_iter().zip([0.24, 0.5, 0.82]) {
+            assert!((got - expected).abs() < 1e-9);
+        }
+    }
+    #[test]
+    fn tiers_and_fallback() {
+        let c = Config::default();
+        for (item, expected) in [
+            ("minecraft:diamond_sword", 8.0),
+            ("netherite_sword", 8.0),
+            ("iron_axe", 6.0),
+            ("stone_pickaxe", 4.0),
+            ("golden_shovel", 2.0),
+            ("stick", 1.0),
+            ("iron_hoe", 1.0),
+        ] {
+            assert_eq!(c.damage(item, false, 0), expected);
+        }
+    }
+
+    #[test]
+    fn sharpness_added_after_critical() {
+        let c = Config::default();
+        assert_eq!(c.damage("diamond_sword", true, 2), 14.5);
+    }
+
+    #[test]
+    fn velocity_damped_then_capped() {
+        let c = Config::default();
+        let result = c.knockback([0.2, 0.6, -0.5], [4.0, 0.0], false, 0);
+        assert_eq!(result, [0.5, 0.4, -0.25]);
+    }
+
+    #[test]
+    fn sprint_and_enchantment_stack_horizontally() {
+        let c = Config::default();
+        assert_eq!(
+            c.knockback([0.0; 3], [0.0, -2.0], true, 1),
+            [0.0, 0.5, -1.4]
+        );
+        assert_eq!(c.knockback([0.0; 3], [0.0; 2], true, 1), [0.0; 3]);
+    }
+
+    #[test]
+    fn replacement_does_not_extend_window() {
+        let c = Config::default();
+        let mut h = HurtResistance::default();
+        assert_eq!(h.apply(&c, 50, 5.0), Some(5.0));
+        assert_eq!(h.apply(&c, 50, 5.0), None);
+        assert_eq!(h.apply(&c, 55, 8.0), Some(3.0));
+        assert_eq!(h.apply(&c, 59, 7.0), None);
+        assert_eq!(h.apply(&c, 60, 7.0), Some(7.0));
+    }
+
+    #[test]
+    fn replacement_is_not_a_second_impulse_and_expires_at_exact_boundary() {
+        let config = Config::default();
+        let mut h = HurtResistance::default();
+        assert_eq!(h.hit_ms(&config, 49, 5.), Some((5., true)));
+        assert_eq!(h.hit_ms(&config, 548, 8.), Some((3., false)));
+        assert_eq!(h.hit_ms(&config, 549, 1.), Some((1., true)));
+        assert_eq!(h.hit_ms(&config, 548, 9.), None);
+    }
+
+    #[test]
+    fn bad_damage_ignored_and_immunity_can_be_disabled() {
+        let c = Config {
+            hurt_resistance_ticks: 0,
+            ..Default::default()
+        };
+        let mut h = HurtResistance::default();
+        assert_eq!(h.apply(&c, 1, f32::NAN), None);
+        assert_eq!(h.apply(&c, 1, 1.0), Some(1.0));
+        assert_eq!(h.apply(&c, 1, 1.0), Some(1.0));
+    }
+}

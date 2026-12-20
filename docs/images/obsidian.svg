@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="332" viewBox="0 0 1200 332" role="img" aria-labelledby="title description">
+  <title id="title">Obsidian — A Rust server for Minecraft Java Edition</title>
+  <desc id="description">A cutaway purple voxel glows along its fault lines on a mint grid. The Obsidian wordmark sits on a violet halftone panel.</desc>
+  <defs>
+    <clipPath id="frame"><rect x="4" y="4" width="1184" height="316" rx="30"/></clipPath>
+    <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r="2.4" fill="#141625"/></pattern>
+    <pattern id="grid" width="39" height="39" patternUnits="userSpaceOnUse" patternTransform="rotate(-13)">
+      <path d="M0 39V0H39" stroke="#effffc" stroke-width="3" fill="none"/>
+    </pattern>
+    <linearGradient id="fade"><stop offset=".33" stop-color="#b39aff"/><stop offset="1" stop-color="#b39aff" stop-opacity="0"/></linearGradient>
+    <path id="spark" d="M0-24Q3-3 21 0Q3 3 0 24Q-3 3-21 0Q-3-3 0-24Z" fill="#fffdf3"/>
+    <path id="hex" d="M0-127 113-65V65L0 127 -113 65V-65Z"/>
+    <g id="crystal" stroke="#141625" stroke-linejoin="round" stroke-width="7">
+      <use xlink:href="#hex" transform="translate(6 10)" fill="#141625" stroke-width="16"/>
+      <use xlink:href="#hex" fill="#141625" stroke="#fffdf3" stroke-width="18"/>
+      <path fill="#9471ff" d="M0-127 113-65 0-3 -113-65Z"/>
+      <path fill="#4a3189" d="M-113-65 0-3V127L-113 65Z"/>
+      <path fill="#241b50" d="M0-3 113-65V65L0 127Z"/>
+      <g stroke="none">
+        <path fill="#d2bdff" d="M-100-65 -1-119 26-104 -7-86 -27-97Z"/>
+        <path fill="#6240c8" d="M-50-36 -18-54 7-41 56-68 78-56 0-12Z"/>
+        <path fill="#2d205d" d="M-108-11 -79 5V29L-55 42V17L-34 29V76L-5 92V118L-108 62Z"/>
+        <path fill="#8867f4" d="M-107-55 -59-29V-14L-94-33V-20L-107-27Z"/>
+        <path fill="#5a39b9" d="M7 3 55-23V-5L37 5V27L7 44ZM73 46 107 27V59L73 78Z"/>
+        <path fill="#c4a4ff" d="M8 80 37 64V44L61 31V11L86-3V-39L99-46V4L74 18V38L50 51V72L8 95Z"/>
+        <path fill="#62fbd0" d="M9 85 42 67V48L66 35V16L90 3V-22L96-25V6L72 19V39L48 52V71L9 92Z"/>
+        <path fill="#ffb5ec" d="M-87 35 -66 47V59L-87 47ZM-15-71 12-86 30-76 3-61Z"/>
+      </g>
+    </g>
+  </defs>
+  <rect x="9" y="10" width="1190" height="322" rx="34" fill="#141625"/>
+  <g clip-path="url(#frame)" font-family="Segoe UI,Arial,sans-serif" fill="#141625">
+    <rect width="1200" height="332" fill="#b39aff"/>
+    <rect width="725" height="332" fill="url(#dots)" opacity=".25"/>
+    <rect width="725" height="332" fill="url(#fade)"/>
+    <path d="M732 0H1200V332H588Z" fill="#57f2c8"/>
+    <path d="M732 0H1200V332H588Z" fill="url(#grid)" opacity=".53"/>
+    <path d="M715 0L571 332" stroke="#fffdf3" stroke-width="7"/>
+    <path d="M732 0L588 332" stroke="#141625" stroke-width="9"/>
+    <g transform="translate(93 68)" fill="#141625">
+      <path d="M-33-16 0-34 33-16V17L0 35 -33 17Z"/>
+      <path fill="none" stroke="#57f2c8" stroke-width="5" d="M-17-8 0 2 17-8M0 2V22"/>
+    </g>
+    <text x="146" y="77" font-size="21" font-weight="800" letter-spacing="3">JAVA EDITION / RUST</text>
+    <g font-family="Arial Black,Segoe UI,sans-serif" font-weight="900" font-size="119" letter-spacing="-6" stroke-linejoin="round">
+      <text x="54" y="223" stroke="#141625" stroke-width="10">Obsidian</text>
+      <text x="51" y="215" fill="#fffdf3" stroke="#141625" stroke-width="6">Obsidian</text>
+    </g>
+    <text x="58" y="281" font-size="27" font-weight="700">Classic combat. Modern clients.</text>
+    <use xlink:href="#crystal" transform="translate(906 157) rotate(9)"/>
+    <use xlink:href="#crystal" transform="translate(1087 82) rotate(-17) scale(.31)"/>
+    <use xlink:href="#crystal" transform="translate(721 229) rotate(-14) scale(.33)"/>
+    <use xlink:href="#spark" transform="translate(553 96)"/>
+    <use xlink:href="#spark" transform="translate(772 74) scale(.78)"/>
+    <use xlink:href="#spark" transform="translate(1078 235) scale(1.35)"/>
+    <use xlink:href="#spark" transform="translate(1115 197) scale(.52)"/>
+  </g>
+  <rect x="4" y="4" width="1184" height="316" rx="30" fill="none" stroke="#141625" stroke-width="8"/>
+</svg>

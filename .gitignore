@@ -1,0 +1,13 @@
+/target/
+/obsidian-combat/target/
+/obsidian.exe
+*.log
+
+/obsidian-*.exe
+/worlds/
+/access.toml
+/crash-reports/
+/plugins/*.data.json
+/online-test/worlds/
+/online-test/access.toml
+/online-test/crash-reports/
