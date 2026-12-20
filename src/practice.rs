@@ -220,18 +220,10 @@ pub(super) fn bed_hit(a: &Player, rt: &mut Runtime, clicked: [i32; 3]) -> bool {
     true
 }
 fn prepare(rt: &mut Runtime, world: &str, index: usize, kit: Kit) -> Result<(), String> {
-    let cells = obsidian_practice::maps::build_for(index, kit)
-        .into_iter()
-        .map(|(pos, name)| {
-            crate::blocks::state_id(name)
-                .map(|id| (pos, id))
-                .ok_or_else(|| format!("Unknown map block {name}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    rt.blocks.restore(world, &cells)?;
+    rt.blocks.prepare_arena(world, index, kit)?;
     rt.worlds.create(world);
     rt.worlds.set_border(world, 48.);
-    rt.blocks.protect_arena(world, index);
+
     rt.spawns.insert(world.into(), [0.5, 65., 0.5]);
     Ok(())
 }
@@ -664,6 +656,7 @@ fn release(players: &mut [Player], rt: &mut Runtime, arena: usize) {
             transfer(players, rt, players[i].id, None);
         }
     }
+    rt.chunk_cache.release(world);
     rt.blocks.remove(world);
     rt.containers.remove(world);
     rt.spawns.remove(world);

@@ -28,7 +28,7 @@ On Windows, `Start.cmd` also works. It uses the matching prebuilt executable whe
 
 [Practice Lab](tools/lab/README.md) lets you follow local test clients on the map, inspect a fight in 3D and schedule a finite series of duels. The camera reconstructs movement from network data. Use a Java client to check actual animations and input timing.
 
-On Windows, install Node.js 22+ and place `obsidian-0.28.exe` in the project root. For a source checkout, build with `cargo build --release --locked` and copy `target/release/obsidian.exe` there under that name.
+On Windows, install Node.js 22+ and place `obsidian-0.29.exe` in the project root. For a source checkout, build with `cargo build --release --locked` and copy `target/release/obsidian.exe` there under that name.
 
 1. Run **Start-Lab.cmd** to start the dashboard at `http://127.0.0.1:8765` and an empty test server in a separate temporary directory.
 2. Add clients and start matches from the dashboard. To participate directly, connect to `127.0.0.1:25566`. The online authentication test uses the same port, so run these tools separately.
@@ -53,7 +53,7 @@ Join with two Java clients. Both players can type `/obsidian queue classic` to p
 
 Sakura, Reef and Eclipse are available through the map ballot. A win holds the arena for 50 ticks with three cosmetic rocket bursts around the winner. Use `/obsidian leave` to skip the celebration.
 
-Fishing rods push away on impact only (0.37 horizontal, 0.29 vertical). Reeling in removes the hook without moving the opponent. The 0.28 default sprint impulse from rest is 0.54 horizontal and 0.36 vertical.
+Fishing rods push away on impact only (0.37 horizontal, 0.29 vertical). Reeling in removes the hook without moving the opponent. The 0.29 default sprint impulse from rest is 0.54 horizontal and 0.36 vertical.
 
 **Classic** gives both players iron gear, a rod, a bow and three golden apples. **NoDebuff** uses enchanted diamond gear, healing and speed potions and pearls. **Combo** shortens the damage immunity window to five ticks and includes 32 golden apples.
 
@@ -88,7 +88,7 @@ The shipped configuration sets `lobby = true` in `[practice]`. Players join on t
 
 The lobby uses the reserved name `lobby` and leaves the original `world` terrain intact. Set `lobby = false` and restart to resume regular world and position loading.
 
-## Practice commands in 0.28
+## Practice commands in 0.29
 
 In Astral Court, right-click a hotbar item or a lobby guide. The menu uses empty slots only. Your own items stay in place.
 

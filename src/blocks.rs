@@ -8,6 +8,7 @@ use crate::wire::{Packet, bytes, int, invalid, var};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
+    sync::Arc,
 };
 
 type Cell = [i32; 3];
@@ -24,14 +25,15 @@ const FACES: [Cell; 6] = [
 ];
 
 type Column = [i32; 2];
+type SharedColumn<T> = Arc<BTreeMap<Cell, T>>;
 type Snapshot = Vec<(Cell, i32)>;
 #[derive(Clone, Default)]
 struct Edits {
     hoppers: BTreeSet<Cell>,
-    lights: BTreeMap<Column, BTreeMap<Cell, u8>>,
+    lights: BTreeMap<Column, SharedColumn<u8>>,
     light_revision: u64,
     active: BTreeSet<(u64, Cell)>,
-    columns: BTreeMap<Column, BTreeMap<Cell, i32>>,
+    columns: BTreeMap<Column, SharedColumn<i32>>,
     count: usize,
     revision: u64,
 }
@@ -53,6 +55,8 @@ struct Mining {
 #[derive(Default)]
 pub struct Blocks {
     clock: u64,
+    // Most recently used immutable bases. Active matches retain their own references.
+    templates: Vec<(usize, obsidian_practice::Kit, Edits)>,
     maps: BTreeMap<String, Edits>,
     arenas: BTreeMap<String, (usize, Edits)>,
     void: BTreeSet<String>,
@@ -571,7 +575,7 @@ impl Blocks {
             return col.iter().map(|(&p, &id)| update(p, id)).collect();
         }
         let mut sections = BTreeMap::<i32, Vec<i32>>::new();
-        for (&[x, y, z], &id) in col {
+        for (&[x, y, z], &id) in col.iter() {
             let local = ((x & 15) << 8) | ((z & 15) << 4) | (y & 15);
             sections.entry(y >> 4).or_default().push((id << 12) | local);
         }
@@ -595,7 +599,14 @@ impl Blocks {
             for x in cx - 1..=cx + 1 {
                 for z in cz - 1..=cz + 1 {
                     if let Some(col) = map.lights.get(&[x, z]) {
-                        lights.extend(col.iter().map(|(&cell, &level)| (cell, level)));
+                        // Only sources within the Manhattan falloff can reach this column.
+                        lights.extend(col.iter().filter_map(|(&cell, &level)| {
+                            let dx = cell[0] - cx * 16;
+                            let dz = cell[2] - cz * 16;
+                            let distance =
+                                (dx - dx.clamp(0, 15)).abs() + (dz - dz.clamp(0, 15)).abs();
+                            (distance < i32::from(level)).then_some((cell, level))
+                        }));
                     }
                 }
             }
@@ -613,6 +624,63 @@ impl Blocks {
     }
     pub fn cancel(&mut self, actor: i32) {
         self.digging.remove(&actor);
+    }
+    pub fn prepare_arena(
+        &mut self,
+        world: &str,
+        index: usize,
+        kit: obsidian_practice::Kit,
+    ) -> Result<(), String> {
+        use obsidian_practice::Kit;
+        if index >= obsidian_practice::MAPS.len() {
+            return Err("Unknown arena".into());
+        }
+        // Only Highlands has kit-specific terrain. Both bed kits use the same arena.
+        let variant = match (index, kit) {
+            (3, Kit::BedFight | Kit::FireballFight) => Kit::BedFight,
+            (3, Kit::Bridge) => Kit::Bridge,
+            _ => Kit::Classic,
+        };
+        if let Some(i) = self
+            .templates
+            .iter()
+            .position(|(idx, k, _)| *idx == index && *k == variant)
+        {
+            let template = self.templates.remove(i);
+            let mut edits = template.2.clone();
+            self.templates.push(template);
+            self.revision += 1;
+            edits.revision = self.revision;
+            edits.light_revision = self.revision;
+            self.digging.retain(|_, m| m.world != world);
+            self.maps.insert(world.into(), edits);
+        } else {
+            let cells = obsidian_practice::maps::build_for(index, kit)
+                .into_iter()
+                .map(|(pos, name)| {
+                    state_id(name)
+                        .map(|id| (pos, id))
+                        .ok_or_else(|| format!("Unknown map block {name}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            self.restore(world, &cells)?;
+            // Scheduled mutations use absolute ticks and cannot be reused.
+            if self.maps[world].active.is_empty() {
+                if self.templates.len() == 3 {
+                    self.templates.remove(0);
+                }
+                self.templates
+                    .push((index, variant, self.maps[world].clone()));
+            }
+        }
+        self.protect_arena(world, index);
+        Ok(())
+    }
+    pub fn due(&self, world: &str) -> bool {
+        self.maps
+            .get(world)
+            .and_then(|m| m.active.first())
+            .is_some_and(|(due, _)| *due <= self.clock)
     }
     pub fn protect_arena(&mut self, world: &str, index: usize) {
         self.arenas
@@ -643,7 +711,7 @@ impl Blocks {
             .get(world)
             .into_iter()
             .flat_map(|m| m.columns.values())
-            .flatten()
+            .flat_map(|c| c.iter())
             .map(|(&p, &s)| (p, s))
             .collect()
     }
@@ -663,10 +731,7 @@ impl Blocks {
             if state == 0 {
                 continue;
             }
-            if edits
-                .columns
-                .entry(column(p))
-                .or_default()
+            if Arc::make_mut(edits.columns.entry(column(p)).or_default())
                 .insert(p, state)
                 .is_some()
             {
@@ -676,10 +741,7 @@ impl Blocks {
                 edits.hoppers.insert(p);
             }
             if emission(state) > 0 {
-                edits
-                    .lights
-                    .entry(column(p))
-                    .or_default()
+                Arc::make_mut(edits.lights.entry(column(p)).or_default())
                     .insert(p, emission(state));
             }
             edits.count += 1;
@@ -690,8 +752,8 @@ impl Blocks {
         edits.revision = self.revision;
         edits.light_revision = self.revision;
         self.maps.insert(world.to_owned(), edits);
-        for &(p, _) in data {
-            self.schedule(world, p);
+        for &(p, state) in data {
+            self.schedule_state(world, p, state);
         }
         Ok(())
     }
@@ -740,7 +802,7 @@ impl Blocks {
             let Some(col) = map.columns.get_mut(&k) else {
                 return false;
             };
-            if col.remove(&p).is_none() {
+            if Arc::make_mut(col).remove(&p).is_none() {
                 return false;
             }
             if col.is_empty() {
@@ -755,7 +817,7 @@ impl Blocks {
             if col.contains_key(&p) {
                 return false;
             }
-            col.insert(p, state);
+            Arc::make_mut(col).insert(p, state);
             map.count += 1;
         }
         self.digging.retain(|_, m| m.cell != p || m.world != world);
@@ -764,9 +826,9 @@ impl Blocks {
         if emission(old) != emission(state) {
             map.light_revision = self.revision;
             if emission(state) > 0 {
-                map.lights.entry(k).or_default().insert(p, emission(state));
+                Arc::make_mut(map.lights.entry(k).or_default()).insert(p, emission(state));
             } else if let Some(col) = map.lights.get_mut(&k) {
-                col.remove(&p);
+                Arc::make_mut(col).remove(&p);
                 if col.is_empty() {
                     map.lights.remove(&k);
                 }
@@ -1064,6 +1126,62 @@ mod tests {
         (USE_ON, d)
     }
     #[test]
+    fn light_halo_keeps_diagonal_border_only_inside_falloff() {
+        let mut b = Blocks::default();
+        b.restore(
+            "w",
+            &[
+                ([16, 65, 16], 4926),
+                ([22, 65, 22], 4926),
+                ([-6, 65, -7], 4926),
+                ([-7, 65, -7], 4926),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            b.lights("w", [0, 0]),
+            [([-6, 65, -7], 14), ([16, 65, 16], 14)]
+        );
+    }
+    #[test]
+    fn shared_arenas_detach_only_changed_columns() {
+        use obsidian_practice::Kit;
+        let mut b = Blocks::default();
+        b.prepare_arena("a", 3, Kit::BuildUhc).unwrap();
+        b.prepare_arena("b", 3, Kit::BuildUhc).unwrap();
+        assert_ne!(b.block_revision("a"), b.block_revision("b"));
+        let p = [0, 65, 0];
+        let same = |b: &Blocks, k| Arc::ptr_eq(&b.maps["a"].columns[&k], &b.maps["b"].columns[&k]);
+        assert!(same(&b, [0, 0]));
+        assert!(b.edit("a", p, 4926));
+        assert!(!same(&b, [0, 0]));
+        assert!(same(&b, [-1, 0]));
+        assert_eq!(b.state("b", p), 0);
+        assert!(!b.lights("b", [0, 0]).iter().any(|(q, _)| q == &p));
+        b.remove("a");
+        b.prepare_arena("a", 3, Kit::BuildUhc).unwrap();
+        assert_eq!(b.state("a", p), 0);
+        assert!(same(&b, [0, 0]));
+    }
+    #[test]
+    fn variants_and_eviction_keep_active_maps_intact() {
+        use obsidian_practice::Kit;
+        let mut b = Blocks::default();
+        b.prepare_arena("bridge", 3, Kit::Bridge).unwrap();
+        b.prepare_arena("bed", 3, Kit::BedFight).unwrap();
+        b.prepare_arena("fire", 3, Kit::FireballFight).unwrap();
+        assert_eq!(b.templates.len(), 2);
+        assert_eq!(b.state("bridge", [16, 65, 0]), 0);
+        assert_eq!(b.remove_bed("bed", 16).len(), 1);
+        assert_ne!(b.state("fire", [16, 65, 0]), 0);
+        let original = b.snapshot("bridge");
+        for i in 0..obsidian_practice::MAPS.len() {
+            b.prepare_arena("other", i, Kit::Classic).unwrap();
+        }
+        assert_eq!(b.templates.len(), 3);
+        assert_eq!(original, b.snapshot("bridge"));
+    }
+    #[test]
     fn practice_reset_discards_structures_liquids_and_pending_flow() {
         let mut b = Blocks::default();
         for index in (0..obsidian_practice::MAPS.len()).filter(|&i| i != 6) {
@@ -1279,5 +1397,30 @@ mod tests {
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].0, 87);
         assert_eq!(&updates[0].1[8..10], &[128, 1]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline arena preparation benchmark"]
+fn arena_preparation_benchmark() {
+    use obsidian_practice::Kit;
+    let mut b = Blocks::default();
+    for (index, kit) in [(0, Kit::Classic), (7, Kit::Classic), (3, Kit::BuildUhc)] {
+        let start = std::time::Instant::now();
+        for i in 0..16 {
+            let world = &format!("practice{i}");
+            b.prepare_arena(world, index, kit).unwrap();
+            std::hint::black_box(&b);
+        }
+        println!(
+            "arena={} n=16 us={} cells={}",
+            index,
+            start.elapsed().as_micros(),
+            b.maps["practice0"].count
+        );
+        for i in 0..16 {
+            b.remove(&format!("practice{i}"));
+        }
     }
 }

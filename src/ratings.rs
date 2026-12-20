@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS layouts (
     PRIMARY KEY(profile,kit)
 );";
 
-pub struct Ratings(Connection);
+pub struct Ratings(Connection, u64, std::cell::OnceCell<String>);
 
 // Keep the familiar stats table as the active ladder so old profiles, game
 // IDs and layouts require no table rebuild. A rotation moves all kit totals
@@ -170,7 +170,7 @@ impl Ratings {
         )
         .map_err(error)?;
         migrate(&mut db).map_err(error)?;
-        Ok(Self(db))
+        Ok(Self(db, 0, Default::default()))
     }
 
     pub fn backup(&self, path: &Path) -> Result<(), String> {
@@ -185,6 +185,38 @@ impl Ratings {
         Ok(())
     }
 
+    fn invalidate_hud(&mut self) {
+        self.1 = self.1.wrapping_add(1);
+        self.2.take();
+    }
+    pub fn revision(&self) -> u64 {
+        self.1
+    }
+    pub fn leaderboard(&self) -> &str {
+        self.2.get_or_init(|| {
+            self.top(Kit::Classic)
+                .into_iter()
+                .take(3)
+                .map(|s| s.replace(" | classic | ", " • "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+    pub fn hud_stats(&self, key: &str, kit: Kit) -> Option<(i32, u32)> {
+        let read = || -> rusqlite::Result<_> {
+            self.0
+                .prepare_cached("SELECT elo,ranked_games FROM stats WHERE profile=? AND kit=?")?
+                .query_row([key, kit.name()], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        };
+        match read() {
+            Ok(value) => Some(value.unwrap_or((INITIAL, 0))),
+            Err(e) => {
+                eprintln!("{}", error(e));
+                None
+            }
+        }
+    }
     pub fn elo(&self, key: &str, kit: Kit) -> i32 {
         rating(&self.0, key, kit).unwrap_or_else(|e| {
             eprintln!("{}", error(e));
@@ -263,6 +295,7 @@ impl Ratings {
             .map_err(error)?;
         tx.execute("DELETE FROM stats", []).map_err(error)?;
         tx.commit().map_err(error)?;
+        self.invalidate_hud();
         Ok(format!(
             "Saison {next} gestartet. {count} Titel verliehen. Alle Kits starten bei {INITIAL} Elo."
         ))
@@ -364,6 +397,7 @@ impl Ratings {
                         params![key,kit.name(),elo,ranked,result==1,result == -1,result==0,hits[i],damage[i]]).map_err(error)?;
         }
         tx.commit().map_err(error)?;
+        self.invalidate_hud();
         Ok(deltas)
     }
 
@@ -375,7 +409,10 @@ impl Ratings {
         empty: &str,
     ) -> Vec<String> {
         let query = || -> rusqlite::Result<Vec<String>> {
-            self.0.prepare(sql)?.query_map(params, fmt)?.collect()
+            self.0
+                .prepare_cached(sql)?
+                .query_map(params, fmt)?
+                .collect()
         };
         match query() {
             Ok(lines) if lines.is_empty() => vec![empty.into()],
@@ -478,6 +515,22 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn hud_follows_committed_results_and_season_change() {
+        let mut r = db();
+        let k = Kit::Classic;
+        assert_eq!(r.hud_stats("a", k), Some((INITIAL, 0)));
+        let before = r.leaderboard().to_owned();
+        let version = r.revision();
+        play(&mut r, k, true, Some(0));
+        assert_ne!(version, r.revision());
+        assert!(r.leaderboard().contains("Alex"));
+        assert_eq!(r.hud_stats("a", k), Some((r.elo("a", k), 1)));
+        assert_eq!(r.hud_stats("a", Kit::Combo), Some((INITIAL, 0)));
+        r.rotate().unwrap();
+        assert_eq!(before, r.leaderboard());
+        assert_eq!(r.hud_stats("a", k), Some((INITIAL, 0)));
+    }
     #[test]
     fn tier_thresholds_are_inclusive_after_placement() {
         for (min, rank) in [
@@ -676,7 +729,7 @@ mod tests {
         ));
         r.backup(&path).unwrap();
         assert!(r.backup(&path).is_err());
-        let copy = Ratings(Connection::open(&path).unwrap());
+        let copy = Ratings(Connection::open(&path).unwrap(), 0, Default::default());
         assert_eq!(copy.load_layout("a", k), Some(order));
         drop(copy);
         std::fs::remove_file(path).unwrap();

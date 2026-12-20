@@ -204,15 +204,16 @@ impl Player {
             && self.ground
             && (now / 50).is_multiple_of(4)
             && !self.physics.recent_impulse(now);
+        // Most ticks need neither collision pairs nor debug geometry.
+        let debug = self.hitboxes && (now / 50).is_multiple_of(5);
+        if !resolve && !debug {
+            return;
+        }
         for b in others.iter() {
             if !self.sees(b) || !b.sees(self) || !b.ready || b.dead || b.closed {
                 continue;
             }
-            if self.hitboxes
-                && (now / 50).is_multiple_of(5)
-                && drawn < 4
-                && (self.pos[0] - b.pos[0]).hypot(self.pos[2] - b.pos[2]) < 16.
-            {
+            if debug && drawn < 4 && (self.pos[0] - b.pos[0]).hypot(self.pos[2] - b.pos[2]) < 16. {
                 self.batch(visuals::hitbox(b.pos, b.sneak));
                 drawn += 1;
             }
@@ -311,9 +312,14 @@ fn with_player(players: &mut [Player], id: i32, f: impl FnOnce(&mut Player, &mut
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
     rt.blocks.next_tick();
     super::containers::tick(players, rt);
-    let active: std::collections::BTreeSet<_> = players.iter().map(|a| a.world.clone()).collect();
+    let active: std::collections::BTreeSet<_> = players.iter().map(|a| a.world.as_str()).collect();
     let limit = 32 / active.len().max(1);
-    for w in active {
+    for w in active
+        .into_iter()
+        .filter(|w| rt.blocks.due(w))
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+    {
         let occupants: Vec<_> = players
             .iter()
             .filter(|a| a.world == w && !a.dead && !a.spectating)
@@ -337,14 +343,16 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
         a.step(others, rt, now);
         players.swap(0, i);
     }
-    let targets: Vec<_> = players
-        .iter()
-        .filter(|a| {
-            a.ready && !a.celebrating && !a.spectating && !a.dead && !a.closed && !a.pending
-        })
-        .map(Player::target)
-        .collect();
-    rt.events.extend(rt.projectiles.tick(&targets, &rt.blocks));
+    if !rt.projectiles.is_empty() {
+        let targets: Vec<_> = players
+            .iter()
+            .filter(|a| {
+                a.ready && !a.celebrating && !a.spectating && !a.dead && !a.closed && !a.pending
+            })
+            .map(Player::target)
+            .collect();
+        rt.events.extend(rt.projectiles.tick(&targets, &rt.blocks));
+    }
     let mut queue = std::mem::take(&mut rt.events)
         .into_iter()
         .collect::<std::collections::VecDeque<_>>();

@@ -18,8 +18,8 @@ export class Sandbox {
   ready=false;
   metrics={players:null,tps:null,mspt:null,memoryMiB:null};
   async start(log,exit) {
-    const exe=fileURLToPath(new URL('../../obsidian-0.28.exe',import.meta.url));
-    await access(exe).catch(()=>{throw Error('obsidian-0.28.exe fehlt im Projektordner.');});
+    const exe=fileURLToPath(new URL('../../obsidian-0.29.exe',import.meta.url));
+    await access(exe).catch(()=>{throw Error('obsidian-0.29.exe fehlt im Projektordner.');});
     this.dir=await mkdtemp(join(tmpdir(),'obsidian-lab-'));
     await writeFile(join(this.dir,'obsidian.toml'),settings(this.port),{flag:'wx'});
     if(this.stopping) throw Error('Start abgebrochen.');

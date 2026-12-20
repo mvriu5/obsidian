@@ -72,6 +72,7 @@ impl Guide {
 #[derive(Default)]
 pub(super) struct Hud {
     guides: bool,
+    stats: Option<(Kit, u64, i32, u32)>,
     labels: [String; 6],
     portal: Option<usize>,
     next_click: u64,
@@ -256,12 +257,21 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
     if !rt.cfg.practice.enabled || !rt.practice_time.is_multiple_of(20) || players.is_empty() {
         return;
     }
-    // One rating lookup per player per refresh, never one per viewer.
+    // The local ratings store invalidates snapshots only after a committed change.
     let rows: Vec<_> = players
-        .iter()
+        .iter_mut()
         .map(|a| {
             let kit = rt.practice.kit(a.id).unwrap_or(Kit::Classic);
-            let elo = rt.ratings.as_ref().map_or(1000, |db| db.elo(&a.key(), kit));
+            if let Some(db) = rt.ratings.as_ref()
+                && a.hud
+                    .stats
+                    .is_none_or(|(k, rev, _, _)| k != kit || rev != db.revision())
+            {
+                a.hud.stats = db
+                    .hud_stats(&a.key(), kit)
+                    .map(|(elo, games)| (kit, db.revision(), elo, games));
+            }
+            let elo = a.hud.stats.map_or(1000, |v| v.2);
             let ping = a.latency.min(i32::MAX as u64) as i32;
             let label = format!(
                 "§f{}  §8┃  §d{}  §8•  §7{} §6{elo} Elo  §8•  {}{ping} ms",
@@ -286,27 +296,25 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
             )
         })
         .collect();
-    let (queue, playing) = Kit::ALL
-        .into_iter()
-        .flat_map(|kit| [true, false].map(|ranked| rt.practice.counts(kit, ranked)))
-        .fold((0, 0), |(q, p), (queued, active)| (q + queued, p + active));
+    let (queue, playing) = rt.practice.totals();
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, p) in players.iter().enumerate() {
+        if let Some(indices) = groups.get_mut(&p.world) {
+            indices.push(i)
+        } else {
+            groups.insert(p.world.clone(), vec![i]);
+        }
+    }
     let ranking = if players
         .iter()
         .any(|a| a.world == "lobby" && a.ready && !a.closed)
     {
         rt.ratings
             .as_ref()
-            .map(|db| {
-                db.top(Kit::Classic)
-                    .into_iter()
-                    .take(3)
-                    .map(|s| s.replace(" | classic | ", " • "))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .map(|db| db.leaderboard())
             .unwrap_or_default()
     } else {
-        String::new()
+        ""
     };
     for i in 0..players.len() {
         let viewer = &players[i];
@@ -315,9 +323,14 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         }
         let lobby = viewer.world == "lobby" && rt.cfg.lobby();
         let private = lobby && viewer.hidden || viewer.spectating;
-        let visible: Vec<_> = players
+        let candidates = if private {
+            std::slice::from_ref(&i)
+        } else {
+            groups[&viewer.world].as_slice()
+        };
+        let visible: Vec<_> = candidates
             .iter()
-            .enumerate()
+            .map(|&j| (j, &players[j]))
             .filter(|(j, b)| {
                 i == *j
                     || (!private
@@ -340,7 +353,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         let kit = rt.practice.kit(a.id).unwrap_or(Kit::Classic);
         let elo = rows[i].0;
         if lobby && !a.spectating {
-            let games = rt.ratings.as_ref().map_or(0, |db| db.games(&a.key(), kit));
+            let games = a.hud.stats.map_or(0, |v| v.3);
             for (index, text) in [
                 format!("§e{queue} §7warten  §8•  §b{playing} §7spielen"),
                 format!("§6§lClassic Top 3\n§f{ranking}"),

@@ -179,6 +179,9 @@ struct CachedWorld {
 }
 
 impl ColumnCache {
+    pub fn release(&mut self, world: &str) {
+        self.worlds.remove(world);
+    }
     fn shared(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Option<&mut CachedWorld> {
         // Bound memory to the lobby and the managed arena slots, plus one
         // surrounding ring for light spill across the outer chunk edges.
@@ -458,6 +461,8 @@ mod tests {
         let old = cache.lights(&b, "practice0", at);
         assert!(Arc::ptr_eq(&old, &cache.lights(&b, "practice0", at)));
         assert!(!cache.updates(&b, "practice0", at).is_empty());
+        cache.release("practice0");
+        assert!(!cache.worlds.contains_key("practice0"));
         b.remove("practice0");
         b.restore("practice0", &[]).unwrap();
         b.protect_arena("practice0", 1);

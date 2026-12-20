@@ -129,7 +129,8 @@ pub type Light = ([i32; 3], u8);
 /// prepare views of the same column without repeating the flood calculation.
 pub struct Lighting {
     at: Coord,
-    sources: Vec<Light>,
+    sources: std::sync::Mutex<Vec<Light>>,
+    empty: bool,
     encoded: OnceLock<Packet>,
 }
 
@@ -137,18 +138,24 @@ impl Lighting {
     pub fn new(at: Coord, sources: Vec<Light>) -> Self {
         Self {
             at,
-            sources,
+            empty: sources.is_empty(),
+            sources: std::sync::Mutex::new(sources),
             encoded: OnceLock::new(),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.sources.is_empty()
+        self.empty
     }
 
     fn packet(&self) -> Packet {
         self.encoded
-            .get_or_init(|| illumination(self.at, &self.sources))
+            .get_or_init(|| {
+                // OnceLock serializes the first encoding. Retain the packet, not all
+                // overlapping source lists for the lifetime of a cached column.
+                let sources = std::mem::take(&mut *self.sources.lock().expect("light sources"));
+                illumination(self.at, &sources)
+            })
             .clone()
     }
 }
@@ -311,6 +318,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn encoded_light_drops_input_without_changing_lit_flag() {
+        let sources = vec![([16, 64, 0], 14)];
+        let expected = illumination([0, 0], &sources);
+        let lit = Lighting::new([0, 0], sources);
+        assert_eq!(lit.packet(), expected);
+        assert!(lit.sources.lock().unwrap().is_empty());
+        assert!(!lit.is_empty());
+        assert_eq!(lit.packet(), expected);
+    }
     #[test]
     fn adjacent_torch_lights_border_and_removal_clears_mask() {
         let (id, body) = illumination([0, 0], &[([16, 64, 0], 14)]);

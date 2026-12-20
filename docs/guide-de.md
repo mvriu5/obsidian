@@ -1,10 +1,10 @@
-# Obsidian 0.28.0
+# Obsidian 0.29.0
 
 Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Beim Beitritt startet ihr in der schwebenden Lobby Astral Court. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.28.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.29.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
@@ -81,7 +81,7 @@ Mit `/obsidian settings particles off` blendest du Partikel aus. Für `scoreboar
 
 ### Practice Lab
 
-Das [Practice Lab](../tools/lab/README.md) benötigt Node.js 22 oder neuer und `obsidian-0.28.exe` im Projektordner. `Start-Lab.cmd` öffnet das Dashboard unter `http://127.0.0.1:8765` und startet eine leere Testinstanz in einem eigenen temporären Ordner. Füge Testspieler im Dashboard hinzu oder verbinde deinen Java-Client mit `127.0.0.1:25566`. Der Online-Test belegt denselben Port. Starte die beiden Werkzeuge getrennt.
+Das [Practice Lab](../tools/lab/README.md) benötigt Node.js 22 oder neuer und `obsidian-0.29.exe` im Projektordner. `Start-Lab.cmd` öffnet das Dashboard unter `http://127.0.0.1:8765` und startet eine leere Testinstanz in einem eigenen temporären Ordner. Füge Testspieler im Dashboard hinzu oder verbinde deinen Java-Client mit `127.0.0.1:25566`. Der Online-Test belegt denselben Port. Starte die beiden Werkzeuge getrennt.
 
 Lass den Tab bei einer Aufnahme sichtbar, damit keine Messlücken entstehen. Ein Replay zeigt beobachtete Zustände, während die Live-Instanz weiterläuft. Exportierte Clips enthalten Spielernamen und Protokollauszüge. Mit **Strg+C** in der Lab-Konsole stoppst du Dashboard und Testinstanz.
 

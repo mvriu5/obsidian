@@ -50,7 +50,7 @@ impl Blocks {
             .maps
             .get_mut(world)
             .and_then(|m| m.columns.get_mut(&column(p)))
-            .and_then(|c| c.get_mut(&p))
+            .and_then(|c| Arc::make_mut(c).get_mut(&p))
         {
             *slot = id;
         }

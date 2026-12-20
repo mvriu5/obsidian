@@ -525,6 +525,9 @@ impl Body {
     }
 }
 impl Projectiles {
+    pub fn is_empty(&self) -> bool {
+        self.active.is_empty()
+    }
     pub fn count(&self, w: &str) -> usize {
         self.active.iter().filter(|e| e.world == w).count()
     }

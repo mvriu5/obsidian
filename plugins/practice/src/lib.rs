@@ -173,6 +173,12 @@ impl Practice {
     pub fn map(&self, id: i32) -> Option<usize> {
         Some(self.arenas[self.arena(id)?].as_ref()?.map)
     }
+    pub fn totals(&self) -> (usize, usize) {
+        (
+            self.waiting.iter().map(|e| e.players.len()).sum(),
+            self.arenas.iter().flatten().map(|m| m.alive.len()).sum(),
+        )
+    }
     pub fn counts(&self, kit: Kit, ranked: bool) -> (usize, usize) {
         (
             self.waiting
@@ -713,6 +719,19 @@ mod tests {
                 assert_eq!(p.fighting(id), t >= 60);
             }
         }
+    }
+    #[test]
+    fn totals_match_all_queue_buckets() {
+        let mut p = Practice::default();
+        cmd(&mut p, 1, "queue classic");
+        cmd(&mut p, 2, "queue classic");
+        cmd(&mut p, 3, "queue ranked sumo");
+        assert_eq!(p.totals(), (1, 2));
+        let totals = Kit::ALL
+            .into_iter()
+            .flat_map(|k| [p.counts(k, false), p.counts(k, true)])
+            .fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
+        assert_eq!(p.totals(), totals);
     }
     #[test]
     fn reserved_podium_cannot_receive_another_match() {

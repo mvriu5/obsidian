@@ -13,7 +13,9 @@ fn liquid(s: i32) -> i32 {
 }
 impl Blocks {
     pub(super) fn schedule(&mut self, w: &str, p: Cell) {
-        let s = self.state(w, p);
+        self.schedule_state(w, p, self.state(w, p));
+    }
+    pub(super) fn schedule_state(&mut self, w: &str, p: Cell, s: i32) {
         let delay = match s {
             121 | 127 => 2,
             89..=104 => 5,
