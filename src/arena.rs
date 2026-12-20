@@ -4,6 +4,12 @@ mod backups;
 mod containers;
 #[path = "control.rs"]
 mod control;
+#[path = "dashboard_actions.rs"]
+mod dashboard_actions;
+#[path = "dashboard_runtime.rs"]
+mod dashboard_runtime;
+#[path = "dashboard_state.rs"]
+mod dashboard_state;
 #[path = "features.rs"]
 mod features;
 #[path = "hud.rs"]
@@ -1070,6 +1076,7 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     let mut save_at = start + Duration::from_secs(60);
     let mut next = start;
     let mut stats = start;
+    let mut dashboard = dashboard_runtime::Admin::open(rt.cfg.network.dashboard_port);
     let mut keep = start + Duration::from_secs(10);
     let mut m = Metrics::default();
     let step = Duration::from_millis(50);
@@ -1192,6 +1199,9 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
         if time >= next {
             m.tick_late_ms = m.tick_late_ms.max((time - next).as_secs_f64() * 1000.);
             m.ticks += 1;
+            if let Some(admin) = dashboard.as_mut() {
+                admin.tick(&mut players, &mut rt, &m);
+            }
             simulation::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
             practice::tick(&mut players, &mut rt);
             rt.plugins

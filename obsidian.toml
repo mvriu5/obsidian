@@ -14,6 +14,8 @@ enabled = true
 lobby = true
 
 [network]
+# Local-only React dashboard. Set 0 to disable.
+dashboard_port = 8766
 bind = "127.0.0.1"
 online_mode = false
 max_players = 16

@@ -18,13 +18,15 @@ export class Sandbox {
   ready=false;
   metrics={players:null,tps:null,mspt:null,memoryMiB:null};
   async start(log,exit) {
-    const exe=fileURLToPath(new URL('../../obsidian-0.29.exe',import.meta.url));
-    await access(exe).catch(()=>{throw Error('obsidian-0.29.exe fehlt im Projektordner.');});
+    const managed=process.argv.includes('--managed') && process.env.OBSIDIAN_LAB_EXE;
+    const exe=managed||fileURLToPath(new URL('../../obsidian-0.30.exe',import.meta.url));
+    await access(exe).catch(()=>{throw Error('Server-Build für das Lab fehlt im Projektordner.');});
     this.dir=await mkdtemp(join(tmpdir(),'obsidian-lab-'));
     await writeFile(join(this.dir,'obsidian.toml'),settings(this.port),{flag:'wx'});
     if(this.stopping) throw Error('Start abgebrochen.');
     const env={...process.env};
     for(const k of Object.keys(env)) if(k.toUpperCase().startsWith('OBSIDIAN_')) delete env[k];
+    env.OBSIDIAN_NO_DASHBOARD='1';
     const child=this.child=spawn(exe,[],{cwd:this.dir,env,windowsHide:true});
     child.stdin.on('error',()=>{});
     this.done=new Promise(resolve=>{

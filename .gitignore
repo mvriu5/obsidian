@@ -16,3 +16,5 @@
 
 /backups/
 /online-test/backups/
+
+/dashboard/node_modules/

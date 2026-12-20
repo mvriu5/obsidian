@@ -1,0 +1,17 @@
+{
+  "name": "obsidian-dashboard",
+  "private": true,
+  "version": "0.30.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "lucide-react": "^0.562.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0"
+  }
+}

@@ -65,6 +65,7 @@ pub struct Network {
     pub max_players: usize,
     pub packets_per_second: usize,
     pub motd: String,
+    pub dashboard_port: u16,
 }
 impl Default for Network {
     fn default() -> Self {
@@ -75,6 +76,7 @@ impl Default for Network {
             max_players: 16,
             packets_per_second: 300,
             motd: "Obsidian".into(),
+            dashboard_port: 8766,
         }
     }
 }

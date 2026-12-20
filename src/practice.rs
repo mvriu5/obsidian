@@ -74,6 +74,7 @@ pub(super) fn setup(rt: &mut Runtime) -> Result<(), String> {
     Ok(())
 }
 pub(super) struct Round {
+    pub(super) info: Option<obsidian_practice::MatchInfo>,
     start: u64,
     people: Vec<(i32, String, String)>,
     hits: [u32; 2],
@@ -85,6 +86,7 @@ pub(super) struct Round {
 
 #[derive(Default, Clone)]
 struct Stats {
+    damage: f32,
     swings: u32,
     attempts: u32,
     hits: u32,
@@ -186,6 +188,7 @@ fn score_hit(r: &mut Round, id: i32, target: i32, damage: f32, now: u64) -> u32 
     victim.attacker = Some((id, now));
     let stats = r.scores.entry(id).or_default();
     stats.hits += 1;
+    stats.damage += damage.max(0.);
     stats.combo = if now.saturating_sub(stats.last) <= 40 {
         stats.combo + 1
     } else {
@@ -461,6 +464,7 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                 rt.matches.insert(
                     arena,
                     Round {
+                        info: rt.practice.match_info(arena),
                         start: rt.practice_time,
                         people,
                         hits: [0; 2],
@@ -559,7 +563,8 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                         .get(&arena)
                         .is_some_and(|r| rt.practice_time >= r.start + 60)
                 });
-                if let Some(r) = rt.matches.remove(&arena)
+                let finished = rt.matches.remove(&arena);
+                if let Some(r) = finished.as_ref()
                     && let [a, b] = r.people.as_slice()
                     && let Some(db) = rt.ratings.as_mut()
                 {
@@ -624,6 +629,7 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                     rt.finishes.insert(
                         arena,
                         Finale {
+                            finished,
                             center,
                             start: rt.practice_time,
                         },
@@ -646,8 +652,22 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
 
 const FINALE_TICKS: u64 = 50;
 pub(super) struct Finale {
+    pub(super) finished: Option<Round>,
     center: [f64; 3],
-    start: u64,
+    pub(super) start: u64,
+}
+
+impl Round {
+    pub(super) fn live_score(&self, id: i32, tick: u64) -> (u32, u32, f32) {
+        self.scores.get(&id).map_or((0, 0, 0.), |s| {
+            let combo = if tick.saturating_sub(s.last) <= 40 {
+                s.combo
+            } else {
+                0
+            };
+            (s.hits, combo, s.damage)
+        })
+    }
 }
 fn release(players: &mut [Player], rt: &mut Runtime, arena: usize) {
     let world = WORLDS[arena];
@@ -853,6 +873,7 @@ mod tests {
     use super::*;
     fn fixture() -> Round {
         Round {
+            info: None,
             start: 0,
             people: vec![
                 (1, "a".into(), "Alice".into()),
@@ -864,6 +885,15 @@ mod tests {
             departed: None,
             map: 0,
         }
+    }
+    #[test]
+    fn live_score_expires_combo_without_erasing_damage() {
+        let mut r = fixture();
+        score_hit(&mut r, 1, 2, 1.5, 100);
+        score_hit(&mut r, 1, 2, 2., 120);
+        assert_eq!(r.live_score(1, 160), (2, 2, 3.5));
+        assert_eq!(r.live_score(1, 161), (2, 0, 3.5));
+        assert_eq!(r.live_score(2, 161), (0, 0, 0.));
     }
     #[test]
     fn report_retains_departed_gear_and_counts_one_swing_per_attack() {

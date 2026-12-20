@@ -72,7 +72,7 @@ impl Guide {
 #[derive(Default)]
 pub(super) struct Hud {
     guides: bool,
-    stats: Option<(Kit, u64, i32, u32)>,
+    pub(super) stats: Option<(Kit, u64, i32, u32)>,
     labels: [String; 6],
     portal: Option<usize>,
     next_click: u64,

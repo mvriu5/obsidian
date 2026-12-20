@@ -6,6 +6,7 @@ view_distance = 3
 pvp = true
 reach = 3.0
 [network]
+dashboard_port = 0
 bind = "127.0.0.1"
 online_mode = true
 max_players = 2

@@ -16,6 +16,11 @@ button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visi
 [hidden]{display:none!important}
 .wrap{width:min(94%,1480px);margin:auto}
 header{background:#11121bec;border-bottom:1px solid #2a2939}
+body.embedded{background:var(--base)}
+body.embedded header{display:none}
+body.embedded .wrap{width:calc(100% - 32px)}
+body.embedded .headline{margin:14px 0}
+body.embedded h1{font-size:20px}
 .line,.bar,.headline,.actions,nav,.top,.zoom,.check,.person,.stats,.duo,.sides,.eventRow{display:flex;align-items:center;gap:10px}
 .bar{height:68px}.bar strong{font:900 19px var(--mono);letter-spacing:2px}.divider{height:21px;border-right:1px solid #38374a;margin:0 6px}
 .lab{font-weight:600;color:#c5c6db}

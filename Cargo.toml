@@ -1,6 +1,6 @@
 [package]
 name = "obsidian"
-version = "0.29.0"
+version = "0.30.0"
 edition = "2024"
 publish = false
 
@@ -9,6 +9,7 @@ members = ["obsidian-combat","plugins/practice"]
 resolver = "3"
 
 [dependencies]
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 obsidian-practice = { path = "plugins/practice" }
 obsidian-combat = { path = "obsidian-combat" }
 serde = { version = "1", features = ["derive"] }

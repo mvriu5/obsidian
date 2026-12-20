@@ -1,14 +1,22 @@
-# Obsidian 0.29.0
+# Obsidian 0.30.0
 
 Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Beim Beitritt startet ihr in der schwebenden Lobby Astral Court. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.29.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.30.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
 `obsidian.toml` steuert den Server. Oberhalb von `[network]` sind `view_distance = 5` (2 bis 12), `operators = ["Spielername"]`, `pvp` und `reach` möglich. Bei leerer Operatorliste und `local_admin = true` erhält im lokalen Offline-Test der erste Spieler einer leeren Sitzung Adminrechte. Namen sind dort ungeprüft. Keine Tunnel oder Portfreigaben verwenden. Änderungen am Netzwerk und an der Sichtweite benötigen einen Neustart.
+
+## Dashboard
+
+Nach dem Start über Start.cmd ist die [lokale Verwaltung](http://127.0.0.1:8766/) verfügbar. Ein Klick auf ein Match öffnet die Arenakarte mit Positionen, Blickrichtungen und Kampfwerten. Über die Spielerköpfe gelangst du zu Inventar, Nachrichten und Moderation. Unter Performance kannst du 30, 60 oder 120 Sekunden vergleichen.
+
+Das Dashboard ist in der EXE enthalten. Lokale Benutzer und Programme können ohne Passwort auf die Verwaltung zugreifen. Gib den Port nicht über einen Tunnel oder Proxy frei. Mit `dashboard_port = 0` unter `[network]` deaktivierst du die Oberfläche beim nächsten Start.
+
+Nur das optionale Practice Lab benötigt Node.js ab Version 22. Beende ein separat geöffnetes Lab zuerst. Die Testumgebung läuft getrennt auf Port 25566 und wird erst über den Lab-Menüpunkt gestartet. Beim normalen Serverstart werden keine Testspieler verbunden.
 
 ## Astral Court
 
@@ -81,7 +89,7 @@ Mit `/obsidian settings particles off` blendest du Partikel aus. Für `scoreboar
 
 ### Practice Lab
 
-Das [Practice Lab](../tools/lab/README.md) benötigt Node.js 22 oder neuer und `obsidian-0.29.exe` im Projektordner. `Start-Lab.cmd` öffnet das Dashboard unter `http://127.0.0.1:8765` und startet eine leere Testinstanz in einem eigenen temporären Ordner. Füge Testspieler im Dashboard hinzu oder verbinde deinen Java-Client mit `127.0.0.1:25566`. Der Online-Test belegt denselben Port. Starte die beiden Werkzeuge getrennt.
+Das [Practice Lab](../tools/lab/README.md) benötigt Node.js 22 oder neuer und `obsidian-0.30.exe` im Projektordner. `Start-Lab.cmd` öffnet das Dashboard unter `http://127.0.0.1:8765` und startet eine leere Testinstanz in einem eigenen temporären Ordner. Füge Testspieler im Dashboard hinzu oder verbinde deinen Java-Client mit `127.0.0.1:25566`. Der Online-Test belegt denselben Port. Starte die beiden Werkzeuge getrennt.
 
 Lass den Tab bei einer Aufnahme sichtbar, damit keine Messlücken entstehen. Ein Replay zeigt beobachtete Zustände, während die Live-Instanz weiterläuft. Exportierte Clips enthalten Spielernamen und Protokollauszüge. Mit **Strg+C** in der Lab-Konsole stoppst du Dashboard und Testinstanz.
 

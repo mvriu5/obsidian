@@ -20,7 +20,26 @@ fn tint(code: &str, text: &str) -> String {
         text.to_string()
     }
 }
+static LOG: std::sync::Mutex<std::collections::VecDeque<(u64, String, String)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+pub fn recent() -> serde_json::Value {
+    let log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    serde_json::json!(&*log)
+}
 pub fn log(kind: &str, text: &str) {
+    if let Ok(mut log) = LOG.lock() {
+        if log.len() >= 100 {
+            log.pop_front();
+        }
+        log.push_back((
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            kind.into(),
+            text.chars().take(240).collect(),
+        ));
+    }
     if !io::stdout().is_terminal() {
         println!("{text}");
         return;

@@ -1,5 +1,6 @@
 //! Practice rules and matchmaking. Player IDs are valid for one connection.
 //! The host owns the clock, world transitions and temporary inventories.
+mod admin;
 pub mod kits;
 pub mod lobby;
 pub mod maps;
@@ -686,6 +687,35 @@ impl Practice {
             .collect();
         *self = Self::default();
         out
+    }
+}
+/// Read-only match metadata. The start tick includes the three-second countdown.
+pub struct MatchInfo {
+    pub players: Vec<i32>,
+    pub kit: Kit,
+    pub map: usize,
+    pub teams: bool,
+    pub ranked: bool,
+    pub start: u64,
+}
+
+impl Practice {
+    pub fn match_info(&self, slot: usize) -> Option<MatchInfo> {
+        let m = self.arenas.get(slot)?.as_ref()?;
+        Some(MatchInfo {
+            players: m.players.clone(),
+            kit: m.kit,
+            map: m.map,
+            teams: m.teams,
+            ranked: m.ranked,
+            start: m.start,
+        })
+    }
+
+    pub fn queued_players(&self) -> impl Iterator<Item = (i32, Kit, bool)> + '_ {
+        self.waiting
+            .iter()
+            .flat_map(|e| e.players.iter().map(|&id| (id, e.kit, e.ranked)))
     }
 }
 #[cfg(test)]
