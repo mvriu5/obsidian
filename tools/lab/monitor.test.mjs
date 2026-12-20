@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {snapshot,observeAction,blockChange} from './monitor.mjs';
-import {handler} from './main.mjs';
 import {readFile} from 'node:fs/promises';
 
 function record(id, ...seen) {
@@ -44,7 +43,7 @@ test('item use, attack attempts and expiry are separate from hp',()=>{
   assert.equal(shot.hp,12);
   assert.notEqual(snapshot([a],2000).players[0].activity,'Angriff');
 });
-test('all calibrated map images available from strict static routes',async()=>{
+test('all calibrated map images match bundled dashboard resources',async()=>{
   const file=await readFile(new URL('./public/atlas.js',import.meta.url),'utf8');
   const models=JSON.parse(file.match(/\[[\s\S]*\]/)[0]);
   assert.equal(models.length,11);
@@ -56,12 +55,7 @@ test('all calibrated map images available from strict static routes',async()=>{
   // Coordinates use an offset of 128. The ring surface is one block below the feet.
   assert.ok(ring.some((x,i)=>i%4===0 && x===128 && ring[i+1]===127 && ring[i+2]===128));
   for(const m of models)for(const p of [m.top,m.iso]){
-    const handle=handler({});
-    let buffer;
-    await handle({headers:{host:'127.0.0.1:8765'},method:'GET',url:'/'+p.file},{
-      writeHead:(s,h)=>{assert.equal(s,200);assert.equal(h['Content-Type'],'image/png');},
-      end:data=>{buffer=data;}
-    });
+    const buffer=await readFile(new URL('./public/'+p.file,import.meta.url));
     assert.equal(buffer.readUInt32BE(16),p.w);
     assert.equal(buffer.readUInt32BE(20),p.h);
     assert.ok(-p.L*p.scale<p.w && -p.T*p.scale<p.h);

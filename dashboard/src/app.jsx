@@ -1,17 +1,19 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Activity,ChartNoAxesCombined,Check,ChevronRight,Clock3,Copy,Cpu,Database,Globe2,LayoutDashboard,MemoryStick,Menu,Radio,Server as Machine,ShieldCheck,SlidersHorizontal,Swords,Terminal,Users,X,ArrowRight,ArrowUpRight,TriangleAlert,Layers} from 'lucide-react'
+import {Film,Activity,ChartNoAxesCombined,Check,ChevronRight,Clock3,Copy,Cpu,Database,Globe2,LayoutDashboard,MemoryStick,Menu,Radio,Server as Machine,ShieldCheck,SlidersHorizontal,Swords,Terminal,Users,X,ArrowRight,ArrowUpRight,TriangleAlert,Layers} from 'lucide-react'
 import './app.css'
 import {Skyline,Mark} from './Identity'
 import {Spotlight} from './Spotlight'
 import Matches from './Matches'
 import Players from './Players'
 import Series from './Series'
+import Replays from './Replays'
+import {useStudio} from './Studio'
 import {Practice,Worlds,Server} from './Server'
 import {Head} from './Head'
 
 const pages={
- home:['Übersicht',LayoutDashboard,Overview],matches:['Matches',Swords,Matches],players:['Spieler',Users,Players],
+ home:['Übersicht',LayoutDashboard,Overview],matches:['Matches',Swords,Matches],players:['Spieler',Users,Players],replays:['Replays',Film,Replays],
  practice:['Practice',SlidersHorizontal,Practice],worlds:['Welten',Globe2,Worlds],server:['Server',Machine,Server],
  performance:['Performance',ChartNoAxesCombined,Performance],events:['Ereignisse',Terminal,Events]
 }
@@ -97,7 +99,7 @@ function Overview({data,go}){
 }
 function route(){
  const [key,id]=location.hash.slice(1).split('/')
- return [Object.hasOwn(pages,key)?key:'home',id?Number(id):undefined]
+ return [Object.hasOwn(pages,key)?key:'home',id==='test'&&key==='players'?'test':id?Number(id):undefined]
 }
 function App(){
  const [[key,focusId],setPage]=useState(route),[data,setData]=useState(null),[offline,setOffline]=useState(false),[toast,setToast]=useState(null),[menu,setMenu]=useState(false)
@@ -133,8 +135,9 @@ function App(){
  notify(r.message);await refresh();return true
  }catch(e){notify(e.message,true);return false}finally{busy.current=false;lock(false)}
  }
+ const studio=useStudio(data,key==='replays'||(key==='players'&&focusId==='test'),notify,offline)
  if(!data)return <div className="loading"><img src="/icon.png" alt=""/><h2>Obsidian</h2>{offline?'Server nicht erreichbar. Neuer Versuch läuft …':'Verbinde mit dem Server …'}</div>
- const props={data,go,act,focusId}
+ const props={data,go,act,focusId,studio}
  return <div className={'shell '+(menu?'nav-open':'')}>
  {menu&&<button className="scrim" aria-label="Menü schließen" onClick={()=>setMenu(false)}/>}
  <aside className="rail">
@@ -145,8 +148,9 @@ function App(){
  </React.Fragment>)}</nav>
  <Skyline/><div className="railfoot"><ShieldCheck size={16}/> {data.standaloneLab?'Testserver · lokal':'Nur lokal'} <small>v{data.version}</small></div>
  </aside>
- <main className="workspace">
- <Series data={data} act={act} offline={offline} go={go}>{testButton=><header className="top"><button className="hamb" onClick={()=>setMenu(true)} aria-label="Navigation"><Menu size={21}/></button>
+ <main className="workspace">{studio.transport}
+ {studio.recording&&key!=="replays"&&<button className="btn danger" onClick={()=>go("replays")}>● Aufnahme läuft · Zur Zeitleiste</button>}
+ <Series recording={studio.recording} data={data} act={act} offline={offline} go={go}>{testButton=><header className="top"><button className="hamb" onClick={()=>setMenu(true)} aria-label="Navigation"><Menu size={21}/></button>
  <div><h1>{title}</h1>{testButton}<span>{data.standaloneLab?'Testserver':data.season||'Obsidian'} <i/> Java 26.4.1</span></div>
  <span className="uptime"><Clock3 size={15}/>{duration(data.uptime)}</span>
  <button className="addr" title="Port kopieren" onClick={()=>navigator.clipboard.writeText(String(data.port)).then(()=>notify('Port kopiert.'),()=>notify('Kopieren fehlgeschlagen.',true))}><Machine size={15}/> Port {data.port}<Copy size={13}/></button>

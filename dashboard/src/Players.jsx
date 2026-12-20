@@ -1,3 +1,4 @@
+import {TestPlayers} from './Studio'
 import React, {useEffect, useRef, useState} from 'react'
 import {
   Apple, ArrowUpRight, Axe, Ban, Box, Send, ChevronLeft, ChevronRight, Crown, Fish,
@@ -173,7 +174,7 @@ function Access({access,players,ask}){
 }
 
 const perPage=30
-export default function Players({data,act,go,focusId}){
+export default function Players({data,act,go,focusId,studio}){
   const players=data.players||[]
   const [query,search]=useState('')
   const [sort,order]=useState('name')
@@ -190,6 +191,7 @@ export default function Players({data,act,go,focusId}){
   const [access,setAccess]=useState(false)
   const change=()=>{setPage(0);select(null)}
   useEffect(()=>{
+    if(focusId==="test"){select(null);setAccess(false);return}
     if(focusId!=null){select(focusId);setAccess(false);choose('all');search('');setPage(0)}
   },[focusId])
   const matches=(p,key)=>key==='all'||(key==='admin'?p.admin:key==='match'?p.matchId!=null:p.status===key)
@@ -200,10 +202,11 @@ export default function Players({data,act,go,focusId}){
   const player=selected==null ? visible[0] : filtered.find(p=>String(p.id)===String(selected))
   return <div className="plr">
     <div className="plr-nav">
-      <button aria-pressed={!access} onClick={()=>setAccess(false)}><Users size={17}/>Online · {players.length}</button>
-      <button aria-pressed={access} onClick={()=>setAccess(true)}><Shield size={17}/>Zugriff</button>
+      <button aria-pressed={!access&&focusId!=="test"} onClick={()=>{go("players");setAccess(false);select(null)}}><Users size={17}/>Online · {players.length}</button>
+      <button aria-pressed={focusId==="test"} onClick={()=>go("players","test")}>Testspieler</button>
+      <button aria-pressed={access&&focusId!=="test"} onClick={()=>{go("players");setAccess(true)}}><Shield size={17}/>Zugriff</button>
     </div>
-    {access ? <Access access={data.access||{}} players={players} ask={ask}/> :
+    {focusId==="test"?<TestPlayers {...{studio,data,act,go}}/>:access ? <Access access={data.access||{}} players={players} ask={ask}/> :
       <div className={'plr-grid'+(selected!=null?' expanded':'')}>
         <section className="plr-list">
           <div className="plr-filters">
@@ -212,7 +215,7 @@ export default function Players({data,act,go,focusId}){
               <option value="name">Name A–Z</option><option value="ping">Ping ↓</option><option value="elo">Elo ↓</option><option value="hp">Leben ↓</option>
             </select>
           </div>
-          <div className="plr-stage">{data.labRunning&&<a className="btn" href="http://127.0.0.1:8765/tools" target="_blank" rel="noreferrer">Testspieler ↗</a>}{stages.map(([key,title])=><button key={key} aria-pressed={filter===key} onClick={()=>{choose(key);change()}}>{title} <small>{players.filter(p=>matches(p,key)).length}</small></button>)}</div>
+          <div className="plr-stage">{stages.map(([key,title])=><button key={key} aria-pressed={filter===key} onClick={()=>{choose(key);change()}}>{title} <small>{players.filter(p=>matches(p,key)).length}</small></button>)}</div>
           {visible.map(p=><button key={p.id} className="plr-row" aria-pressed={p.id===player?.id} onClick={()=>select(p.id)}>
             <Head name={p.name} size={35}/>
             <span className="plr-who"><b>{p.name}{p.admin&&<Crown size={13} color="#f4cb73" aria-label="Admin"/>}</b><small>{p.world}{p.kit?' · '+p.kit:''}</small></span>

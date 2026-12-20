@@ -79,14 +79,10 @@ test('dashboard rejects foreign origins and hosts without using any sockets',asy
     assert.equal(code,status);
   }
 });
-test('dashboard controls have matching IDs and supported commands',async()=>{
-  const read=f=>readFile(new URL('./public/'+f,import.meta.url),'utf8');
-  const html=await read('index.html'),js=await read('app.js');
-  const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
-  assert.equal(ids.length,new Set(ids).size);
-  for(const [,id] of js.matchAll(/\$\('([^']+)'\)/g)) assert.ok(ids.includes(id),id);
-  for(const [,cmd] of html.matchAll(/data-cmd="([^"]+)"/g))
-    command(cmd.replace('$other','Alex').replace('$kit','classic'));
+test('dashboard player actions stay within Practice commands',async()=>{
+  const ui=await readFile(new URL('../../dashboard/src/Studio.jsx',import.meta.url),'utf8');
+  assert.ok(!ui.includes('target="_blank"'));
+  for(const line of ['queue classic','ranked sumo','duel Alex classic','party invite Alex','party accept','party leave','accept','deny','spectate Alex','rematch','leave']) command(line);
 });
 
 

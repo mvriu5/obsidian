@@ -232,8 +232,8 @@ const FightCamera=(()=>{
     if(now-previous<25||!roster.length||document.hidden)return;
     const dt=Math.min(.12,(now-previous)/1000);
     previous=now;
-    const time=window.LabReplay?.now()??Date.now(),w=surface.clientWidth,h=surface.clientHeight;
-    const replay=!!window.LabReplay?.active;
+    const time=replayClock()??Date.now(),w=surface.clientWidth,h=surface.clientHeight;
+    const replay=replayClock()!=null;
     if(replay&&(time<lastTime||time-lastTime>500)){points.clear();center=null;}
     lastTime=time;
     if(!w||!h)return;

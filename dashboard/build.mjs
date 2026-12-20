@@ -10,7 +10,7 @@ writeFileSync('dist/NOTICE.txt',licenses)
 // Build the existing WebGL renderer separately so only camera viewers load the arena geometry.
 const labSource=name=>readFileSync('../tools/lab/public/'+name+'.js','utf8')
 const renderer=[labSource('geometry'), labSource('art'),
- 'export function createCamera(root){const $=id=>root.querySelector("#"+id),surface=$("view");let hits=[];',
+ 'export function createCamera(root,replayClock){const $=id=>root.querySelector("#"+id),surface=$("view");let hits=[];',
  labSource('camera'),
  'return {...FightCamera,dispose(){FightCamera.stop(); $("stage").getContext("webgl")?.getExtension("WEBGL_lose_context")?.loseContext()}}}'].join('\n')
 await build({stdin:{contents:renderer},bundle:true,minify:true,format:'esm',target:'es2022',outfile:'dist/camera.js'})

@@ -8,7 +8,7 @@ const tests='http://127.0.0.1:8767'
 const scenarios={rotation:'Kit-Rotation',ranked:'Ranked',disconnect:'Verbindungsabbruch',party:'Party · 2v2',builduhc:'BuildUHC'}
 const total=r=>r.count*r.limit/(r.scenario==='party'?4:2)
 
-export default function Series({data,act,offline,go,children}){
+export default function Series({data,act,offline,go,children,recording}){
  const frame=useRef(null),dialog=useRef(null),serial=useRef(0)
  const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  const [scenario,choose]=useState('rotation'),[count,setCount]=useState(4)
@@ -59,7 +59,7 @@ export default function Series({data,act,offline,go,children}){
    <span>{scenarios[run.scenario]} · {run.count} Spieler</span>
    <progress max={total(run)} value={run.rounds}/>
    <span>{run.rounds} / {total(run)} Matches</span>
-   {standalone?<button onClick={()=>go('matches')}>Matches ↗</button>:<a href={tests+'/#matches'} target="_blank" rel="noreferrer">Testmatches ↗</a>}
+   {standalone?<button onClick={()=>go('matches')}>Matches ↗</button>:<a href={tests+'/#matches'} onClick={e=>{if(recording){e.preventDefault();go("replays")}else if(!window.confirm("Zum Testserver wechseln? Nicht exportierte Clips gehen verloren."))e.preventDefault()}}>{recording?"Zur Aufnahme":"Testmatches →"}</a>}
    <button disabled={offline||busy} onClick={()=>open(true)}><Square size={13}/> Stoppen</button>
   </section>}
   {children(button)}
@@ -83,9 +83,12 @@ export default function Series({data,act,offline,go,children}){
        <label>Zusätzlicher Ping<select name="ping">{[0,-1,10,30,60,100,150].map(n=><option key={n} value={n}>{n<0?'Gemischt':n?n+' ms':'Aus'}</option>)}</select></label>
        <button className="btn primary" disabled={busy}>Testserie starten</button>
       </form>}
-      <a href={origin+'/tools'} target="_blank" rel="noreferrer">Testspieler & Replays ↗</a>
       {!standalone&&!active&&<button className="link" onClick={()=>{if(window.confirm('Testumgebung beenden und Testspieler trennen?'))act('labStop')}}>Testumgebung beenden</button>}
     </>}
+   <div className="pair">
+    <button className="btn" onClick={()=>{dialog.current.close();go('players','test')}}>Testspieler</button>
+    <button className="btn" onClick={()=>{dialog.current.close();go('replays')}}>Replays</button>
+   </div>
    {error&&<p role="alert">{error}</p>}
   </dialog>
  </>

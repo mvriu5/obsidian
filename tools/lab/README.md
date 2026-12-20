@@ -1,35 +1,14 @@
 # Obsidian Practice Lab
 
-Ein separates lokales Werkzeug für Obsidian 0.30 und Java 26.4.1 (Protokoll 779). Es verwendet die normalen Netzwerkpakete und Practice-Befehle. Du brauchst keinen zweiten Account. Das Lab startet eine eigene Testinstanz und verbindet erst auf deine Anweisung virtuelle Spieler.
+Ein lokaler Testdienst mit integrierter Dashboard-Steuerung für Obsidian 0.30 und Java 26.4.1 (Protokoll 779). Es verwendet die normalen Netzwerkpakete und Practice-Befehle. Du brauchst keinen zweiten Account. Das Lab startet eine eigene Testinstanz und verbindet erst auf deine Anweisung virtuelle Spieler.
 
-## Live-Übersicht
+## Dashboard
 
-Unter **Karte** zeigen die Miniaturen die Lobby und alle zehn Arenen einschließlich Dohyo, Sakura, Reef und Eclipse. Jede Karte lässt sich vergrößern, verschieben und von oben betrachten. Die Zahl auf der Miniatur steht für parallele Matches. Über die Matchauswahl unten links lässt sich bei gleicher Karte zwischen den Instanzen wechseln. **Matches** zeigt die laufenden Partien in einem Raster. Ein Klick öffnet die 3D-Kamera der gewünschten Arena.
+**Spieler → Testspieler** verwaltet die virtuellen Clients. Die Testumgebung läuft separat. **Matches** zeigt Duelle des jeweils geöffneten Servers mit Karte und 3D-Kamera.
 
-### Kampf aus der Nähe
+Unter **Replays → Aufnehmen** werden Beobachtungen der virtuellen Clients aufgezeichnet. Die Aufnahme läuft beim Wechsel der Dashboard-Ansicht im selben Tab weiter. Lass ihn sichtbar. Unter **Aufnahme beenden** kannst du den Clip abspielen, die Arena und Geschwindigkeit wechseln, einzelne Bilder untersuchen und die Kamera bewegen. Währenddessen läuft der Server weiter. Die Wiedergabe sendet keine Spielbefehle.
 
-**Matches** öffnen und die gewünschte Begegnung anklicken. Alternativ im Kartenmodus eine belegte Arena und dann **Kamera** wählen. Mit gedrückter Maustaste drehen, per Mausrad oder Plus und Minus zoomen, über die Prozentangabe zurücksetzen. **Alle im Bild** passt die Entfernung an den Abstand der Kämpfer an. Im selben Menü lässt sich eine einzelne Person verfolgen. **Karte** kehrt zur Übersicht zurück.
-
-Die lokale WebGL-Ansicht rekonstruiert Positionen und Blickrichtung. Das Lab fragt bei geöffneter Kamera etwa alle 100 ms den aktuellen Zustand ab und glättet die Bewegung dazwischen. Die Figuren, Waffenbewegungen und Schadensanzeige sind vereinfachte Darstellungen. Projektile, Partikel, Skins und das komplette Flüssigkeitsverhalten des Java-Clients werden nicht simuliert. In BuildUHC stellt die Kamera bis zu 512 beobachtete Einzelblockänderungen pro Arena dar. Bei fehlendem WebGL bleibt die Karte nutzbar. Es wird kein zusätzlicher Account angemeldet.
-
-Mit **Analyse** blendest du Hitboxen, Bewegungsvektoren und den letzten empfangenen Impuls ein. Die gestrichelte Linie zeigt den kürzesten Abstand vom Auge zur Zielbox. Die violette Linie zeigt bei bekannter Blickrichtung eine Referenz von drei Blöcken. Die Reichweite beim Schlag schätzt der virtuelle Client beim Absenden des Angriffs. Der Server kann den Treffer ablehnen.
-
-### Aufnahme und Replay
-
-1. **Aufnahme** drücken und die Seite sichtbar lassen. Du kannst direkt mit den Beispieldaten üben. Während der Aufnahme fragt das Lab etwa alle 100 ms Positionen, Messwerte und die jüngsten Ereignisse ab. Verdeckte Tabs pausieren die Abfrage. In der Aufzeichnung können dadurch Lücken entstehen.
-2. **Beenden** drücken. Die Aufnahme endet auch bei 2.400 Bildern oder knapp 24 MiB. Der Clip liegt nur im Arbeitsspeicher des Tabs. Über **Export** als JSON sichern, bevor du die Seite neu lädst oder eine neue Aufnahme beginnst. Die Datei enthält Spielernamen und Protokollauszüge.
-3. Eine laufende Testserie zuerst abschließen oder stoppen. **Replay** öffnet den Clip, **Import** lädt einen zuvor exportierten Clip. Mit dem Schieberegler springst du zu einem Bild, mit den Pfeiltasten im Bedienfeld gehst du bildweise vor oder zurück. Der Geschwindigkeitswähler reicht von 0,1× bis 2×. Auch die 3D-Kamera und **Analyse** funktionieren bei der Wiedergabe.
-4. Über **Zurück zu Live** wechselst du zur aktuellen Sitzung. Während des Replays sind die Spielaktionen gesperrt. Manuell verbundene Spieler und die Testinstanz laufen weiter.
-
-Das Replay bildet die beobachteten Zustände ab. Es enthält keine vollständige Paketaufzeichnung und führt die Partie beim Import nicht erneut aus.
-
-### Spieler und Kartendaten
-
-Die Köpfe sind lokal erzeugte Pixelporträts, die vom Namen abhängen. Die Offline-Testspieler besitzen keine hinterlegten Account-Skins. Bei überlappenden Figuren weist eine Linie zum jeweiligen Standort. Die Darstellung basiert auf den ursprünglichen Blocklayouts. Nachträglich gebaute Blöcke und Flüssigkeiten verändern die statischen Kartenminiaturen nicht. Die Positionsdaten stammen aus der Sicht der virtuellen Clients und deren Bewegungsvorhersage. Sichtbare Java-Gäste werden ohne geschätzte Lebenspunkte angezeigt. Die Matchkennung dient der Zuordnung innerhalb des Labs.
-
-Wähle einen Kopf oder eine Zeile in der Spielerliste. Die Detailansicht folgt dem Spieler bei einem Kartenwechsel. Bei manuellen Spielern öffnet **Spieler steuern** nur die passenden Aktionen. Angriffe zählen gesendete Angriffsversuche. Die Angabe neben dem Herz ist der HP-Wert bis 20. Bei laufenden Matches aktualisiert sich die Ansicht rund alle 400 ms. Ab fünf Einträgen erscheinen Suche und Statusfilter.
-
-**Beispiel mit 24 Spielern ansehen** zeigt fiktive Daten ohne API-Anfragen oder Spielaktionen. Das Beispiel lässt sich auch direkt als lokale Datei über public/index.html und den Beispiel-Link öffnen. Bei einem bereits laufenden Test geht dieser unabhängig von der Anzeige weiter.
+Die Obergrenze beträgt 2400 Bilder oder 24 MiB. Exportiere den Clip vor dem Neuladen oder Schließen. Der JSON-Export enthält Spielernamen, Messwerte und Ereignisse. **Importieren** unterstützt auch vorhandene Clips im Format obsidian-lab-1.
 
 ## Einen Gegner hinzufügen
 
@@ -47,7 +26,7 @@ Der Gegner kann stehen bleiben, sich nähern oder kämpfen. Er reagiert auf Tref
 
 ### Kits und Warteschlange
 
-Die 14 Kits stehen für direkte Duelle und Warteschlangen zur Verfügung. Benutze im Spiel zum Beispiel `/obsidian duel LabNova boxing`. Im Dashboard ergänzt **Weiterer Practice-Befehl** das Präfix `/obsidian` selbst.
+Die 14 Kits stehen für direkte Duelle und Warteschlangen zur Verfügung. Benutze im Spiel zum Beispiel `/obsidian duel LabNova boxing`. Im Dashboard ergänzt **Practice-Befehl** das Präfix `/obsidian` selbst.
 
 | Eingabe im Dashboard | Wirkung |
 | --- | --- |
@@ -85,16 +64,16 @@ Bei Rotation, Ranked und 2v2 erzwingt das Lab nach 30 Sekunden ohne Entscheidung
 
 ### Messwerte und Fehlerberichte
 
-Öffne **Leistung & Fehler** für die Verlaufskurven von TPS, Millisekunden pro Tick und Arbeitsspeicher. Live zeigt das Dashboard bis zu 120 Stichproben, bei der Wiedergabe bis zu 120 Bilder bis zur gewählten Position. Mehrere Stichproben können denselben Servermesswert enthalten. Bei einer kontrollierten Aufgabe oder einem Serienfehler hält das Lab bis zu zehn Berichte vor. **Bericht exportieren** speichert einen JSON-Schnappschuss mit Grund, Spielern, Messwerten und den letzten 20 Ereignissen. Sichere benötigte Berichte vor dem Beenden der Sitzung. Fehlerberichte lassen sich nicht als Replay importieren.
+**Performance** zeigt Servermesswerte. Unter **Replays → Diagnosen** stehen die letzten Ereignisse sowie bis zu zehn exportierbare Fehlerberichte. Sichere Berichte vor dem Beenden der Testumgebung.
 
 ## Trennung und Betrieb
 
-Jeder Start nutzt einen neuen Ordner unter `%TEMP%\obsidian-lab-…`. Dort liegen Konfiguration, Welt, SQLite und Sicherungen dieser Sitzung. Die Konsole zeigt den Pfad an. Die Sitzung bleibt nach dem Beenden zur Untersuchung erhalten. Das Lab kopiert keine Spielerprofile oder Zugangsdaten. Die beiden Listener verwenden ausschließlich IPv4-Loopback. Keine Ports weiterleiten. Bei belegten Ports bricht der Start ab. Das Tool benötigt keine npm-Pakete.
+Jeder Start nutzt einen neuen Ordner unter `%TEMP%\obsidian-lab-…`. Dort liegen Konfiguration, Welt, SQLite und Sicherungen dieser Sitzung. Die Konsole zeigt den Pfad an. Die Sitzung bleibt nach dem Beenden zur Untersuchung erhalten. Das Lab kopiert keine Spielerprofile oder Zugangsdaten. Alle drei Dienste verwenden IPv4-Loopback. Das Test-Dashboard läuft auf Port 8767, die Node.js-Schnittstelle auf 8765 und die Minecraft-Testinstanz auf 25566. Das normale Dashboard auf Port 8766 verwaltet den Hauptserver auf 25565. Keine Ports weiterleiten. Bei belegten Ports bricht der Start ab. Das Tool benötigt keine npm-Pakete.
 
 Alternativ aus dem Projektordner ohne automatisches Öffnen des Browsers starten mit `node tools/lab/main.mjs --launch`. Nur die folgenden Offline-Prüfungen arbeiten ohne Server und ohne Spielverbindungen.
 
 ```powershell
-node --test tools/lab/monitor.test.mjs tools/lab/client.test.mjs tools/lab/fight.test.mjs tools/lab/rules.test.mjs
+node --test (Get-ChildItem tools/lab/*.test.mjs).FullName
 ```
 
 ## Kartendaten neu erzeugen

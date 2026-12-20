@@ -6,7 +6,7 @@ import './Matches.css'
 
 // Top-view projection from tools/lab/public/atlas.js. Each image retains
 // its own padding and scale so markers stay aligned at all viewport sizes.
-const maps = [
+export const maps = [
   ["Citadel",-25,-20,1301,1020,25.5],
   ["Oasis",-28,-26,1119,1021,19.615384615384617],
   ["Glacier",-31,-24,1339,1020,21.25],
@@ -67,7 +67,7 @@ function MatchCard({m,players,open}) {
   </button>
 }
 
-function Radar({index,roster=[],m,onPlayer}){
+export function Radar({index,roster=[],m,onPlayer}){
   const [name,left,top,w,h,scale]=maps[index]
   return <div className="om-radar">
     <div style={{width:'min(100%, '+(w/h*52)+'vh)',aspectRatio:w+'/'+h}}>

@@ -1,0 +1,19 @@
+.studio,.studioGrid,.studio .pair,.studio label{display:grid;gap:16px;min-width:0;align-content:start}
+.studioGrid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.studio .pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+.studio fieldset{margin:0;border:0;padding:0}
+.studio label{gap:6px;color:#c5c2d4;font-size:13px}
+.studio .flex{flex-wrap:wrap}
+.studio :is(input,select){max-width:100%;accent-color:var(--accent)}
+.studio input[type=range]{width:100%;cursor:pointer;padding:0}
+.studio p,.studio small{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.studio small{display:block}
+.studio .check{display:flex;align-items:center}
+.studio .person{border-radius:10px;padding:10px}
+.studio .person[aria-pressed=true]{background:#35294d}
+.studio summary{cursor:pointer}
+.studio details[open] summary{margin-bottom:14px}
+.studio .btn{overflow-wrap:anywhere}
+.replayLobby{background:radial-gradient(#473565,#191722);border-radius:12px;display:grid;justify-items:center;padding:20px;gap:12px}
+.replayLobby img{width:min(420px,90%)}
+@media(max-width:850px){.studioGrid,.studio .pair{grid-template-columns:1fr}.studio .btn.push{margin-left:0}}

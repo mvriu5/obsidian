@@ -1,7 +1,9 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {Maximize,Minus,Plus,RotateCcw} from 'lucide-react'
 
-export default function Camera({match,roster,sandbox}){
+export default function Camera({match,roster,sandbox,replayAt}){
+ const time=useRef(replayAt)
+ time.current=replayAt
  const host=useRef(null), camera=useRef(null), pointer=useRef(null)
  const bridge=useRef(null)
  const [observed,observe]=useState(null)
@@ -20,7 +22,7 @@ export default function Camera({match,roster,sandbox}){
   const root=host.current
   import('/camera.js').then(({createCamera})=>{
    if(disposed)return
-   camera.current=createCamera(root)
+   camera.current=createCamera(root,()=>time.current)
    setReady(true)
   }).catch(()=>{if(!disposed)setError('Kamera konnte nicht geladen werden.')})
   return ()=>{
@@ -34,7 +36,7 @@ export default function Camera({match,roster,sandbox}){
   const rows=roster.flatMap((p,i)=>{
    if(!p)return []
    const sample=observed?.find(q=>q.name===p.name&&q.map===match.map&&q.arena&&q.kit===match.kit)
-   return [{...sample,...p,pos:sample?.pos??[p.x,p.y,p.z],kit:match.kit.toLowerCase(),team:match.teams?1+i%2:0}]
+   return [{...sample,...p,pos:sample?.pos??p.pos??[p.x,p.y,p.z],kit:match.kit.toLowerCase(),team:p.team??(match.teams?1+i%2:0)}]
   })
   try{
    if(!rows.length){camera.current.stop();return}
