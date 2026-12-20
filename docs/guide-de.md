@@ -1,10 +1,10 @@
-# Obsidian 0.9.0
+# Obsidian 0.16.0
 
 Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Beim Beitritt startet ihr in der schwebenden Lobby Astral Court. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.9.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.16.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
@@ -24,9 +24,20 @@ Für ein schnelles 1v1 geben beide Spieler `/obsidian queue classic` ein. Die Wa
 
 Mit `/obsidian duel Alex nodebuff` forderst du Alex direkt heraus. Alex hat 30 Sekunden für `/obsidian accept` oder `/obsidian deny`. Bei mehreren Anfragen den Namen anhängen. `/obsidian leave` verlässt die Warteschlange oder gibt das laufende Duell auf. `/obsidian practice` zeigt die Hilfe und `/obsidian kits` die verfügbaren Kits.
 
-Drei Paare können gleichzeitig spielen. Die Arenen wechseln bei jedem Start. Nach drei Sekunden Countdown beginnt das Duell. Nach zehn Minuten endet es automatisch. Ein Disconnect zählt als Aufgabe. Vor dem Duell vorhandene Gegenstände, Position, Leben und XP werden wiederhergestellt. Die temporären Kits bleiben in der Arena.
+![Highlands, Zenith und Ember](images/extra-maps.svg)
 
-Das native Rust-Plugin ist in der mitgelieferten Konfiguration aktiviert. Ohne `[practice]` mit `enabled = true` bleibt es deaktiviert. Zum Umschalten neu starten. Die Namen `practice0` bis `practice2` sind bei aktivem Plugin reserviert. Laufende Duelle vor einem Reload abschließen. Das ältere Wasm-Beispiel `duel.wat.example` bitte deaktiviert lassen.
+Öffne mit dem Netherstern oder `/obsidian menu` das Menü. Belegte Hotbar-Plätze bleiben erhalten. Mit `/obsidian editor classic` kannst du zwei Plätze tauschen und speichern. Die drei NPCs öffnen Menü, Rangliste und Profil.
+
+- `/obsidian ranked classic` und `/obsidian unranked classic` nutzen getrennte Warteschlangen. Nur Ranked-1v1 verändert die Elo pro Kit ab 1000 Punkten.
+- Mit `/obsidian vote Ember` stimmst du vor der Paarung ab. BuildUHC startet ohne Stimme auf Highlands, Combo und NoDebuff auf Zenith oder Ember.
+- `/obsidian party invite Alex` und `/obsidian party accept` bilden eine Gruppe. Der Leiter startet mit `/obsidian party split classic`, `/obsidian party ffa combo` oder `/obsidian party 2v2 nodebuff`.
+- Mit `/obsidian hide` blendest du Spieler in der Lobby aus. `/obsidian spectate Alex` und `/obsidian leave` starten und beenden das Zuschauen.
+- `/obsidian profile`, `/obsidian history` und `/obsidian top classic` zeigen Statistik, letzte Duelle und Rangliste. Mehr als zwei Teilnehmer werden nicht individuell gewertet. `/obsidian rematch` fordert den letzten Gegner ohne Elo-Einsatz heraus.
+- Operatoren abonnieren mit `/obsidian alerts` Hinweise. Diese lösen keine automatischen Strafen aus.
+
+Bis zu 32 Matches erhalten eigene temporäre Arenen. Nach drei Sekunden Countdown beginnt das Duell. Nach zehn Minuten endet es automatisch. Ein Disconnect zählt als Aufgabe. Vor dem Duell vorhandene Gegenstände, Position, Leben und XP werden wiederhergestellt. Die temporären Kits bleiben in der Arena.
+
+Das native Rust-Plugin ist in der mitgelieferten Konfiguration aktiviert. Ohne `[practice]` mit `enabled = true` bleibt es deaktiviert. Zum Umschalten neu starten. Die Namen `practice0` bis `practice31` sind bei aktivem Plugin reserviert. Laufende Duelle vor einem Reload abschließen. Das ältere Wasm-Beispiel `duel.wat.example` bitte deaktiviert lassen.
 
 ## Im Spiel
 
@@ -138,6 +149,7 @@ node tools/container-test.mjs target/debug/obsidian.exe
 node tools/automation-test.mjs target/debug/obsidian.exe
 node tools/practice-test.mjs target/debug/obsidian.exe
 node tools/lobby-test.mjs target/debug/obsidian.exe
+node tools/social-test.mjs target/debug/obsidian.exe
 node tools/verify-server.mjs target/debug/obsidian.exe 10 45
 node tools/persistence-test.mjs target/debug/obsidian.exe
 node tools/velocity-test.mjs target/debug/obsidian.exe
@@ -145,3 +157,7 @@ node tools/online-test.mjs target/debug/obsidian.exe
 # Optional mit eigener Velocity-JAR und passendem Java
 node tools/proxy-test.mjs target/debug/obsidian.exe "C:\Pfad\velocity.jar"
 ```
+
+## Sicherungen
+
+Die Konsole erstellt mit `obsidian backup` einen Snapshot. Auch beim regulären Stoppen wird gesichert. Die letzten sieben Sicherungen enthalten die Welt, Konfiguration, Zugriffsregeln und bei aktivem Practice die SQLite-Datenbank. Kopien zusätzlich extern aufbewahren. Mit `node tools/restore.mjs --help` die Prüfung und Wiederherstellung in einen neuen Ordner aufrufen. Server und Plugins separat in passender Version ergänzen.

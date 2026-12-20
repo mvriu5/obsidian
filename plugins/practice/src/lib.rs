@@ -3,6 +3,7 @@
 pub mod kits;
 pub mod lobby;
 pub mod maps;
+mod party;
 use std::collections::{BTreeMap, VecDeque};
 
 const SECOND: u64 = 20;
@@ -10,7 +11,14 @@ const INVITE: u64 = 30 * SECOND;
 const COUNTDOWN: u64 = 3 * SECOND;
 const LIMIT: u64 = 10 * 60 * SECOND;
 const KITS: &str = "classic | nodebuff | combo | builduhc";
-pub const MAPS: [&str; 3] = ["Citadel", "Oasis", "Glacier"];
+pub const MAPS: [&str; 6] = [
+    "Citadel",
+    "Oasis",
+    "Glacier",
+    "Highlands",
+    "Zenith",
+    "Ember",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kit {
@@ -20,7 +28,7 @@ pub enum Kit {
     BuildUhc,
 }
 impl Kit {
-    const ALL: [Self; 4] = [Self::Classic, Self::NoDebuff, Self::Combo, Self::BuildUhc];
+    pub const ALL: [Self; 4] = [Self::Classic, Self::NoDebuff, Self::Combo, Self::BuildUhc];
     pub fn name(self) -> &'static str {
         match self {
             Self::Classic => "classic",
@@ -29,7 +37,7 @@ impl Kit {
             Self::BuildUhc => "builduhc",
         }
     }
-    fn parse(name: &str) -> Option<Self> {
+    pub fn parse(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|k| k.name().eq_ignore_ascii_case(name))
@@ -38,38 +46,75 @@ impl Kit {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Message(i32, String),
+
     Start {
-        players: [i32; 2],
+        players: Vec<i32>,
         arena: usize,
         kit: Kit,
+        map: usize,
+        ranked: bool,
     },
     End {
-        players: [i32; 2],
+        players: Vec<i32>,
         arena: usize,
+        winner: Option<i32>,
+        kit: Kit,
+        ranked: bool,
     },
+    Eliminated(i32),
 }
 use Action::{End, Message, Start};
-
 struct Challenge {
     from: i32,
     to: i32,
     kit: Kit,
     expires: u64,
 }
-struct Duel {
+struct Entry {
+    players: Vec<i32>,
     kit: Kit,
-    players: [i32; 2],
+    ranked: bool,
+}
+struct Duel {
+    players: Vec<i32>,
+    alive: Vec<i32>,
+    kit: Kit,
+    ranked: bool,
+    map: usize,
+    teams: bool,
     start: u64,
     seconds: u64,
+}
+impl Duel {
+    fn side(&self, p: i32) -> usize {
+        let i = self
+            .players
+            .iter()
+            .position(|v| *v == p)
+            .expect("duel participant");
+        if self.teams { i % 2 } else { i }
+    }
+    fn end(&self, arena: usize, winner: Option<i32>) -> Action {
+        End {
+            players: self.players.clone(),
+            arena,
+            winner,
+            kit: self.kit,
+            ranked: self.ranked,
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Practice {
     names: BTreeMap<i32, String>,
-    waiting: VecDeque<(i32, Kit)>,
+    waiting: VecDeque<Entry>,
     invites: Vec<Challenge>,
-    arenas: [Option<Duel>; MAPS.len()],
-    next: usize,
+    arenas: Vec<Option<Duel>>,
+    votes: BTreeMap<i32, usize>,
+    last: BTreeMap<i32, (i32, Kit)>,
+    parties: BTreeMap<i32, Vec<i32>>,
+    requests: BTreeMap<i32, (i32, u64)>,
 }
 
 impl Practice {
@@ -78,28 +123,69 @@ impl Practice {
             .iter()
             .position(|slot| slot.as_ref().is_some_and(|m| m.players.contains(&id)))
     }
+    pub fn map(&self, id: i32) -> Option<usize> {
+        Some(self.arenas[self.arena(id)?].as_ref()?.map)
+    }
+    pub fn counts(&self, kit: Kit, ranked: bool) -> (usize, usize) {
+        (
+            self.waiting
+                .iter()
+                .filter(|e| e.kit == kit && e.ranked == ranked)
+                .map(|e| e.players.len())
+                .sum(),
+            self.arenas
+                .iter()
+                .flatten()
+                .filter(|m| m.kit == kit && m.ranked == ranked)
+                .map(|m| m.alive.len())
+                .sum(),
+        )
+    }
+    pub fn challenge_from(&self, id: i32) -> Option<i32> {
+        self.invites
+            .iter()
+            .rev()
+            .find(|c| c.to == id)
+            .map(|c| c.from)
+    }
     pub fn building(&self, id: i32) -> bool {
         self.arenas
             .iter()
             .flatten()
-            .any(|m| m.kit == Kit::BuildUhc && m.seconds == 0 && m.players.contains(&id))
+            .any(|m| m.kit == Kit::BuildUhc && m.seconds == 0 && m.alive.contains(&id))
     }
     pub fn fighting(&self, id: i32) -> bool {
         self.arenas
             .iter()
             .flatten()
-            .any(|m| m.seconds == 0 && m.players.contains(&id))
+            .any(|m| m.seconds == 0 && m.alive.contains(&id))
+    }
+    pub fn can_hit(&self, a: i32, b: i32) -> bool {
+        self.arenas.iter().flatten().any(|m| {
+            m.seconds == 0 && m.alive.contains(&a) && m.alive.contains(&b) && m.side(a) != m.side(b)
+        })
     }
     fn free(&self) -> Option<usize> {
-        (0..MAPS.len())
-            .map(|i| (self.next + i) % MAPS.len())
-            .find(|&i| self.arenas[i].is_none())
+        self.arenas
+            .iter()
+            .position(Option::is_none)
+            .or_else(|| (self.arenas.len() < 32).then_some(self.arenas.len()))
     }
-    fn queued(&self, id: i32) -> bool {
-        self.waiting.iter().any(|p| p.0 == id)
+    pub fn queued(&self, id: i32) -> bool {
+        self.waiting.iter().any(|e| e.players.contains(&id))
     }
     fn clear(&mut self, id: i32, out: &mut Vec<Action>) {
-        self.waiting.retain(|p| p.0 != id);
+        self.waiting.retain(|e| {
+            if !e.players.contains(&id) {
+                return true;
+            }
+            for &other in &e.players {
+                if other != id {
+                    out.push(Message(other, "Team-Warteschlange verlassen.".into()))
+                }
+            }
+            false
+        });
         self.invites.retain(|c| {
             if c.from == id || c.to == id {
                 let other = if c.from == id { c.to } else { c.from };
@@ -114,6 +200,7 @@ impl Practice {
         });
     }
     fn expire(&mut self, now: u64, out: &mut Vec<Action>) {
+        self.requests.retain(|_, (_, expires)| now < *expires);
         self.invites.retain(|c| {
             if now < c.expires {
                 return true;
@@ -124,52 +211,91 @@ impl Practice {
             false
         });
     }
-    fn start(
-        &mut self,
-        arena: usize,
-        players: [i32; 2],
-        kit: Kit,
-        now: u64,
-        out: &mut Vec<Action>,
-    ) {
-        for id in players {
-            self.clear(id, out)
+
+    fn choose(&mut self, players: &[i32], kit: Kit) -> usize {
+        use std::hash::{BuildHasher, RandomState};
+        let mut tally = [0; MAPS.len()];
+        for p in players {
+            if let Some(i) = self.votes.remove(p) {
+                tally[i] += 1
+            }
         }
-        self.next = (arena + 1) % MAPS.len();
-        self.arenas[arena] = Some(Duel {
-            kit,
+        let most = *tally.iter().max().unwrap();
+        let candidates: Vec<_> = if most > 0 {
+            (0..MAPS.len()).filter(|&i| tally[i] == most).collect()
+        } else {
+            match kit {
+                Kit::BuildUhc => vec![3],
+                Kit::Classic => vec![0, 1, 2],
+                Kit::Combo | Kit::NoDebuff => vec![4, 5],
+            }
+        };
+        candidates[RandomState::new().hash_one(players) as usize % candidates.len()]
+    }
+    fn start(&mut self, arena: usize, entry: Entry, teams: bool, now: u64, out: &mut Vec<Action>) {
+        let Entry {
             players,
+            kit,
+            ranked,
+        } = entry;
+        for &id in &players {
+            self.clear(id, out);
+            self.last.retain(|&p, (other, _)| p != id && *other != id);
+        }
+        let map = self.choose(&players, kit);
+        if arena == self.arenas.len() {
+            self.arenas.push(None)
+        }
+        self.arenas[arena] = Some(Duel {
+            players: players.clone(),
+            alive: players.clone(),
+            kit,
+            ranked,
+            map,
+            teams,
             start: now.saturating_add(COUNTDOWN),
             seconds: 3,
         });
         out.push(Start {
-            players,
+            players: players.clone(),
             arena,
             kit,
+            map,
+            ranked,
         });
-        for (i, p) in players.into_iter().enumerate() {
+        for (i, &id) in players.iter().enumerate() {
+            let mode = if players.len() == 2 {
+                format!("gegen {}", self.names[&players[1 - i]])
+            } else if teams {
+                format!("Team {}", i % 2 + 1)
+            } else {
+                "FFA".into()
+            };
             out.push(Message(
-                p,
-                format!(
-                    "{} gegen {} auf {}. Start in 3...",
-                    kit.name(),
-                    self.names[&players[1 - i]],
-                    MAPS[arena]
-                ),
+                id,
+                format!("{} {mode} auf {}. Start in 3...", kit.name(), MAPS[map]),
             ));
         }
     }
     fn pair(&mut self, now: u64, out: &mut Vec<Action>) {
-        // The earliest completed pair wins a free arena. An unmatched kit
-        // never blocks the front of another kit's queue.
         while let Some(arena) = self.free() {
-            let mut first = [None; Kit::ALL.len()];
-            let pair = self.waiting.iter().find_map(|&(id, kit)| {
-                let slot = &mut first[kit as usize];
-                slot.replace(id).map(|p| ([p, id], kit))
+            let mut first = [None; 16];
+            let matched = self.waiting.iter().enumerate().find_map(|(i, e)| {
+                let key = e.kit as usize
+                    + 4 * usize::from(e.ranked)
+                    + 8 * usize::from(e.players.len() == 2);
+                first[key].replace(i).map(|j| (j, i))
             });
-            let Some((players, kit)) = pair else { break };
-            self.start(arena, players, kit, now, out);
+            let Some((a, b)) = matched else { break };
+            let right = self.waiting.remove(b).unwrap();
+            let mut left = self.waiting.remove(a).unwrap();
+            left.players = left
+                .players
+                .into_iter()
+                .zip(right.players)
+                .flat_map(|(a, b)| [a, b])
+                .collect();
+            self.start(arena, left, true, now, out);
         }
     }
     pub fn command(
@@ -186,14 +312,37 @@ impl Practice {
         }
         // A command can arrive before the host's disconnect notification.
         // Match only the connections in the current availability snapshot.
-        self.waiting
-            .retain(|(id, _)| players.iter().any(|p| p.0 == *id));
+        self.waiting.retain(|e| {
+            e.players
+                .iter()
+                .all(|id| players.iter().any(|p| p.0 == *id))
+        });
         self.names.extend(players.iter().cloned());
         let normalized = line.to_ascii_lowercase();
-        let words: Vec<_> = normalized.split_whitespace().collect();
+        let mut words: Vec<_> = normalized.split_whitespace().collect();
         let reply = |msg: &str| Message(actor, msg.into());
+        let ranked = words.contains(&"ranked");
+        if let Some(first @ ("ranked" | "unranked" | "queue")) = words.first().copied() {
+            if first != "queue" {
+                words[0] = "queue";
+            } else if words.len() >= 2 && matches!(words[1], "ranked" | "unranked") {
+                words.remove(1);
+            } else if words.len() == 3 && matches!(words[2], "ranked" | "unranked") {
+                words.pop();
+            }
+        }
+        let opponent;
+        if words == ["rematch"] && self.arena(actor).is_none() {
+            let Some(&(other, kit)) = self.last.get(&actor) else {
+                out.push(reply("Kein Rückkampf verfügbar."));
+                return out;
+            };
+            opponent = self.names[&other].clone();
+            words = vec!["duel", &opponent, kit.name()];
+        }
         match words.as_slice() {
             ["practice"] | ["practice", "help"] => {
+                out.push(reply("/obsidian ranked [kit] | /obsidian party | /obsidian vote <Karte> | /obsidian rematch"));
                 out.push(reply(
                     "/obsidian queue [kit] | /obsidian duel <Name> [kit] | /obsidian kits",
                 ));
@@ -224,6 +373,16 @@ impl Practice {
             _ if self.arena(actor).is_some() => {
                 out.push(reply("Du spielst bereits. /obsidian leave zum Aufgeben."))
             }
+            ["vote", name] => {
+                if let Some(i) = MAPS.iter().position(|m| m.eq_ignore_ascii_case(name)) {
+                    self.votes.insert(actor, i);
+                    out.push(Message(actor, format!("Kartenwahl: {}", MAPS[i])));
+                } else {
+                    out.push(reply(&MAPS.join(" | ")))
+                }
+            }
+            ["vote"] => out.push(reply(&MAPS.join(" | "))),
+            ["party", sub @ ..] => self.party(actor, sub, players, now, &mut out),
             ["queue"] | ["queue", _] | ["duel", _] | ["duel", _, _] => {
                 let queue = words[0] == "queue";
                 let Some(kit) = Kit::parse(
@@ -239,8 +398,19 @@ impl Practice {
                     out.push(reply("Du wartest bereits. /obsidian leave zum Verlassen."));
                 } else if queue {
                     self.clear(actor, &mut out);
-                    self.waiting.push_back((actor, kit));
-                    out.push(Message(actor, format!("Warteschlange: {}", kit.name())));
+                    self.waiting.push_back(Entry {
+                        players: vec![actor],
+                        kit,
+                        ranked,
+                    });
+                    out.push(Message(
+                        actor,
+                        format!(
+                            "Warteschlange: {}{}",
+                            kit.name(),
+                            if ranked { " (ranked)" } else { "" }
+                        ),
+                    ));
                     self.pair(now, &mut out);
                 } else if let Some((to, name)) =
                     players.iter().find(|p| p.1.eq_ignore_ascii_case(words[1]))
@@ -291,7 +461,17 @@ impl Practice {
                         out.push(reply("Spieler nicht mehr verfuegbar."));
                     } else if let Some(arena) = self.free() {
                         let c = self.invites.remove(index);
-                        self.start(arena, [c.from, actor], c.kit, now, &mut out);
+                        self.start(
+                            arena,
+                            Entry {
+                                players: vec![c.from, actor],
+                                kit: c.kit,
+                                ranked: false,
+                            },
+                            true,
+                            now,
+                            &mut out,
+                        );
                     } else {
                         out.push(reply("Alle Arenen belegt. Bitte erneut versuchen."))
                     }
@@ -303,24 +483,24 @@ impl Practice {
         }
         out
     }
+
     pub fn tick(&mut self, now: u64) -> Vec<Action> {
         let mut out = vec![];
         self.expire(now, &mut out);
         for (arena, slot) in self.arenas.iter_mut().enumerate() {
             let Some(m) = slot else { continue };
-            let players = m.players;
             if now.saturating_sub(m.start) >= LIMIT {
-                *slot = None;
-                out.push(End { arena, players });
-                for p in players {
+                out.push(m.end(arena, None));
+                for &p in &m.players {
                     out.push(Message(p, "Zeitlimit erreicht. Unentschieden.".into()))
                 }
+                *slot = None;
                 continue;
             }
             let left = m.start.saturating_sub(now).div_ceil(SECOND);
             if left < m.seconds {
                 m.seconds = left;
-                for p in players {
+                for &p in &m.alive {
                     out.push(Message(
                         p,
                         if left == 0 {
@@ -338,42 +518,66 @@ impl Practice {
     fn finish(&mut self, id: i32, offline: bool) -> Vec<Action> {
         let mut out = vec![];
         self.clear(id, &mut out);
-        if let Some(arena) = self.arena(id) {
-            let players = self.arenas[arena].take().unwrap().players;
-            out.push(End { arena, players });
-            for p in players {
-                if p != id {
-                    out.push(Message(p, "Du hast gewonnen!".into()))
-                } else if !offline {
-                    out.push(Message(p, "Du hast verloren.".into()))
-                }
-            }
+        let Some(arena) = self.arena(id) else {
+            return out;
+        };
+        let m = self.arenas[arena].as_mut().unwrap();
+        if !m.alive.contains(&id) {
+            return out;
         }
+        m.alive.retain(|p| *p != id);
+        let winner = m.alive[0];
+        let team = m.side(winner);
+        if m.alive.iter().any(|&p| m.side(p) != team) {
+            if !offline {
+                out.push(Action::Eliminated(id));
+                out.push(Message(id, "Ausgeschieden. Du schaust jetzt zu.".into()));
+            }
+            return out;
+        }
+        out.push(m.end(arena, Some(winner)));
+        if !offline && let [a, b] = m.players[..] {
+            self.last.insert(a, (b, m.kit));
+            self.last.insert(b, (a, m.kit));
+        }
+        for &p in &m.players {
+            if offline && p == id {
+                continue;
+            }
+            out.push(Message(
+                p,
+                if m.side(p) == team {
+                    "Du hast gewonnen!".into()
+                } else {
+                    "Du hast verloren.".into()
+                },
+            ))
+        }
+        self.arenas[arena] = None;
         out
     }
     pub fn death(&mut self, id: i32) -> Vec<Action> {
         self.finish(id, false)
     }
     pub fn disconnect(&mut self, id: i32) -> Vec<Action> {
-        let out = self.finish(id, true);
+        let mut out = self.finish(id, true);
+        self.leave_party(id, &mut out);
         self.names.remove(&id);
+        self.votes.remove(&id);
+        self.last.retain(|&p, (other, _)| p != id && *other != id);
         out
     }
     pub fn reset(&mut self) -> Vec<Action> {
-        let mut out = vec![];
-        for (arena, slot) in self.arenas.iter().enumerate() {
-            if let Some(m) = slot {
-                out.push(End {
-                    arena,
-                    players: m.players,
-                });
-            }
-        }
+        let out = self
+            .arenas
+            .iter()
+            .enumerate()
+            .filter_map(|(arena, slot)| Some(slot.as_ref()?.end(arena, None)))
+            .collect();
         *self = Self::default();
         out
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,10 +619,14 @@ mod tests {
         p.tick(60);
         assert!(p.fighting(4));
         assert!(p.tick(60).is_empty());
-        assert!(p.death(1).contains(&End {
-            players: [1, 4],
-            arena: 1
-        }));
+        assert!(matches!(
+            p.death(1).first(),
+            Some(End {
+                arena: 1,
+                winner: Some(4),
+                ..
+            })
+        ));
         assert_eq!(p.arena(4), None);
         assert!(p.death(4).is_empty());
         assert!(p.fighting(3));
@@ -428,21 +636,16 @@ mod tests {
     #[test]
     fn full_pool_reuses_freed_arena_in_order() {
         let mut p = Practice::default();
-        for id in 1..=9 {
-            cmd(&mut p, id, "queue");
+        let players: Vec<_> = (1..=66).map(|p| (p, p.to_string())).collect();
+        for id in 1..=66 {
+            p.command(id, "queue", &players, 0);
         }
-        assert_eq!(p.arena(7), None);
-        assert!(p.disconnect(3).contains(&End {
-            players: [3, 4],
-            arena: 1
-        }));
-        assert!(p.tick(1).contains(&Start {
-            players: [7, 8],
-            arena: 1,
-            kit: Kit::Classic
-        }));
-        assert_eq!(p.arena(9), None);
-        assert_eq!(p.reset().len(), 3);
+        assert!(p.queued(65));
+        assert_eq!(p.arena(64), Some(31));
+        p.disconnect(3);
+        assert!(matches!(p.tick(1).first(), Some(Start { arena: 1, .. })));
+        assert_eq!(p.arena(66), Some(1));
+        assert_eq!(p.reset().len(), 32);
         assert!(p.tick(100).is_empty());
     }
     #[test]
@@ -457,16 +660,23 @@ mod tests {
         cmd(&mut p, 2, "accept");
         assert_eq!(p.arena(2), None);
         cmd(&mut p, 2, "deny p3");
-        assert!(cmd(&mut p, 2, "accept").contains(&Start {
-            players: [1, 2],
-            arena: 0,
-            kit: Kit::NoDebuff
-        }));
+        assert!(matches!(
+            cmd(&mut p, 2, "accept").first(),
+            Some(Start {
+                arena: 0,
+                kit: Kit::NoDebuff,
+                ..
+            })
+        ));
         assert!(p.invites.is_empty());
-        assert!(cmd(&mut p, 2, "leave").contains(&End {
-            players: [1, 2],
-            arena: 0
-        }));
+        assert!(matches!(
+            cmd(&mut p, 2, "leave").first(),
+            Some(End {
+                arena: 0,
+                winner: Some(1),
+                ..
+            })
+        ));
         cmd(&mut p, 2, "accept p1");
         assert_eq!(p.arena(2), None);
     }
@@ -496,5 +706,64 @@ mod tests {
         cmd(&mut p, 2, "leave");
         cmd(&mut p, 3, "queue");
         assert_eq!(p.arena(3), None);
+    }
+
+    #[test]
+    fn ranked_and_vote_and_unranked_rematch() {
+        let mut p = Practice::default();
+        cmd(&mut p, 1, "ranked classic");
+        cmd(&mut p, 2, "queue classic");
+        assert_eq!(p.counts(Kit::Classic, true), (1, 0));
+        cmd(&mut p, 1, "vote Ember");
+        cmd(&mut p, 3, "queue classic ranked");
+        assert_eq!(p.map(3), Some(5));
+        assert_eq!(p.counts(Kit::Classic, true), (0, 2));
+        p.death(1);
+        cmd(&mut p, 1, "rematch");
+        assert_eq!(p.challenge_from(3), Some(1));
+        cmd(&mut p, 3, "accept");
+        assert_eq!(p.counts(Kit::Classic, false), (1, 2));
+    }
+    fn add(p: &mut Practice, from: i32, to: i32) {
+        cmd(p, from, &format!("party invite P{to}"));
+        cmd(p, to, "party accept");
+    }
+    #[test]
+    fn two_parties_match_and_eliminated_players_wait() {
+        let mut p = Practice::default();
+        add(&mut p, 1, 2);
+        add(&mut p, 3, 4);
+        cmd(&mut p, 1, "party 2v2");
+        cmd(&mut p, 3, "party 2v2");
+        assert!(!p.can_hit(1, 3));
+        p.tick(60);
+        assert!(p.can_hit(1, 3));
+        assert!(!p.can_hit(1, 2));
+        assert!(p.death(2).contains(&Action::Eliminated(2)));
+        assert!(!p.can_hit(2, 3));
+        assert!(!p.fighting(2));
+        assert_eq!(p.arena(2), Some(0));
+        assert!(matches!(
+            p.disconnect(1).first(),
+            Some(End {
+                winner: Some(3),
+                ..
+            })
+        ));
+        assert_eq!(p.parties[&2], vec![2]);
+    }
+    #[test]
+    fn ffa_has_no_team_protection() {
+        let mut p = Practice::default();
+        add(&mut p, 1, 2);
+        add(&mut p, 1, 3);
+        cmd(&mut p, 1, "party ffa builduhc");
+        p.tick(60);
+        assert_eq!(p.map(1), Some(3));
+        assert!(p.can_hit(1, 3));
+        p.death(1);
+        assert!(p.fighting(3));
+        p.death(2);
+        assert!(!p.fighting(3));
     }
 }

@@ -1,0 +1,69 @@
+# Lokaler Lasttest für Obsidian
+
+`tools/load-test.mjs` startet die angegebene Server-EXE in einem frischen temporären Verzeichnis auf einem freien Port von `127.0.0.1`. Jeder Lauf nutzt seine eigene Welt, eigene Spielerdaten und eine eigene Konfiguration. Der Test verbindet lokale Java-Protokollclients über TCP und entfernt das Testverzeichnis nach dem Herunterfahren. Er benötigt Node.js 20 oder neuer und unter Windows die mitgelieferte Windows PowerShell. Ein Minecraft-Konto ist für diesen isolierten Offline-Test entbehrlich.
+
+## Erster Durchlauf
+
+Im Projektordner in PowerShell ausführen und den EXE-Pfad dem lokalen Build anpassen.
+
+```powershell
+$exe = '.\target\release\obsidian.exe'
+node tools/load-test.mjs $exe --clients 10 --seconds 15
+node tools/load-test.mjs $exe --clients 10 --seconds 15 --lobby
+```
+
+Der Prozess schreibt Fortschritt und Serverwerte nach stderr, ein JSON-Ergebnis nach stdout. Ein Exitcode ungleich null kennzeichnet unter anderem abgebrochene Verbindungen, fehlende Bewegungsmessungen oder einen fehlerhaften Shutdown. Mit Strg+C lässt sich der Lauf abbrechen. Die Aufräumphase kann einige Sekunden dauern.
+
+| Option | Standard | Bedeutung |
+|---|---:|---|
+| Erster Positionsparameter | `obsidian.exe` | Serverdatei relativ zum aktuellen Ordner oder absolut |
+| `--clients` | 10 | 2 bis 512 lokale Sitzungen |
+| `--seconds` | 30 | 1 bis 86400 Sekunden Messzeit nach dem Verbindungsaufbau |
+| `--hz` | 2 | 1 bis 20 Bewegungsupdates pro Client und Sekunde |
+| `--stagger-ms` | 100 | 10 bis 10000 ms Mindestabstand der Login-Starts |
+| `--lobby` | aus | Aktiviert Practice und prüft den Spawn in der Lobby |
+
+Der nächste Login beginnt frühestens nach dem vorherigen Weltbeitritt. Bei 500 Clients kann allein der Aufbau mehrere Minuten dauern. Der Server meldet seine ersten TPS nach fünf Sekunden. Deshalb dauert der Vorlauf mindestens rund 5,2 Sekunden. Die Sichtweite ist auf drei Chunks und die Kompressionsschwelle auf 256 Bytes festgelegt.
+
+## Stufenweise messen
+
+Größere Stufen nur auf einem geeigneten Testrechner ausführen. Die Anzahl zugestellter Bewegungen wächst in einer gemeinsamen Welt annähernd quadratisch. Vor jeder Erhöhung die Werte des vorherigen Laufs prüfen. Die folgende PowerShell-Funktion nimmt die gewünschte Stufe explizit entgegen und schreibt pro Lauf eine eigene Datei.
+
+```powershell
+function Measure-ObsidianLoad {
+    param([ValidateSet(10,50,100,250,500)][int]$Clients = 10, [int]$Seconds = 120)
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $report = "load-$Clients-$stamp.json"
+    node tools/load-test.mjs $exe --clients $Clients --seconds $Seconds --hz 2 --stagger-ms 100 |
+        Set-Content -Encoding utf8 -Path $report
+    if ($LASTEXITCODE -ne 0) { throw "Lasttest fehlgeschlagen. Siehe $report" }
+    Get-Content -Raw -Path $report | ConvertFrom-Json |
+        Select-Object clients,actualHz,meanTps,meanMspt,latencyMs,disconnects,cpuPercentOneCore,workingSetMiB
+}
+Measure-ObsidianLoad -Clients 10
+```
+
+Für einen einstündigen Dauertest bei gleicher Last `Measure-ObsidianLoad -Clients 10 -Seconds 3600` verwenden. Für Vergleiche denselben Release-Build, dieselbe Hardware und dieselben Parameter wählen. Mindestens drei Wiederholungen pro Stufe helfen, Ausreißer einzuordnen. Die verfügbaren Laststufen sind keine Zusage über die erreichbare Spielerzahl.
+
+## Messwerte lesen
+
+* **Erreichte Last** – `joined`, `rampMs`, `sent`, `actualHz` und `stalls` zeigen, ob die geplante Last zustande kam. Die Clients bewegen sich um wenige Zentimeter um den Spawn und ändern ihre Blickrichtung. Der Treiber verteilt die Sendetermine und überspringt verpasste Termine. Bei mehr als 64 KiB ausstehenden Schreibdaten überspringt er das Update und zählt einen Stau.
+* **Weiterleitung** – `received` zählt zugestellte relative Bewegungs- und Rotationspakete aller Clients. `latencyMs` misst pro Sender die Zeit vom Absenden bis zum passenden Paket beim jeweils nächsten Client im Ring. Entity-ID und kodierte Blickwinkel ordnen die Messpunkte zu. Das umfasst TCP, Server und Node-Ereignisschleife. Die Messung enthält weder Rendering noch Internetlaufzeiten.
+* **Verteilung** – `p50`, `p95` und `p99` beruhen auf einem Histogramm mit 0,1 ms Auflösung bis 6000 ms. Größere Latenzen landen in der letzten Klasse. `max` zeigt den höchsten beobachteten Einzelwert. Pro Sender bleiben bis zu 256 ausstehende Messungen im Speicher. `unmatched` zählt nach 250 ms Nachlauf unbestätigte Updates. Auch Korrekturen und verspätete Verarbeitung können diesen Wert erhöhen.
+* **Server** – `stats` enthält die Konsolenwerte ungefähr alle fünf Sekunden und am Ende. `meanTps` und `meanMspt` mitteln die Stichproben. TPS und MSPT beziehen sich jeweils auf das letzte abgeschlossene Serverfenster. Kurze Tests können daher noch Aufbauzeit enthalten. `disconnects`, `failures` und `corrections` auf Auffälligkeiten prüfen.
+* **Ressourcen** – `cpuPercentOneCore` misst die CPU-Zeit des Serverprozesses zwischen erster und letzter Messung. 100 Prozent entsprechen einem voll belegten logischen Kern. `workingSetMiB` zeigt Anfang, Ende und höchsten gemessenen Arbeitsspeicherwert. Kurze Spitzen zwischen Messpunkten können fehlen. Die Clients laufen im separaten Node-Prozess auf derselben Maschine. Ein hoher Wert für `driverLoopP99Ms` oder zu niedriges `actualHz` kann auf Überlastung des Testtreibers hinweisen.
+
+Das Szenario misst viele Spieler im selben Sichtbereich. Kämpfe, Weltwechsel, Erkundung neuer Chunks und die Mojang-Anmeldung sind eigene Lastprofile.
+
+## Lokaler Kurztest während der Entwicklung von 0.16
+
+Windows, Debug-Build, 16 logische Kerne, Lobby, Sichtweite 3 und zwei Drehungen pro Sekunde. Nach dem sukzessiven Login lief jede Messung sechs Sekunden. Andere Tests liefen zeitweise auf demselben Rechner. Die Stichproben liegen vor der letzten Optimierung der Tab-Liste.
+
+| Clients | TPS | MSPT | Weiterleitung p95 |
+| ---: | ---: | ---: | ---: |
+| 50 | 20,16 | 2,81 | 1,8 ms |
+| 100 | 19,98 | 5,54 | 3,8 ms |
+| 250 | 19,39 | 34,45 | 157,3 ms |
+| 500 | – | – | – |
+
+Alle 500 Logins gelangen. Die Konsolenstatistik kam beim größten Durchlauf nicht innerhalb des Testzeitlimits an. Dieser Durchlauf ist fehlgeschlagen. Für die Kapazitätsplanung längere Messungen im Release-Build mit realistischen Bewegungsraten und parallelen Duellen durchführen.

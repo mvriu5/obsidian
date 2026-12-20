@@ -1,13 +1,23 @@
+#[path = "backups.rs"]
+mod backups;
 #[path = "containers.rs"]
 mod containers;
 #[path = "control.rs"]
 mod control;
 #[path = "features.rs"]
 mod features;
+#[path = "hud.rs"]
+mod hud;
 #[path = "practice.rs"]
 mod practice;
+#[path = "practice_ui.rs"]
+mod practice_ui;
+#[path = "ratings.rs"]
+mod ratings;
 #[path = "storage.rs"]
 mod storage;
+#[path = "watch.rs"]
+mod watch;
 use crate::ui;
 pub use features::startup;
 #[path = "items.rs"]
@@ -44,6 +54,12 @@ pub enum Event {
     Command(String),
 }
 struct Player {
+    watch: watch::Watch,
+    hud: hud::Hud,
+    panel: practice_ui::Panel,
+    spectating: bool,
+    hidden: bool,
+    verified: bool,
     before_match: Option<Box<Player>>,
     admin: bool,
     local_owner: bool,
@@ -101,9 +117,26 @@ fn message(kind: i32, s: &str) -> Packet {
     (kind, b)
 }
 impl Player {
+    fn key(&self) -> String {
+        let key = u128::from_be_bytes(self.uuid);
+        if self.verified {
+            format!("online-{key:032x}")
+        } else {
+            format!("local-{key:032x}-{}", self.name.to_ascii_lowercase())
+        }
+    }
+    fn sees(&self, other: &Player) -> bool {
+        self.world == other.world && !other.spectating && !(self.hidden && self.world == "lobby")
+    }
     fn new(id: i32, uuid: [u8; 16], name: String, out: SyncSender<Packet>, home: [f64; 3]) -> Self {
         Self {
             before_match: None,
+            watch: Default::default(),
+            hud: Default::default(),
+            panel: Default::default(),
+            spectating: false,
+            hidden: false,
+            verified: false,
             admin: false,
             local_owner: false,
             debug: false,
@@ -156,6 +189,7 @@ impl Player {
         self.emit(ui::chat(txt))
     }
     fn impulse(&mut self, v: [f64; 3], now: u64) {
+        self.watch.impulse(v, now);
         self.physics.impulse(v, now);
         self.emit(p::velocity(self.id, v))
     }
@@ -190,6 +224,7 @@ impl Player {
         self.trade = None;
         self.ticket += 1;
         self.pending = true;
+        self.watch.reset_motion();
         self.physics = Default::default();
         self.pos = pos;
         self.velocity = [0.; 3];
@@ -208,13 +243,15 @@ impl Player {
         self.emit(self.vitals());
     }
     fn broadcast(&self, others: &mut [Player], packets: Vec<Packet>) {
-        for b in others.iter_mut().filter(|b| b.world == self.world) {
-            b.batch(packets.clone())
+        for b in others.iter_mut().filter(|b| b.sees(self)) {
+            for packet in &packets {
+                b.emit(packet.clone());
+            }
         }
     }
     fn attack(&mut self, others: &mut [Player], target: i32, now: u64, rt: &mut Runtime) {
         let (pvp, reach, c) = rt.rules(&self.world);
-        if (self.before_match.is_some() && !rt.practice.fighting(self.id))
+        if (self.before_match.is_some() && !rt.practice.can_hit(self.id, target))
             || !pvp
             || !self.ready
             || self.pending
@@ -228,7 +265,13 @@ impl Player {
             return;
         }
         let Some(b) = others.iter_mut().find(|b| {
-            b.id == target && b.world == self.world && b.ready && !b.pending && !b.dead && !b.closed
+            b.id == target
+                && self.sees(b)
+                && b.sees(self)
+                && b.ready
+                && !b.pending
+                && !b.dead
+                && !b.closed
         }) else {
             return;
         };
@@ -247,6 +290,16 @@ impl Player {
         ) {
             Ok(hit) => hit,
             Err(reason) => {
+                if matches!(reason, physics::Miss::Reach | physics::Miss::Aim) {
+                    let gap = (self.pos[0] - b.pos[0]).hypot(self.pos[2] - b.pos[2]);
+                    self.watch.hit(
+                        (gap - 0.43).max(0.),
+                        reach,
+                        !matches!(reason, physics::Miss::Aim),
+                        now,
+                        self.latency,
+                    );
+                }
                 if self.debug {
                     self.chat(&format!(
                         "Miss | {reason} | max {reach:.2} | ping {} ms",
@@ -256,6 +309,7 @@ impl Player {
                 return;
             }
         };
+        self.watch.hit(distance, reach, true, now, self.latency);
         let dx = b.pos[0] - self.pos[0];
         let dz = b.pos[2] - self.pos[2];
         let crit = physics::can_crit(&rt.blocks, &self.world, self.pos, self.sneak)
@@ -283,6 +337,7 @@ impl Player {
         let before = b.hp;
         let shield_broke = blocked && b.damage_shield(applied);
         b.mitigate(applied);
+        practice::hit(rt, self.id, before - b.hp);
         b.items.ignite(now, weapon.fire_aspect);
         let mut broken = false;
         if weapon.item.is_sword() || weapon.item.is_pickaxe() {
@@ -403,6 +458,9 @@ impl Player {
             || self.container_input(others, kind, &body, rt)?
             || self.item_input(others, kind, &body, now, rt)?
         {
+            if rt.cfg.lobby() && self.world == "lobby" && matches!(kind, 18 | 19 | 41 | 66 | 67) {
+                practice_ui::refresh(self, rt);
+            }
             return Ok(());
         }
         let mut r = body.as_slice();
@@ -501,6 +559,12 @@ impl Player {
                             return Err(invalid());
                         }
                     }
+                    self.watch.context(
+                        self.items.speed(),
+                        !physics::can_crit(&rt.blocks, &self.world, self.pos, self.sneak),
+                    );
+                    self.watch
+                        .movement(self.pos, next, self.ground, now, self.latency);
                     // Rejected destinations must not consume a landing.
                     if rt.worlds.is_void(&self.world) && next[1] < -120. && self.pos[1] < -115. {
                         self.die("Fell into the void");
@@ -509,7 +573,7 @@ impl Player {
                     if (self.before_match.is_some()
                         && !rt.practice.fighting(self.id)
                         && next != self.pos)
-                        || rt.practice.arena(self.id).is_some_and(|index| {
+                        || rt.practice.map(self.id).is_some_and(|index| {
                             !obsidian_practice::maps::interior(
                                 index,
                                 next[0].floor() as i32,
@@ -600,6 +664,9 @@ impl Runtime {
     }
 }
 struct Runtime {
+    ratings: Option<ratings::Ratings>,
+    matches: std::collections::BTreeMap<usize, practice::Round>,
+    chunk_cache: world::ColumnCache,
     practice: obsidian_practice::Practice,
     practice_time: u64,
     containers: containers::Store,
@@ -619,8 +686,12 @@ fn arrive(a: &mut Player, others: &mut [Player]) {
         if a.world != b.world {
             continue;
         }
-        b.batch(a.show());
-        a.batch(b.show());
+        if b.sees(a) {
+            b.batch(a.show());
+        }
+        if a.sees(b) {
+            a.batch(b.show());
+        }
     }
 }
 fn depart(a: &mut Player, others: &mut [Player]) {
@@ -672,6 +743,7 @@ fn add(
         .unwrap_or([8., 64., 8.]);
     let mut a = Player::new(id, uuid, name, out, rt.spawn_point("world", home));
     a.original_home = home;
+    a.verified = storage::verified(&rt.cfg);
     if rt.cfg.lobby() {
         a.world = "lobby".into();
         a.home = obsidian_practice::lobby::SPAWN;
@@ -722,6 +794,7 @@ fn add(
     a.batch(rt.projectiles.visible(&a.world));
     a.emit(crate::commands::tree(a.admin, &rt.commands(a.admin)));
     a.emit(visuals::speed(a.id, false, false));
+    practice_ui::refresh(&mut a, rt);
     arrive(&mut a, players);
     println!("+ {}", a.name);
     players.push(a)
@@ -751,6 +824,12 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
             Ok(s) => println!("{s}"),
             Err(e) => eprintln!("Rejected: {e}"),
         },
+        ["backup"] => println!(
+            "{:?}",
+            rt.persist(players)
+                .map_err(|e| e.to_string())
+                .and_then(|_| backups::create(rt.ratings.as_ref()))
+        ),
         ["performance"] => println!("{}", m.report()),
         ["plugins"] => println!("{:?}", rt.plugin_names()),
         ["version"] => println!("Obsidian {}", env!("CARGO_PKG_VERSION")),
@@ -778,6 +857,9 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
             }
         }
         ["worlds"] => println!("{}", rt.worlds.names().collect::<Vec<_>>().join(" ")),
+        ["create", name, ..] if storage::managed(&rt.cfg, name) => {
+            println!("World reserved by Practice")
+        }
         ["create", name, "void"] => {
             let ok = rt.worlds.create(name);
             if ok {
@@ -840,6 +922,8 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
                 let (a, rest) = players.split_first_mut().unwrap();
                 a.close_workbench(rt);
                 rt.blocks.cancel(a.id);
+                practice_ui::clear(a);
+                hud::clear(a);
                 depart(a, rest);
                 a.emit(rt.projectiles.hide(&a.world));
                 rt.events.extend(rt.projectiles.remove_owner(a.id));
@@ -850,6 +934,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
                 a.emit(ui::border(rt.worlds.radius(&a.world)));
 
                 a.batch(rt.projectiles.visible(&a.world));
+                practice_ui::refresh(a, rt);
                 arrive(a, rest);
                 println!("Moved {name} to {dest}")
             } else {
@@ -865,7 +950,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
                 a.closed = true
             }
         }
-        ["give" | "enchant", name, ..] => control::console_item(players, name, &args),
+        ["give" | "enchant", name, ..] => control::console_item(rt, players, name, &args),
         ["sword", name] => {
             if let Some(i) = players
                 .iter()
@@ -887,6 +972,9 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
 pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     world::set_view(cfg.view_distance);
     let mut rt = Runtime {
+        ratings: None,
+        matches: Default::default(),
+        chunk_cache: Default::default(),
         practice: Default::default(),
         practice_time: 0,
         containers: Default::default(),
@@ -963,6 +1051,35 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
                     let now = received.saturating_duration_since(start).as_millis() as u64;
                     m.queue_ms = m.queue_ms.max(received.elapsed().as_secs_f64() * 1000.);
                     if let Some(i) = players.iter().position(|a| a.id == id && !a.closed) {
+                        players[i].watch.packet(packet.0, now);
+                        if rt.cfg.lobby() && players[i].ready && players[i].world == "lobby" {
+                            let result =
+                                hud::interact(&mut players, i, &mut rt, packet.0, &packet.1)
+                                    .and_then(|handled| {
+                                        if handled {
+                                            Ok(true)
+                                        } else {
+                                            practice_ui::input(
+                                                &mut players,
+                                                i,
+                                                &mut rt,
+                                                packet.0,
+                                                &packet.1,
+                                            )
+                                        }
+                                    });
+                            match result {
+                                Ok(true) => continue,
+                                Err(_) => {
+                                    players[i].closed = true;
+                                    continue;
+                                }
+                                _ => (),
+                            }
+                        }
+                        if players[i].spectating && !matches!(packet.0, 0 | 9 | 28 | 44) {
+                            continue;
+                        }
                         players.swap(0, i);
                         let (a, rest) = players.split_first_mut().unwrap();
                         let (kind, size) = (packet.0, packet.1.len());
@@ -1021,10 +1138,16 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
             rt.plugins
                 .event(5, 0, 0, (start.elapsed().as_millis() / 50) as i32);
             features::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
+            if rt.cfg.practice.enabled {
+                hud::tick(&mut players, &rt);
+            }
+            watch::tick(&mut players, start.elapsed().as_millis() as u64);
             // Queue combat, corrections and UI before the tick's bulk terrain.
             // Connections waiting for initial terrain have not sent ready yet.
             for a in players.iter_mut().filter(|a| !a.closed) {
-                let frames = a.chunks.poll(&rt.blocks, &a.world, a.pos);
+                let frames = a
+                    .chunks
+                    .poll(&rt.blocks, &a.world, a.pos, &mut rt.chunk_cache);
                 a.batch(frames);
             }
             next += step;
@@ -1067,6 +1190,8 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     }
     if let Err(e) = rt.persist(&players) {
         eprintln!("Save failed: {e}")
+    } else if let Err(e) = backups::create(rt.ratings.as_ref()) {
+        eprintln!("Backup: {e}");
     }
     for a in &mut players {
         a.emit(message(33, "Server stopping"))

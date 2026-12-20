@@ -3,7 +3,40 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-pub const PRACTICE_WORLDS: [&str; 3] = ["practice0", "practice1", "practice2"];
+pub const PRACTICE_WORLDS: [&str; 32] = [
+    "practice0",
+    "practice1",
+    "practice2",
+    "practice3",
+    "practice4",
+    "practice5",
+    "practice6",
+    "practice7",
+    "practice8",
+    "practice9",
+    "practice10",
+    "practice11",
+    "practice12",
+    "practice13",
+    "practice14",
+    "practice15",
+    "practice16",
+    "practice17",
+    "practice18",
+    "practice19",
+    "practice20",
+    "practice21",
+    "practice22",
+    "practice23",
+    "practice24",
+    "practice25",
+    "practice26",
+    "practice27",
+    "practice28",
+    "practice29",
+    "practice30",
+    "practice31",
+];
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -160,7 +193,7 @@ impl Settings {
             return Err("Offline mode requires a loopback address".into());
         }
         if !(2..=12).contains(&cfg.view_distance)
-            || !(1..=64).contains(&n.max_players)
+            || !(1..=512).contains(&n.max_players)
             || !(-1..=65536).contains(&n.compression)
             || !(30..=2000).contains(&n.packets_per_second)
             || n.motd.len() > 256
@@ -176,12 +209,15 @@ impl Settings {
                         "World {name} is reserved while Practice is enabled"
                     ));
                 }
+            }
+            // Arenas are created by the match manager only while in use.
+            if cfg.lobby() {
                 cfg.instances.insert(
-                    name.into(),
+                    "lobby".into(),
                     Instance {
-                        void: name == "lobby",
-                        radius: if name == "lobby" { 80. } else { 48. },
-                        pvp: Some(name != "lobby"),
+                        void: true,
+                        radius: 80.,
+                        pvp: Some(false),
                         reach: None,
                         combat: None,
                     },
@@ -256,7 +292,7 @@ mod tests {
         assert_eq!(cfg.network.max_players, 16);
     }
     #[test]
-    fn practice_worlds_follow_config_and_repeated_population() {
+    fn practice_names_are_reserved_without_allocating_idle_worlds() {
         let cfg = Settings::parse("port=25565\n[combat]\n[practice]\nenabled=true").unwrap();
         assert!(cfg.practice.enabled);
         assert!(!cfg.lobby());
@@ -264,12 +300,16 @@ mod tests {
         let mut worlds = crate::world::Worlds::default();
         cfg.populate(&mut worlds).unwrap();
         cfg.populate(&mut worlds).unwrap();
-        for name in PRACTICE_WORLDS {
-            assert!(worlds.inside(name, [0.5, 65., 0.5]));
-            assert!(!worlds.is_void(name));
-            assert_eq!(worlds.radius(name), 48.);
-            assert!(cfg.rules(name).0);
-            assert!(cfg.instances[name].combat.is_none());
+        for (index, name) in PRACTICE_WORLDS.iter().enumerate() {
+            assert_eq!(*name, format!("practice{index}"));
+            assert!(!worlds.contains(name));
+            assert!(!cfg.instances.contains_key(*name));
+            assert!(
+                Settings::parse(&format!(
+                    "port=25565\n[combat]\n[practice]\nenabled=true\n[instances.{name}]\nradius=48"
+                ))
+                .is_err()
+            );
         }
     }
     #[test]
@@ -304,10 +344,12 @@ mod tests {
     }
     #[test]
     fn validation() {
+        assert!(Settings::parse("port=25565\n[network]\nmax_players=512\n[combat]").is_ok());
         for setting in [
             "bind='0.0.0.0'",
             "bind='::'",
             "max_players=0",
+            "max_players=513",
             "compression=-2",
             "packets_per_second=0",
         ] {

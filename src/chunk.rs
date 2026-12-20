@@ -4,7 +4,7 @@ use crate::{registry::BIOME, wire::var};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        LazyLock,
+        Arc, LazyLock, OnceLock,
         mpsc::{self, Receiver, SyncSender},
     },
 };
@@ -102,17 +102,46 @@ fn frame(x: i32, z: i32, column: &[u8]) -> Packet {
 
 pub type Coord = [i32; 2];
 pub type Light = ([i32; 3], u8);
+/// One immutable snapshot per column and block revision. Multiple workers can
+/// prepare views of the same column without repeating the flood calculation.
+pub struct Lighting {
+    at: Coord,
+    sources: Vec<Light>,
+    encoded: OnceLock<Packet>,
+}
+
+impl Lighting {
+    pub fn new(at: Coord, sources: Vec<Light>) -> Self {
+        Self {
+            at,
+            sources,
+            encoded: OnceLock::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+
+    fn packet(&self) -> Packet {
+        self.encoded
+            .get_or_init(|| illumination(self.at, &self.sources))
+            .clone()
+    }
+}
+
 pub struct Request {
     pub at: Coord,
     pub terrain: bool,
     pub void: bool,
-    pub lights: Vec<Light>,
+    pub lights: Arc<Lighting>,
 }
 
 pub struct ResultFrame {
     pub at: Coord,
     pub terrain: Option<Packet>,
     pub light: Option<Packet>,
+    pub lit: bool,
 }
 
 type Job = (Vec<Request>, SyncSender<Vec<ResultFrame>>);
@@ -157,11 +186,13 @@ fn worker(id: usize, cache_limit: usize) -> SyncSender<Job> {
                             })
                             .clone()
                     });
-                    let light = (!terrain || !lights.is_empty()).then(|| illumination(at, &lights));
+                    let lit = !lights.is_empty();
+                    let light = (!terrain || lit).then(|| lights.packet());
                     frames.push(ResultFrame {
                         at,
                         terrain: base,
                         light,
+                        lit,
                     });
                 }
                 let _ = reply.try_send(frames);
@@ -199,16 +230,10 @@ fn illumination([cx, cz]: Coord, sources: &[Light]) -> Packet {
         let sx = x - cx * 16;
         let sz = z - cz * 16;
         let power = i32::from(power.min(15));
-        for z in 0..16 {
+        for z in (sz - power + 1).max(0)..(sz + power).min(16) {
             let reach = power - (z - sz).abs();
-            if reach <= 0 {
-                continue;
-            }
-            for x in 0..16 {
+            for x in (sx - reach + 1).max(0)..(sx + reach).min(16) {
                 let peak = reach - (x - sx).abs();
-                if peak <= 0 {
-                    continue;
-                }
                 for h in (y - peak + 1).max(FLOOR)..(y + peak).min(320) {
                     let level = (peak - (h - y).abs()) as u8;
                     let section = (h as usize + 64) / 16;

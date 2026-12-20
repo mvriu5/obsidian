@@ -60,7 +60,10 @@ pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), Str
             a.emit(message(33, "Access revoked"));
             a.closed = true;
         }
+        hud::clear(a);
+        practice_ui::clear(a);
         a.clear_ui();
+        practice_ui::refresh(a, rt);
         a.emit(ui::border(rt.worlds.radius(&a.world)));
         a.diagnostics = Default::default();
         a.debug = false;
@@ -164,7 +167,7 @@ fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
     msg
 }
 const HELP: &str = "/obsidian stats | ping | version | performance | worlds | entities | plugins | debug movement/damage/packets | reload | combat profile legacy/ combo/ default | combat knockback horizontal/vertical/sprint <n> | combat reach <n> | combat debug | hitbox debug";
-pub(super) fn console_item(players: &mut [Player], name: &str, parts: &[&str]) {
+pub(super) fn console_item(rt: &Runtime, players: &mut [Player], name: &str, parts: &[&str]) {
     let Some(i) = players
         .iter()
         .position(|a| a.name.eq_ignore_ascii_case(name))
@@ -199,6 +202,7 @@ pub(super) fn console_item(players: &mut [Player], name: &str, parts: &[&str]) {
 
     a.batch(a.inventory.resync());
     a.broadcast(others, vec![a.inventory.full_equipment(a.id)]);
+    practice_ui::refresh(a, rt);
     println!("{result}");
 }
 pub(super) fn handle(
@@ -233,7 +237,7 @@ pub(super) fn handle(
             return;
         }
         if parts.is_empty() || parts == ["help"] {
-            players[i].chat("/obsidian practice | kits | queue | duel | accept | deny | leave");
+            players[i].chat("/obsidian menu | editor | queue | ranked | duel | accept | deny | party | spectate | profile | leave");
         }
     }
     let admin = players[i].admin;
@@ -276,6 +280,7 @@ pub(super) fn handle(
             PACKETS.load(Relaxed)
         ),
         _ if !admin => "Operator permission required".into(),
+        ["alerts"] => players[i].watch.toggle(),
         ["performance"] => m.report(),
         ["worlds"] => rt
             .worlds

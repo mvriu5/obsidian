@@ -23,10 +23,14 @@ impl Player {
                 .drop_item(&self.target(), self.yaw, self.pitch, stack),
         )
     }
-    pub(super) fn launch(&mut self, stack: Stack, power: f64, rt: &mut Runtime) {
+    pub(super) fn launch(&mut self, stack: Stack, power: f64, rt: &mut Runtime, now: u64) {
+        let mut source = self.target();
+        if now.saturating_sub(self.last_move) > 100 {
+            source.velocity = [0.; 3];
+        }
         rt.events.extend(
             rt.projectiles
-                .launch(&self.target(), self.yaw, self.pitch, stack, power),
+                .launch(&source, self.yaw, self.pitch, stack, power),
         )
     }
     pub(super) fn mitigate(&mut self, damage: f32) {
@@ -121,7 +125,7 @@ impl Player {
         ))
     }
     fn step(&mut self, others: &mut [Player], rt: &mut Runtime, now: u64) {
-        if self.closed || !self.ready || self.dead {
+        if self.closed || !self.ready || self.dead || self.spectating {
             return;
         }
         self.physics.record(now, self.pos, self.sneak);
@@ -201,7 +205,7 @@ impl Player {
             && (now / 50).is_multiple_of(4)
             && !self.physics.recent_impulse(now);
         for b in others.iter() {
-            if b.world != self.world || !b.ready || b.dead || b.closed {
+            if !self.sees(b) || !b.sees(self) || !b.ready || b.dead || b.closed {
                 continue;
             }
             if self.hitboxes
@@ -241,7 +245,10 @@ impl Player {
         now: u64,
     ) {
         let (pvp, _, c) = rt.rules(&self.world);
-        if !pvp {
+        if !pvp
+            || self.spectating
+            || (self.before_match.is_some() && !rt.practice.can_hit(self.id, target))
+        {
             return;
         }
         let Some(b) = others.iter_mut().find(|b| {
@@ -265,7 +272,9 @@ impl Player {
         let Some((applied, fresh)) = b.immunity.hit_ms(&c, now, damage) else {
             return;
         };
+        let before = b.hp;
         b.mitigate(applied);
+        practice::hit(rt, self.id, before - b.hp);
         let mut fx = vec![b.inventory.full_equipment(target)];
         if fresh {
             let [x, y, z] = b.pos;
@@ -307,7 +316,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
     for w in active {
         let occupants: Vec<_> = players
             .iter()
-            .filter(|a| a.world == w && !a.dead)
+            .filter(|a| a.world == w && !a.dead && !a.spectating)
             .map(|a| a.pos)
             .collect();
         let changes = rt.blocks.advance(&w, &occupants, limit.max(1));
@@ -330,7 +339,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
     }
     let targets: Vec<_> = players
         .iter()
-        .filter(|a| a.ready && !a.dead && !a.closed && !a.pending)
+        .filter(|a| a.ready && !a.spectating && !a.dead && !a.closed && !a.pending)
         .map(Player::target)
         .collect();
     rt.events.extend(rt.projectiles.tick(&targets, &rt.blocks));
@@ -353,6 +362,9 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
                 a.projectile_hit(others, target, damage, velocity, rt, now)
             }),
             Flight::Teleport { owner, mut pos } => with_player(players, owner, |a, others| {
+                if a.spectating {
+                    return;
+                }
                 if !rt.worlds.is_void(&a.world) {
                     pos[1] = pos[1].max(64.);
                 }

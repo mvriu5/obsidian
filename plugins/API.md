@@ -27,6 +27,11 @@ Jedes Modul exportiert `obsidian_event(kind, actor, target, value) -> i32`. Alle
 | 15 | Projektiltreffer | | 1 abbrechen |
 | 16 | Tod | | 0 |
 | 17 | GUI-Klick | | 1 abbrechen |
+| 18 | Practice-Duell beginnt | actor = Teilnehmer, target = Arena-Index, value = Kit-Index | 0 |
+| 19 | Practice-Duell endet | actor = Teilnehmer, target = Gewinner-ID oder 0 ohne Sieger, value = 1 für Ranked und 0 für Unranked | 0 |
+| 20 | Zuschauer tritt bei | actor = Zuschauer, target = beobachteter Spieler, value = Arena-Index | 0 |
+
+Die Ereignisse 18 bis 20 sind Benachrichtigungen. Das Modul erhält 18 und 19 pro Teilnehmer. Ein Sieg liegt vor, wenn bei 19 die Gewinner-ID mit `actor` übereinstimmt. Die Arena-Indizes beginnen bei 0. Die Kits 0 bis 3 heißen `classic`, `nodebuff`, `combo` und `builduhc`. Während dieser drei Aufrufe akzeptiert `ui` nur die Anzeigearten 1 bis 5 für den jeweiligen `actor`. Rückgabeflags ändern weder Matchablauf noch Ergebnis.
 
 ## Importe aus dem Modul obsidian
 
@@ -36,6 +41,7 @@ Alle Funktionsargumente und Rückgaben sind `i32`. Textfunktionen verwenden den 
 |---|---|
 | `register(ptr,len,token,admin)` | Nur während der WASM-Startfunktion. Registriert einen Unterbefehl von `/obsidian`. admin ≠ 0 erfordert Adminrechte. 1 bei Erfolg, sonst 0. |
 | `is_admin()` | 1 bei einem Administrator während des eigenen Befehls, sonst 0. |
+| `practice_name(category,index,ptr,capacity)` | Kopiert den Arena-Namen (Kategorie 0) oder Kit-Namen (Kategorie 1) als UTF-8. Liefert die Bytezahl oder −1 bei ungültiger Kategorie, ungültigem Index, unzureichendem Platz oder Speicherfehler. |
 | `args(ptr,capacity)` | Kopiert Befehlsargumente ohne Befehlsnamen oder den Chattext. Gibt die Bytezahl zurück, bei Platzmangel oder Fehler −1. |
 | `after(delay,token)` | Einmaliger Timer für denselben actor nach 1 bis 72.000 Ticks. 1 bei Erfolg. Beim Verlassen verfallen die Timer des Spielers. |
 | `config(ptr,len,fallback)` | Liest eine Ganzzahl aus der optionalen Datei `<Modulname>.toml`. |
@@ -44,6 +50,26 @@ Alle Funktionsargumente und Rückgaben sind `i32`. Textfunktionen verwenden den 
 | `ui(kind,ptr,len)` | Stellt einen Effekt für actor in die Warteschlange. 1 bestätigt die Aufnahme. Der Server prüft den Inhalt beim Anwenden. |
 
 Die IDs für `ui` sind 1 für Chat, 2 für Aktionsleiste, 3 für Titel, 4 für Seitenleiste und 5 für Bossleiste. 6 öffnet eine GUI mit `Titel|item|item`, 7 vergibt `item|Name`, 8 vergibt Erfahrungspunkte als Dezimalzahl. 9 zeigt eine statische Figur mit `Name|x|y|z`. Ein leerer Text bei 9 entfernt sie.
+
+## Arena beim Zuschauen einblenden
+
+Speichere das Beispiel als `plugins/watch.wat`. Beim Beitritt als Zuschauer zeigt es den Namen der Arena in der Aktionsleiste.
+
+```wat
+(module
+  (import "obsidian" "practice_name" (func $name (param i32 i32 i32 i32) (result i32)))
+  (import "obsidian" "ui" (func $ui (param i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (func (export "obsidian_event")
+    (param $kind i32) (param $actor i32) (param $target i32) (param $value i32)
+    (result i32) (local $len i32)
+    (if (i32.eq (local.get $kind) (i32.const 20))
+      (then
+        (local.set $len (call $name (i32.const 0) (local.get $value) (i32.const 0) (i32.const 160)))
+        (if (i32.gt_s (local.get $len) (i32.const 0))
+          (then (drop (call $ui (i32.const 2) (i32.const 0) (local.get $len)))))))
+    i32.const 0))
+```
 
 ## Grenzen
 

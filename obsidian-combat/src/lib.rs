@@ -45,6 +45,22 @@ impl Default for Config {
     }
 }
 
+/// Practice presets layered over the world configuration. Classic and
+/// BuildUHC deliberately use the world's legacy values. NoDebuff's small
+/// air-only reduction is a tuning choice, not a measured vanilla constant.
+pub fn profile(kit: &str, mut base: Config) -> Config {
+    let name = kit.trim();
+    if name.eq_ignore_ascii_case("combo") {
+        base.hurt_resistance_ticks = 5;
+        base.horizontal = 0.32;
+        base.vertical = 0.30;
+        base.vertical_limit = 0.30;
+    } else if name.eq_ignore_ascii_case("nodebuff") && base.vertical == Config::default().vertical {
+        base.air_vertical.get_or_insert(0.36);
+    }
+    base
+}
+
 impl Config {
     /// Missing air values follow the configured ground profile.
     pub fn for_target(mut self, ground: bool) -> Self {
@@ -174,6 +190,55 @@ impl HurtResistance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kit_presets_preserve_world_overrides() {
+        let c = Config {
+            horizontal: 0.31,
+            vertical: 0.38,
+            air_vertical: Some(0.28),
+            sprint_reset: false,
+            hurt_resistance_ticks: 8,
+            ..Config::default()
+        };
+        for name in ["classic", "BuildUHC", "NoDebuff", "unknown"] {
+            let tuned = profile(name, c);
+            assert_eq!(tuned.horizontal, 0.31);
+            assert_eq!(tuned.vertical, 0.38);
+            assert_eq!(tuned.for_target(false).vertical, 0.28);
+            assert_eq!(tuned.hurt_resistance_ticks, 8);
+        }
+        let tuned = profile("Combo", c);
+        assert_eq!(
+            (tuned.horizontal, tuned.vertical, tuned.vertical_limit),
+            (0.32, 0.3, 0.3)
+        );
+        assert_eq!(tuned.hurt_resistance_ticks, 5);
+        assert!(!tuned.sprint_reset);
+        assert_eq!(tuned.air_vertical, Some(0.28));
+        let pots = profile("nodebuff", Config::default());
+        assert_eq!(pots.for_target(true).vertical, 0.4);
+        assert_eq!(pots.for_target(false).vertical, 0.36);
+    }
+
+    #[test]
+    fn latency_offset_does_not_change_hit_windows() {
+        for (name, window) in [
+            ("classic", 500),
+            ("combo", 250),
+            ("nodebuff", 500),
+            ("builduhc", 500),
+        ] {
+            let c = profile(name, Config::default());
+            for ping in [10, 30, 60, 100, 150] {
+                let mut h = HurtResistance::default();
+                let start = 1000 + ping;
+                assert_eq!(h.hit_ms(&c, start, 8.), Some((8., true)));
+                assert_eq!(h.hit_ms(&c, start + window - 1, 8.), None);
+                assert_eq!(h.hit_ms(&c, start + window, 8.), Some((8., true)));
+            }
+        }
+    }
 
     #[test]
     fn angled_sprint_adds_facing_push() {

@@ -5,6 +5,16 @@ use std::{collections::BTreeMap, fmt::Write};
 
 fn palette(material: &str) -> u32 {
     match material {
+        "oak_planks" => 0xc89257,
+        "grass_block" => 0x86c564,
+        "dirt" => 0xa97754,
+        "mossy_cobblestone" => 0x73987d,
+        "stone" => 0x878398,
+        "diamond_block" => 0x35dbe0,
+        "white_wool" => 0xfffff9,
+        "obsidian" => 0x2d2248,
+        "andesite" => 0x786479,
+        "netherite_block" => 0x514056,
         "stone_bricks" => 0x7d7797,
         "polished_andesite" => 0xacaac1,
         "polished_diorite" => 0xdeddec,
@@ -90,24 +100,17 @@ fn render(svg: &mut String, index: usize) {
     svg.push_str("</g>");
 }
 
-fn main() {
+fn gallery(start: usize, cards: [(&str, &str); 3], description: &str) -> String {
     let mut svg = String::from(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="312" viewBox="0 0 1200 312" role="img" aria-labelledby="title description">
 <title id="title">Obsidian practice arenas</title>
-<desc id="description">Isometric views of Citadel's fortified courtyard, the golden domes and palms of Oasis, and the crystal peaks of Glacier.</desc>
+<desc id="description">DESCRIPTION</desc>
 <defs><pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.3" fill="#141625" opacity=".14"/></pattern></defs>
 <g font-family="Arial, Helvetica, sans-serif" fill="#141625">"##,
     );
-    for (i, (title, bg)) in [
-        ("Citadel", "#c5afff"),
-        ("Oasis", "#ffdba7"),
-        ("Glacier", "#a0f4e3"),
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (i, (title, bg)) in cards.iter().enumerate() {
         let x = 200 + 400 * i;
-        let n = i + 1;
+        let n = start + i + 1;
         write!(
             svg,
             r##"<g transform="translate({x} 0)">
@@ -119,9 +122,36 @@ fn main() {
 <text x="-119" y="288" fill="#fffdf3" font-size="26" font-weight="bold">{title}</text>"##
         )
         .unwrap();
-        render(&mut svg, i);
+        render(&mut svg, start + i);
         svg.push_str("</g>");
     }
     svg.push_str("</g></svg>\n");
-    std::fs::write("docs/images/practice.svg", svg).unwrap();
+    svg.replace("DESCRIPTION", description)
+}
+
+fn main() {
+    let original = gallery(
+        0,
+        [
+            ("Citadel", "#c5afff"),
+            ("Oasis", "#ffdba7"),
+            ("Glacier", "#a0f4e3"),
+        ],
+        "Isometric views of Citadel's fortified courtyard, the golden domes and palms of Oasis, and the crystal peaks of Glacier.",
+    );
+    let extra = gallery(
+        3,
+        [
+            ("Highlands", "#cbeca5"),
+            ("Zenith", "#99dbff"),
+            ("Ember", "#ffaf91"),
+        ],
+        "Isometric views of Highlands with its wooded hills, the sun temples of Zenith and the glowing forge stacks of Ember.",
+    );
+    for (name, svg) in [("practice", original), ("extra-maps", extra)] {
+        let path = format!("docs/images/{name}.svg");
+        if std::fs::read_to_string(&path).as_deref().ok() != Some(&svg) {
+            std::fs::write(path, svg).unwrap();
+        }
+    }
 }

@@ -11,6 +11,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
+        Arc,
         atomic::{AtomicI32, Ordering},
         mpsc::Receiver,
     },
@@ -69,7 +70,7 @@ impl Worlds {
     }
     pub fn create(&mut self, name: &str) -> bool {
         if !(1..=48).contains(&name.len())
-            || self.borders.len() >= 256
+            || self.borders.len() >= 512
             || self.contains(name)
             || !name
                 .bytes()
@@ -163,6 +164,51 @@ fn center_packet(center: Coord) -> Packet {
     (97, body)
 }
 
+/// The lobby is shared by every returning player. Cache its expensive
+/// nine-column light scans and section deltas once per block revision.
+/// Other worlds never enter this cache, including reused arena names.
+#[derive(Default)]
+pub struct ColumnCache {
+    revision: u64,
+    lights: BTreeMap<Coord, Arc<chunk::Lighting>>,
+    updates: BTreeMap<Coord, Vec<Packet>>,
+}
+
+impl ColumnCache {
+    fn shared(&mut self, blocks: &Blocks, world: &str, at: Coord) -> bool {
+        // Cover the entire 80-block lobby and its light spill. Bound memory
+        // even for custom worlds named lobby with much larger borders.
+        if world != "lobby" || !visible(at, [0, 0], 6) {
+            return false;
+        }
+        let revision = blocks.light_revision(world);
+        if revision != self.revision {
+            self.revision = revision;
+            self.lights.clear();
+            self.updates.clear();
+        }
+        true
+    }
+
+    fn lights(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Arc<chunk::Lighting> {
+        let make = || Arc::new(chunk::Lighting::new(at, blocks.lights(world, at)));
+        if self.shared(blocks, world, at) {
+            Arc::clone(self.lights.entry(at).or_insert_with(make))
+        } else {
+            make()
+        }
+    }
+
+    fn updates(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Vec<Packet> {
+        let make = || blocks.chunk_updates(world, at);
+        if self.shared(blocks, world, at) {
+            self.updates.entry(at).or_insert_with(make).clone()
+        } else {
+            make()
+        }
+    }
+}
+
 /// One bounded outstanding job per client. The simulation never waits for a
 /// terrain calculation. Moving to a different world drops old replies.
 #[derive(Default)]
@@ -181,6 +227,18 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Also used when a player leaves and re-enters a recycled arena
+    /// within one tick, before poll can observe the intermediate world.
+    pub fn invalidate(&mut self) {
+        self.unload.append(&mut self.loaded);
+        self.world.clear();
+        self.in_flight = None;
+        self.missing.clear();
+        self.lit.clear();
+        self.relight.clear();
+        self.revision = 0;
+    }
+
     pub fn has_column(&self, at: Coord) -> bool {
         self.loaded.contains(&at)
     }
@@ -190,10 +248,8 @@ impl Stream {
         }
         let switched = self.world != world;
         if switched {
+            self.invalidate();
             self.world = world.to_owned();
-            self.in_flight = None;
-            self.lit.clear();
-            self.relight.clear();
         }
         if self.radius != radius {
             out.push((98, vec![radius as u8]));
@@ -202,7 +258,7 @@ impl Stream {
         self.radius = radius;
         out.push(center_packet(center));
         self.loaded.retain(|at| {
-            if switched || !visible(*at, center, radius) {
+            if !visible(*at, center, radius) {
                 self.unload.insert(*at);
                 self.lit.remove(at);
                 self.relight.remove(at);
@@ -219,7 +275,13 @@ impl Stream {
             .sort_unstable_by_key(|[x, z]| (x - center[0]).pow(2) + (z - center[1]).pow(2));
     }
 
-    pub fn poll(&mut self, blocks: &Blocks, world: &str, pos: [f64; 3]) -> Vec<Packet> {
+    pub fn poll(
+        &mut self,
+        blocks: &Blocks,
+        world: &str,
+        pos: [f64; 3],
+        cache: &mut ColumnCache,
+    ) -> Vec<Packet> {
         let center = [pos[0], pos[2]].map(|v| (v.floor() as i32).div_euclid(16));
         let mut out = Vec::new();
         let void = blocks.is_void(world);
@@ -248,11 +310,17 @@ impl Stream {
                         self.loaded.insert(at);
                         self.unload.remove(&at);
                         out.push(packet);
-                        out.extend(blocks.chunk_updates(world, at));
+                        out.extend(cache.updates(blocks, world, at));
                     }
-                    if let Some(light) = frame.light
+                    if !changed
+                        && let Some(light) = frame.light
                         && self.loaded.contains(&at)
                     {
+                        if frame.lit {
+                            self.lit.insert(at);
+                        } else {
+                            self.lit.remove(&at);
+                        }
                         out.push(light);
                     }
                 }
@@ -280,7 +348,7 @@ impl Stream {
             } else {
                 break;
             };
-            let lights = blocks.lights(world, at);
+            let lights = cache.lights(blocks, world, at);
             if lights.is_empty() && !terrain && !self.lit.contains(&at) {
                 continue;
             }
@@ -292,22 +360,15 @@ impl Stream {
             });
         }
         if !requests.is_empty() {
-            let jobs: Vec<_> = requests
-                .iter()
-                .map(|q| (q.at, q.terrain, !q.lights.is_empty()))
-                .collect();
+            let jobs: Vec<_> = requests.iter().map(|q| (q.at, q.terrain)).collect();
             self.in_flight = chunk::submit(requests);
-            for (at, terrain, lit) in jobs {
-                if self.in_flight.is_some() {
-                    if lit {
-                        self.lit.insert(at);
+            if self.in_flight.is_none() {
+                for (at, terrain) in jobs {
+                    if terrain {
+                        self.missing.push_front(at);
                     } else {
-                        self.lit.remove(&at);
+                        self.relight.insert(at);
                     }
-                } else if terrain {
-                    self.missing.push_front(at);
-                } else {
-                    self.relight.insert(at);
                 }
             }
         }
@@ -342,6 +403,57 @@ pub fn stream(old: Option<[i32; 2]>, pos: [f64; 3]) -> ([i32; 2], Vec<Packet>) {
 mod tests {
     use super::*;
     #[test]
+    fn reuse_same_arena_in_one_tick_invalidates_old_jobs_and_columns() {
+        let mut s = Stream::default();
+        s.focus("practice7", [0, 0], 2, &mut vec![]);
+        s.loaded.insert([0, 0]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.in_flight = Some(rx);
+        s.invalidate();
+        assert!(tx.send(vec![]).is_err());
+        assert!(!s.has_column([0, 0]));
+        assert!(s.unload.contains(&[0, 0]));
+        s.focus("practice7", [0, 0], 2, &mut vec![]);
+        assert_eq!(s.missing.front(), Some(&[0, 0]));
+    }
+    #[test]
+    fn shared_lobby_cache_tracks_revisions_and_does_not_cross_worlds() {
+        let mut blocks = Blocks::default();
+        let mut cache = ColumnCache::default();
+        let at = [0, 0];
+        blocks.restore("lobby", &[([2, 65, 2], 4926)]).unwrap();
+        let lit = cache.lights(&blocks, "lobby", at);
+        assert!(!lit.is_empty());
+        assert!(Arc::ptr_eq(&lit, &cache.lights(&blocks, "lobby", at)));
+        assert!(!cache.updates(&blocks, "lobby", at).is_empty());
+        assert!(cache.lights(&blocks, "practice0", at).is_empty());
+        assert!(cache.updates(&blocks, "practice0", at).is_empty());
+        blocks.restore("lobby", &[]).unwrap();
+        assert!(cache.updates(&blocks, "lobby", at).is_empty());
+        assert!(cache.lights(&blocks, "lobby", at).is_empty());
+    }
+
+    #[test]
+    fn delayed_light_frames_do_not_restore_removed_torches() {
+        let mut blocks = Blocks::default();
+        let mut cache = ColumnCache::default();
+        let mut s = Stream::default();
+        s.focus("lobby", [0, 0], view(), &mut vec![]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.in_flight = Some(rx);
+        tx.send(vec![ResultFrame {
+            at: [0, 0],
+            terrain: Some(chunk::chunk(0, 0)),
+            light: Some((50, vec![1])),
+            lit: true,
+        }])
+        .unwrap();
+        blocks.restore("lobby", &[]).unwrap();
+        let packets = s.poll(&blocks, "lobby", [0., 65., 0.], &mut cache);
+        assert!(packets.iter().all(|(id, _)| *id != 50));
+        assert!(!s.lit.contains(&[0, 0]));
+    }
+    #[test]
     fn void_is_opt_in_and_does_not_follow_reused_names() {
         let mut worlds = Worlds::default();
         assert!(!worlds.set_void("gap", true));
@@ -375,12 +487,13 @@ mod tests {
     fn asynchronous_delivery_is_bounded_and_stale_jobs_are_dropped() {
         let mut s = Stream::default();
         let blocks = Blocks::default();
-        s.poll(&blocks, "a", [0., 64., 0.]);
+        let mut cache = ColumnCache::default();
+        s.poll(&blocks, "a", [0., 64., 0.], &mut cache);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let mut seen = BTreeSet::new();
         while !s.missing.is_empty() || s.in_flight.is_some() {
             assert!(std::time::Instant::now() < deadline);
-            let batch = s.poll(&blocks, "b", [1600., 64., 0.]);
+            let batch = s.poll(&blocks, "b", [1600., 64., 0.], &mut cache);
             let mut count = 0;
             for (_, data) in batch.iter().filter(|(id, _)| *id == 47) {
                 let at = [

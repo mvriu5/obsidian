@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, resolve } from 'node:path';
 
-const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.9.exe'));
+const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.16.exe'));
 const listener = createServer();
 listener.listen(0, '127.0.0.1');
 await once(listener, 'listening');
@@ -72,7 +72,9 @@ async function checkLobby(a, b) {
   for (const c of [a,b]) {
     assert.deepEqual(c.at, spawnPoint, 'central lobby spawn');
     assert.equal(c.hp.at(-1), 20);
-    assert(!c.slots.some(s => s?.blocking), 'no duel kit in lobby');
+    assert(!c.slots.some((s,i) => s?.blocking && !((i===36 && s.name==='Unranked') || (i===37 && s.name==='Ranked'))), 'no duel kit in lobby');
+    assert.equal(c.slots[37]?.name,'Ranked');
+    assert.equal(c.slots[40]?.name,'Practice • Menü');
   }
   const offset = log.length;
   server.stdin.write('obsidian list\n');

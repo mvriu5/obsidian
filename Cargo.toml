@@ -1,6 +1,6 @@
 [package]
 name = "obsidian"
-version = "0.9.0"
+version = "0.16.0"
 edition = "2024"
 publish = false
 
@@ -25,4 +25,5 @@ flate2 = "1"
 wasmi = {version="0.46", features=["wat"]}
 ctrlc = "3"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 

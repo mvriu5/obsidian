@@ -12,6 +12,7 @@ const ADMIN: &[&str] = &[
     "debug damage",
     "debug packets",
     "reload",
+    "alerts",
     "combat",
     "combat profile legacy",
     "combat profile default",

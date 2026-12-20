@@ -1,4 +1,4 @@
-//! Coordinates are relative to the centre block. All three playing surfaces
+//! Coordinates are relative to the centre block. All six playing surfaces
 //! have normal friction, clear lines of sight and identical opposing halves.
 use std::collections::BTreeMap;
 
@@ -11,19 +11,33 @@ fn margin(index: usize, x: i32, z: i32) -> i32 {
     let (length, width, diagonal) = match index {
         0 => (21, 15, 36),
         1 => (22, 16, 30),
-        _ => (23, 14, 32),
+        2 => (23, 14, 32),
+        3 => (28, 21, 41),
+        4 => (31, 23, 43),
+        _ => (30, 24, 48),
     };
     (length - x).min(width - z).min(diagonal - x - z)
 }
 
 pub fn interior(index: usize, x: i32, z: i32) -> bool {
-    index < 3
+    index < 6
         && x.unsigned_abs() < 32
         && z.unsigned_abs() < 32
         && margin(index, x.abs(), z.abs()) > 0
 }
 
 fn paving(index: usize, x: i32, z: i32, edge: i32) -> Material {
+    let pad = (x - 10).abs() + z;
+    if index == 3 {
+        return match pad {
+            0 => "gold_block",
+            2 => "oak_planks",
+            _ if x + z == 2 => "mossy_cobblestone",
+            _ if x + z == 0 => "glowstone",
+            _ if (x + 3 * z) % 17 == 0 && z < 3 => "dirt",
+            _ => "grass_block",
+        };
+    }
     let (tile, trim, accent, light) = match index {
         0 => (
             "polished_andesite",
@@ -37,6 +51,13 @@ fn paving(index: usize, x: i32, z: i32, edge: i32) -> Material {
             "lapis_block",
             "quartz_block",
         ),
+        4 => (
+            "quartz_block",
+            "polished_diorite",
+            "diamond_block",
+            "gold_block",
+        ),
+        5 => ("stone_bricks", "nether_bricks", "copper_block", "glowstone"),
         _ => (
             "snow_block",
             "polished_diorite",
@@ -45,7 +66,6 @@ fn paving(index: usize, x: i32, z: i32, edge: i32) -> Material {
         ),
     };
     // Both spawn diamonds point towards the central star.
-    let pad = (x - 10).abs() + z;
     match (x + z, pad) {
         (0, _) | (_, 0) => "gold_block",
         (4, _) | (_, 2) => accent,
@@ -57,6 +77,13 @@ fn paving(index: usize, x: i32, z: i32, edge: i32) -> Material {
         _ if index == 1 && (75..=89).contains(&(x * x + z * z)) => accent,
         _ if index == 2 && x == z && x < 10 => light,
         _ if index == 0 && x % 6 == 3 && z % 6 == 3 => trim,
+        _ if index == 4 && (194..=217).contains(&(x * x + z * z)) => accent,
+        _ if index == 4 && x.min(z) == 0 && x.max(z) % 4 == 0 => light,
+        _ if index == 4 && x.min(z) == 1 => trim,
+        _ if index == 5 && (x + z == 17 || x + z == 19) => trim,
+        _ if index == 5 && x + z == 18 => accent,
+        _ if index == 5 && z == 6 && (5..=11).contains(&x) => accent,
+        _ if index == 5 && (x + 2 * z) % 13 == 0 => "andesite",
         _ => tile,
     }
 }
@@ -201,17 +228,182 @@ fn glacier(plan: &mut Plan, x: i32, z: i32, d: i32) {
     }
 }
 
+// Shallow banks never require more than a one-block step. The entire
+// nine-block central strip stays at spawn elevation for bow and rod duels.
+fn highlands(plan: &mut Plan, x: i32, z: i32, d: i32) {
+    if d > 0 {
+        let hill = ((x - 15).abs() + 2 * (z - 14).abs()).min(2 * x + (z - 17).abs());
+        let rise = i32::from(hill <= 9) + i32::from(hill <= 4);
+        for y in 1..=rise {
+            plan.insert(
+                [x, 64 + y, z],
+                if y == rise { "grass_block" } else { "dirt" },
+            );
+        }
+        return;
+    }
+    if d >= -1 {
+        let h = 6 + (x * 7 + z * 11) % 3;
+        for y in 0..=h {
+            let block = match y {
+                _ if y == h => "grass_block",
+                _ if y >= h - 2 => "dirt",
+                _ if (x + y + 2 * z) % 5 == 0 => "mossy_cobblestone",
+                _ if (2 * x + z) % 3 == 0 => "andesite",
+                _ => "stone",
+            };
+            plan.insert([x, 64 + y, z], block);
+        }
+    }
+    // Pines on the ridgeline. Each tier tapers to a single leaf.
+    for (a, b, h) in [
+        (0, 22, 10),
+        (8, 22, 7),
+        (16, 22, 12),
+        (23, 19, 8),
+        (29, 12, 10),
+        (29, 4, 7),
+    ] {
+        let span = (x - a).abs() + (z - b).abs();
+        if span > 3 {
+            continue;
+        }
+        if span == 0 {
+            for y in 0..h + 6 {
+                plan.insert([x, 64 + y, z], "oak_log");
+            }
+        }
+        for i in 0..=6 {
+            if span <= [3, 2, 1, 2, 1, 1, 0][i] {
+                plan.insert([x, 64 + h + i as i32, z], "oak_leaves");
+            }
+        }
+    }
+}
+
+fn zenith(plan: &mut Plan, x: i32, z: i32, d: i32) {
+    if d > 0 {
+        return;
+    }
+    if d >= -1 {
+        for y in 0..=5 {
+            let block = match y {
+                1 => "polished_diorite",
+                2..=4 if (x + 2 * z) % 7 != 0 => "glass",
+                5 if (x + z) % 4 == 0 => "diamond_block",
+                _ => "quartz_block",
+            };
+            plan.insert([x, 64 + y, z], block);
+        }
+    }
+    // Colonnades and their stepped cornices, on both axes.
+    for (along, out) in [(x, z - 25), (z, x - 33)] {
+        if out.abs() > 2 || along > 13 {
+            continue;
+        }
+        let offset = (along % 6 - 3).abs();
+        for y in 0..=14 {
+            let block = match y {
+                0..=4 => "polished_diorite",
+                5 | 12 if offset < 2 => "gold_block",
+                6..=11 if offset == 0 && out.abs() <= 1 => "quartz_block",
+                6..=11 if offset == 0 => "diamond_block",
+                13 => "quartz_block",
+                14 if along % 3 == 0 => "glowstone",
+                _ => continue,
+            };
+            plan.insert([x, 64 + y, z], block);
+        }
+        // Floating sun disk above each temple.
+        if out == 0 {
+            for y in 16..=26 {
+                match along * along + (y - 21) * (y - 21) {
+                    20..=28 => {
+                        plan.insert([x, 64 + y, z], "gold_block");
+                    }
+                    0..=4 => {
+                        plan.insert([x, 64 + y, z], "glowstone");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Clouds between temples are entirely beyond the playable area.
+    for (a, b, h) in [(23, 23, 11), (27, 24, 12), (29, 21, 10)] {
+        for dy in -2..=2 {
+            if (a - x).pow(2) + (b - z).pow(2) + dy * dy * 3 <= 15 {
+                plan.insert([x, 64 + h + dy, z], "white_wool");
+            }
+        }
+    }
+}
+
+fn ember(plan: &mut Plan, x: i32, z: i32, d: i32) {
+    if d > 0 {
+        return;
+    }
+    if d >= -1 {
+        let u = if x >= 30 { z } else { x };
+        let h = 6 + i32::from(u % 6 == 0) * 3;
+        for y in 0..=h {
+            let block = match y {
+                0..=1 => "obsidian",
+                2 if u % 6 != 0 => "copper_block",
+                4 if u % 6 == 0 => "glowstone",
+                _ if y == h => "netherite_block",
+                _ => "nether_bricks",
+            };
+            plan.insert([x, 64 + y, z], block);
+        }
+    }
+    // Forge stacks with inset glowing seams. Avoid live lava or damaging
+    // magma so a wall combo doesn't introduce environmental damage.
+    for (a, b, h) in [
+        (0, 27, 15),
+        (13, 27, 11),
+        (24, 26, 17),
+        (31, 20, 13),
+        (33, 8, 15),
+    ] {
+        let dx = (a - x).abs();
+        let dz = (b - z).abs();
+        let r = dx.max(dz);
+        if r > 3 {
+            continue;
+        }
+        for y in 0..=h + 2 {
+            let block = match (r, y) {
+                (3, _) if y == h || y == 6 => "netherite_block",
+                (3, _) if y < 6 => "nether_bricks",
+                (3, _) => continue,
+                (2, _) if y > h && dx + dz == 4 => "obsidian",
+                (_, _) if y > h => continue,
+                (2, _) if y > 6 && dx.min(dz) == 0 => "glowstone",
+                (2, _) if y > 6 && dx.min(dz) == 1 => "copper_block",
+                (2, _) => "obsidian",
+                (_, _) if y == h => "glowstone",
+                _ => continue,
+            };
+            plan.insert([x, 64 + y, z], block);
+        }
+    }
+}
+
 /// Build one immutable template. Invalid indices have no corresponding arena.
 pub fn build(index: usize) -> Vec<(Cell, Material)> {
-    let Some(detail) = ([citadel, oasis, glacier] as [fn(&mut Plan, i32, i32, i32); 3])
-        .get(index)
-        .copied()
-    else {
-        return Vec::new();
+    let detail: fn(&mut Plan, i32, i32, i32) = match index {
+        0 => citadel,
+        1 => oasis,
+        2 => glacier,
+        3 => highlands,
+        4 => zenith,
+        5 => ember,
+        _ => return Vec::new(),
     };
     let mut quadrant = Plan::new();
-    for x in 0..=30 {
-        for z in 0..=24 {
+    for x in 0..=36 {
+        for z in 0..=30 {
             let d = margin(index, x, z);
             if d >= 0 {
                 quadrant.insert([x, 64, z], paving(index, x, z, d));
@@ -240,7 +432,7 @@ mod tests {
     use super::*;
     #[test]
     fn symmetric_open_floor_with_complete_walls() {
-        for index in 0..3 {
+        for index in 0..6 {
             let blocks = build(index);
             let plan: Plan = blocks.iter().copied().collect();
             assert_eq!(plan.len(), blocks.len());
@@ -249,14 +441,23 @@ mod tests {
                 assert_eq!(plan.get(&[-x, y, z]), Some(name));
                 assert_eq!(plan.get(&[x, y, -z]), Some(name));
             }
-            for x in 0..=23 {
-                for z in 0..=16 {
+            for x in 0..=32 {
+                for z in 0..=25 {
                     let d = margin(index, x, z);
+                    assert_eq!(interior(index, -x, z), d > 0);
                     if d < 0 {
                         continue;
                     }
                     let floor = plan[&[x, 64, z]];
                     assert!(!floor.contains("ice"));
+                    if index == 3 && d > 0 {
+                        assert!(!plan.contains_key(&[x, 67, z]));
+                        let elevation =
+                            |i, j| (65..=66).filter(|&y| plan.contains_key(&[i, y, j])).count();
+                        assert!(elevation(x, z).abs_diff(elevation(x - 1, z)) <= 1);
+                        assert!(elevation(x, z).abs_diff(elevation(x, z - 1)) <= 1);
+                        continue;
+                    }
                     for y in 65..=68 {
                         assert_eq!(
                             plan.contains_key(&[x, y, z]),
@@ -269,7 +470,7 @@ mod tests {
                 }
             }
             for x in -12..=12 {
-                for z in -2..=2 {
+                for z in -4..=4 {
                     assert!(!plan.contains_key(&[x, 65, z]));
                 }
             }

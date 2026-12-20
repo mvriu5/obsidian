@@ -610,6 +610,7 @@ impl Blocks {
         self.arenas
             .insert(world.into(), (index, self.maps[world].clone()));
     }
+    #[cfg(test)]
     pub fn reset_arena(&mut self, world: &str) {
         if let Some((_, base)) = self.arenas.get(world)
             && self.maps[world].revision != base.revision
@@ -1006,7 +1007,7 @@ mod tests {
     #[test]
     fn practice_reset_discards_structures_liquids_and_pending_flow() {
         let mut b = Blocks::default();
-        for index in 0..3 {
+        for index in 0..6 {
             let base = obsidian_practice::maps::build(index)
                 .into_iter()
                 .map(|(p, name)| (p, state_id(name).unwrap()))
@@ -1016,7 +1017,7 @@ mod tests {
             let original = b.snapshot("w");
             assert!(!b.edit("w", [0, 64, 0], 0));
             assert!(!b.edit("w", [0, 70, 0], 14));
-            assert!(!b.edit("w", [25, 65, 0], 14));
+            assert!(!b.edit("w", [34, 65, 0], 14));
             assert!(b.edit("w", [0, 65, 0], 14));
             assert!(b.edit("w", [1, 65, 0], 89));
             assert!(b.edit("w", [2, 65, 0], 105));

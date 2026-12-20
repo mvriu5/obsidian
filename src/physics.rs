@@ -215,6 +215,12 @@ impl Motion {
     }
 
     pub fn record(&mut self, now: u64, pos: Vec3, sneak: bool) {
+        // A non-monotonic sample would invalidate interpolation brackets.
+        if !pos.into_iter().all(f64::is_finite)
+            || self.history.back().is_some_and(|&(t, ..)| t > now)
+        {
+            return;
+        }
         if self.history.back().is_some_and(|&(t, ..)| t == now) {
             self.history.pop_back();
         }
@@ -682,10 +688,9 @@ impl Motion {
             return intersects(std::array::from_fn(|i| a[i] + weight * (b[i] - a[i])), pose)
                 .map(|d| (d, now - expected));
         }
-        let (t, p, pose) = valid
-            .min_by_key(|(t, ..)| t.abs_diff(expected))
-            .filter(|(t, ..)| t.abs_diff(expected) <= 50)
-            .ok_or(current)?;
+        // With missing samples, never turn a stale pose into additional
+        // rewind time. Accept only the next pose within half a game tick.
+        let (t, p, pose) = after.filter(|(t, ..)| *t - expected <= 25).ok_or(current)?;
         intersects(p, pose).map(|d| (d, now - t))
     }
 }
@@ -871,12 +876,13 @@ mod tests {
     }
 
     #[test]
-    fn hit_registration_at_five_latencies_uses_interpolated_crossing() {
+    fn hit_registration_at_six_latencies_uses_interpolated_crossing() {
         let blocks = Blocks::default();
-        for latency in [0_u64, 30, 60, 100, 150] {
+        for latency in [0_u64, 10, 30, 60, 100, 150] {
             let mut m = Motion::default();
             let now = 1000;
-            let target = |age: u64| [(latency as f64 - age as f64) * 0.012, 64., 3.];
+            // Near the edge of the hitbox even 10 ms makes a difference.
+            let target = |age: u64| [0.26 + (latency as f64 - age as f64) * 0.006, 64., 3.];
             for age in [200, 150, 100, 50] {
                 m.record(now - age, target(age), false);
             }
@@ -897,6 +903,76 @@ mod tests {
                 .unwrap();
             assert_eq!(rewind, latency);
             assert!((distance - 2.7).abs() < EPS);
+        }
+    }
+
+    #[test]
+    fn missing_history_does_not_extend_rewind_or_invent_hits() {
+        let blocks = Blocks::default();
+        let mut m = Motion::default();
+        m.record(820, [0., 64., 3.], false);
+        m.record(810, [0., 64., 2.], false);
+        m.record(960, [f64::NAN, 64., 2.], false);
+        let hit = |ping| {
+            m.hit(
+                &blocks,
+                "world",
+                [2., 64., 3.],
+                false,
+                ORIGIN,
+                0.,
+                0.,
+                false,
+                3.,
+                1000,
+                ping,
+            )
+        };
+        assert_eq!(hit(150), Err(Miss::Aim));
+        assert_eq!(hit(180).unwrap().1, 180);
+        assert!(hit(1000).unwrap().1 <= MAX_REWIND_MS);
+    }
+
+    #[test]
+    fn reach_and_block_checks_survive_rewind_at_all_pings() {
+        for ping in [10_u64, 30, 60, 100, 150] {
+            let mut blocks = Blocks::default();
+            let mut m = Motion::default();
+            m.record(1000 - ping, [0., 64., 3.31], false);
+            assert_eq!(
+                m.hit(
+                    &blocks,
+                    "world",
+                    [1., 64., 3.],
+                    false,
+                    ORIGIN,
+                    0.,
+                    0.,
+                    false,
+                    3.,
+                    1000,
+                    ping
+                ),
+                Err(Miss::Reach)
+            );
+            blocks.restore("world", &[([0, 65, 1], 1)]).unwrap();
+            m.record(1000 - ping, [0., 64., 3.], false);
+            assert_eq!(
+                m.hit(
+                    &blocks,
+                    "world",
+                    [1., 64., 3.],
+                    false,
+                    ORIGIN,
+                    0.,
+                    0.,
+                    false,
+                    3.,
+                    1000,
+                    ping
+                ),
+                Err(Miss::Obstructed)
+            );
         }
     }
 

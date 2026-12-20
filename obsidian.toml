@@ -7,7 +7,7 @@ operators = []
 pvp = true
 reach = 3.0
 
-# Reserve practice0, practice1 and practice2 for managed 1v1 arenas.
+# Reserve practice0 through practice31 for temporary Practice matches.
 [practice]
 enabled = true
 # Reserve the non-PvP lobby while Practice is enabled.

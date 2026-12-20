@@ -345,7 +345,7 @@ impl Player {
                 && self.inventory.has_arrow()
             {
                 let before = rt.events.len();
-                self.launch(stack, power, rt);
+                self.launch(stack, power, rt, now);
                 if rt.events.len() == before {
                     return;
                 }
@@ -401,7 +401,7 @@ impl Player {
                     self.items.next_throw = now + 150;
                     let cost = rt.projectiles.rod_cost(self.id);
                     let before = rt.events.len();
-                    self.launch(stack, 1., rt);
+                    self.launch(stack, 1., rt, now);
                     if let Some(first) = rt.events.get(before) {
                         let reel = matches!(first, projectiles::Event::Packet(_, (79, _)));
                         self.item_sound(others, if reel { Sound::Reel } else { Sound::Cast });
@@ -425,7 +425,7 @@ impl Player {
                     && !stack.is_empty()
                 {
                     let before = rt.events.len();
-                    self.launch(Stack::new(item, 1), 1., rt);
+                    self.launch(Stack::new(item, 1), 1., rt, now);
                     if rt.events.len() == before {
                         return true;
                     }
@@ -594,7 +594,7 @@ impl Player {
                     }
                     let occupied: Vec<_> = others
                         .iter()
-                        .filter(|p| p.world == self.world)
+                        .filter(|p| !p.spectating && p.world == self.world)
                         .map(|p| p.pos)
                         .chain([self.pos])
                         .collect();

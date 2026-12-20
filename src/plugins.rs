@@ -53,6 +53,7 @@ struct Host {
     dirty: bool,
     commands: BTreeMap<String, (i32, bool)>,
     running: bool,
+    practice_event: bool,
     actor: i32,
     admin: bool,
     args: String,
@@ -172,6 +173,33 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     l.func_wrap("obsidian", "is_admin", |c: Caller<'_, Host>| {
         i32::from(c.data().admin)
     })?;
+    // Display labels are read-only metadata, independent of a player's session.
+    l.func_wrap(
+        "obsidian",
+        "practice_name",
+        |mut c: Caller<'_, Host>, category: i32, index: i32, ptr: i32, cap: i32| -> i32 {
+            if !c.data_mut().budget() || ptr < 0 || cap < 0 {
+                return -1;
+            }
+            let name = match category {
+                0 => obsidian_practice::MAPS.get(index as usize).copied(),
+                1 => obsidian_practice::Kit::ALL
+                    .get(index as usize)
+                    .map(|kit| kit.name()),
+                _ => None,
+            };
+            let Some(name) = name.filter(|s| s.len() <= cap as usize) else {
+                return -1;
+            };
+            let Some(memory) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+                return -1;
+            };
+            if memory.write(&mut c, ptr as usize, name.as_bytes()).is_err() {
+                return -1;
+            }
+            name.len() as i32
+        },
+    )?;
     l.func_wrap(
         "obsidian",
         "args",
@@ -209,6 +237,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             if h.actor <= 0
                 || h.ui.len() >= 16
                 || !(1..=9).contains(&kind)
+                || (h.practice_event && kind > 5)
                 || text.chars().any(|ch| ch.is_control() && ch != '\n')
             {
                 return 0;
@@ -311,6 +340,7 @@ impl Plugin {
     fn call(&mut self, args: (i32, i32, i32, i32)) -> Result<i32, wasmi::Error> {
         let h = self.store.data_mut();
         h.actor = args.1;
+        h.practice_event = matches!(args.0, 18..=20);
         h.admin = args.0 == 10 && args.3 != 0;
         h.calls = 0;
         if !matches!(args.0, 10 | 14) {
@@ -481,7 +511,7 @@ impl Plugins {
         }
         Ok(())
     }
-    /// Join, leave, attack, lethal hit, tick. Combine actions in sorted file
+    /// Combine actions in sorted file
     /// order, filtering effects irrelevant to the event. Veto overrides actions.
     pub fn event(&mut self, kind: i32, actor: i32, target: i32, value: i32) -> i32 {
         let mask = match kind {
@@ -489,7 +519,7 @@ impl Plugins {
             2 => 16 | 32,
             3 | 6..=9 | 12 | 14 | 15 | 17 => 1,
             4 => 4 | 8,
-            5 | 13 | 16 => 0,
+            5 | 13 | 16 | 18..=20 => 0,
             _ => return 0,
         };
         let mut flags = 0;
@@ -514,6 +544,41 @@ mod tests {
 
     fn module(body: &str) -> Plugin {
         Plugin::new("test".into(),format!(r#"(module (func (export "obsidian_event") (param i32 i32 i32 i32) (result i32) {body}))"#).as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn practice_events_only_notify_the_actor() {
+        let plugin=Plugin::new("practice".into(),br#"(module
+            (import "obsidian" "practice_name" (func $name (param i32 i32 i32 i32) (result i32)))
+            (import "obsidian" "ui" (func $ui (param i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "Win")
+            (func (export "obsidian_event") (param $kind i32) (param $actor i32) (param $target i32) (param $value i32) (result i32)
+                (if (call $ui (i32.const 7) (i32.const 0) (i32.const 3)) (then unreachable))
+                (if (i32.eq (local.get $kind) (i32.const 18)) (then
+                    (drop (call $ui (i32.const 2) (i32.const 16)
+                        (call $name (i32.const 1) (local.get $value) (i32.const 16) (i32.const 32))))))
+                (if (i32.eq (local.get $kind) (i32.const 19)) (then
+                    (if (i32.and (i32.eq (local.get $target) (local.get $actor)) (local.get $value)) (then
+                        (drop (call $ui (i32.const 3) (i32.const 0) (i32.const 3)))))))
+                (if (i32.eq (local.get $kind) (i32.const 20)) (then
+                    (drop (call $ui (i32.const 1) (i32.const 16)
+                        (call $name (i32.const 0) (local.get $value) (i32.const 16) (i32.const 32))))))
+                i32.const -1))"#).unwrap();
+        let mut plugins = Plugins(vec![plugin]);
+        assert_eq!(plugins.event(18, 42, 0, 1), 0);
+        assert_eq!(plugins.event(19, 42, 42, 1), 0);
+        assert_eq!(plugins.event(20, 77, 42, 0), 0);
+        let ui = plugins.drain_ui();
+        assert_eq!(
+            ui.iter()
+                .map(|e| (e.actor, e.kind, e.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(42, 2, "nodebuff"), (42, 3, "Win"), (77, 1, "Citadel")]
+        );
+        plugins.event(20, 77, 42, -1);
+        assert!(plugins.drain_ui().is_empty());
+        assert_eq!(plugins.names().len(), 1);
     }
 
     #[test]

@@ -13,3 +13,6 @@
 /online-test/crash-reports/
 
 *.jar
+
+/backups/
+/online-test/backups/

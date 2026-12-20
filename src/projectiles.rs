@@ -78,6 +78,14 @@ fn direction(yaw: f32, pitch: f32, speed: f64) -> Point {
     let (sp, cp) = f64::from(pitch).to_radians().sin_cos();
     [-sy * cp * speed, -sp * speed, cy * cp * speed]
 }
+// Bias only the vertical component. Rotating the whole look vector by -20°
+// introduces sideways drift when a potion is thrown straight down.
+fn bottle_direction(yaw: f32, pitch: f32) -> Point {
+    let mut d = direction(yaw, pitch, 1.);
+    d[1] = -f64::from(pitch - 20.).to_radians().sin();
+    let length = distance(d, [0.; 3]).max(1e-8);
+    d.map(|n| n * 0.5 / length)
+}
 fn along(pos: Point, v: Point, t: f64) -> Point {
     std::array::from_fn(|i| pos[i] + v[i] * t)
 }
@@ -179,7 +187,7 @@ impl Body {
     fn pickup(&self) -> Option<Stack> {
         if self.dropped {
             Some(self.stack)
-        } else if self.embedded.is_some() {
+        } else if self.embedded.is_some() && self.stack.item == Item::Bow {
             Some(Stack::new(Item::Arrow, 1))
         } else {
             None
@@ -220,7 +228,9 @@ impl Body {
                 // A wall hit places the pearl centre closer to the wall than
                 // the player's half-width. Back up on the incoming ray only.
                 let speed = distance(self.v, [0.; 3]).max(1e-8);
-                for n in 0..=16 {
+                // A ceiling strike can require a full standing body's
+                // clearance. Never search beyond two blocks or across solids.
+                for n in 0..=32 {
                     let pos = along(self.pos, self.v, -f64::from(n) * 0.0625 / speed);
                     if !blocks.clear(&self.world, self.pos, pos) {
                         break;
@@ -287,10 +297,19 @@ impl Body {
                 if item == Item::FishingRod {
                     self.hooked = hit;
                     if let Some(target) = hit {
+                        if let Some(t) = targets
+                            .iter()
+                            .find(|t| t.id == target && t.world == self.world)
+                        {
+                            self.pos = offset(t.pos, if t.sneak { 0.8 } else { 1. });
+                        }
                         out.push(self.packet(self.hook_packet(target)))
                     }
                     self.resting = true;
                     self.v = [0.; 3];
+                    for packet in players::movement(self.id, self.pos, 0., 0., true) {
+                        out.push(self.packet(packet));
+                    }
                     out.push(self.packet(players::velocity(self.id, self.v)));
                     return true;
                 }
@@ -312,6 +331,14 @@ impl Body {
         {
             return false;
         }
+        if let Some(id) = self.hooked {
+            let Some(t) = targets.iter().find(|t| t.id == id && t.world == self.world) else {
+                return false;
+            };
+            self.pos = offset(t.pos, if t.sneak { 0.8 } else { 1. });
+        }
+        // Check the refreshed hook position. A player can teleport between
+        // ticks and must not be pulled across the arena by the old line.
         if !self.dropped
             && self.stack.item == Item::FishingRod
             && !targets.iter().any(|t| {
@@ -322,12 +349,6 @@ impl Body {
             })
         {
             return false;
-        }
-        if let Some(id) = self.hooked {
-            let Some(t) = targets.iter().find(|t| t.id == id && t.world == self.world) else {
-                return false;
-            };
-            self.pos = offset(t.pos, 1.);
         }
         if self.embedded.is_some_and(|p| !blocks.solid(&self.world, p)) {
             self.resting = false;
@@ -396,6 +417,9 @@ impl Body {
                     self.v = [0.; 3];
                     out.push(self.packet(players::velocity(self.id, self.v)));
                 } else {
+                    if self.stack.item == Item::FishingRod {
+                        self.embedded = Some(cell(hi));
+                    }
                     return self.impact(None, targets, blocks, out);
                 }
             } else {
@@ -498,8 +522,8 @@ impl Projectiles {
         stack: Stack,
         power: f64,
     ) -> Vec<Event> {
-        let (speed, angle) = match stack.item {
-            Item::Bow if power >= 0.1 => (3. * power.min(1.), pitch),
+        let mut v = match stack.item {
+            Item::Bow if power >= 0.1 => direction(yaw, pitch, 3. * power.min(1.)),
             Item::FishingRod => {
                 if let Some(i) = self.active.iter().position(|e| {
                     e.owner == owner.id && !e.dropped && e.stack.item == Item::FishingRod
@@ -508,6 +532,7 @@ impl Projectiles {
                     let mut out = vec![rod.destroy()];
                     if let Some(target) = rod.hooked
                         && rod.world == owner.world
+                        && distance(owner.pos, rod.pos) < 32.
                     {
                         let mut velocity = std::array::from_fn(|i| {
                             ((owner.pos[i] - rod.pos[i]) * 0.1).clamp(-1., 1.)
@@ -523,13 +548,14 @@ impl Projectiles {
                     }
                     return out;
                 }
-                (1.5, pitch)
+                direction(yaw, pitch, 1.5)
             }
-            Item::EnderPearl | Item::Snowball | Item::Egg => (1.5, pitch),
-            Item::SplashHealing | Item::SplashSpeed | Item::SplashPoison => (0.5, pitch - 20.),
+            Item::EnderPearl | Item::Snowball | Item::Egg => direction(yaw, pitch, 1.5),
+            Item::SplashHealing | Item::SplashSpeed | Item::SplashPoison => {
+                bottle_direction(yaw, pitch)
+            }
             _ => return vec![],
         };
-        let mut v = direction(yaw, angle, speed);
         if stack.item != Item::FishingRod {
             for (i, n) in v.iter_mut().enumerate() {
                 if i != 1 || !owner.ground {
@@ -741,6 +767,78 @@ mod tests {
             holding_rod: true,
         }
     }
+    #[test]
+    fn vertical_potions_land_at_feet_regardless_of_yaw() {
+        let mut p = Projectiles::default();
+        let mut owner = player(1, 0.5);
+        owner.pos[0] = 0.5;
+        let blocks = Blocks::default();
+        for yaw in [0., 90., 135., -90.] {
+            p.launch(&owner, yaw, 90., Stack::new(Item::SplashHealing, 1), 1.);
+            let [x, y, z] = p.active[0].v;
+            assert!(x.hypot(z) < 1e-8 && (y + 0.5).abs() < 1e-8);
+            let events: Vec<_> = (0..4)
+                .flat_map(|_| p.tick(std::slice::from_ref(&owner), &blocks))
+                .collect();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e,Event::Splash{target:1,strength,..} if *strength>0.999))
+            );
+            assert!(p.active.is_empty());
+        }
+    }
+
+    #[test]
+    fn ceiling_pearl_has_headroom_and_no_wall_crossing() {
+        let mut blocks = Blocks::default();
+        blocks.restore("main", &[([0, 66, 0], 1)]).unwrap();
+        let mut owner = player(1, 0.5);
+        owner.pos[0] = 0.5;
+        let mut p = Projectiles::default();
+        p.launch(&owner, 0., -90., Stack::new(Item::EnderPearl, 1), 1.);
+        let events = p.tick(&[owner], &blocks);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event,Event::Teleport{owner:1,pos} if
+            (64.0..=64.2).contains(&pos[1]) && !blocks.collides("main",*pos)))
+        );
+    }
+
+    #[test]
+    fn rod_releases_mined_support_without_offering_arrow_pickup() {
+        let mut blocks = Blocks::default();
+        blocks.restore("main", &[([0, 65, 1], 1)]).unwrap();
+        let mut p = Projectiles::default();
+        let owner = player(1, 0.);
+        p.launch(&owner, 0., 0., Stack::new(Item::FishingRod, 1), 1.);
+        let targets = std::slice::from_ref(&owner);
+        p.tick(targets, &blocks);
+        assert_eq!(p.rod_cost(1), 2);
+        assert!(p.active[0].pickup().is_none());
+        let y = p.active[0].pos[1];
+        blocks.restore("main", &[]).unwrap();
+        p.tick(targets, &blocks);
+        assert!(p.active[0].pos[1] < y);
+        assert_eq!(p.rod_cost(1), 0);
+    }
+
+    #[test]
+    fn rod_tether_uses_current_position_before_pull() {
+        let mut p = Projectiles::default();
+        let owner = player(1, 0.);
+        let mut victim = player(2, 1.);
+        let blocks = Blocks::default();
+        p.launch(&owner, 0., 0., Stack::new(Item::FishingRod, 1), 1.);
+        p.tick(&[owner.clone(), victim.clone()], &blocks);
+        assert_eq!(p.active[0].hooked, Some(2));
+        victim.pos[2] = 40.;
+        let events = p.tick(&[owner, victim], &blocks);
+        assert!(p.active.is_empty());
+        assert!(matches!(events.as_slice(), [Event::Packet(_, (79, _))]));
+    }
+
     #[test]
     fn rod_swap_destroys_hook_without_pull() {
         let mut p = Projectiles::default();

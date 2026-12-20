@@ -1,0 +1,547 @@
+//! Passive PvP telemetry. All timestamps are monotonic milliseconds.
+//! Nothing in this module accepts/rejects gameplay, changes a score or issues
+//! sanctions. Thresholds indicate events worth reviewing, not proof.
+use super::Player;
+use crate::ui;
+
+const COOLDOWN: u64 = 10_000;
+const LAG_MS: u64 = 350;
+const MAX_PENDING: usize = 9;
+const CLICK_SAMPLES: usize = 40;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Check {
+    Spam,
+    ClickRate,
+    Cadence,
+    Reach,
+    Aim,
+    Speed,
+    Hover,
+    Impulse,
+    Pitch,
+}
+
+struct Evidence {
+    check: Check,
+    time: u64,
+    detail: String,
+}
+
+#[derive(Default)]
+struct Traffic {
+    start: Option<u64>,
+    total: u32,
+    moves: u32,
+    attacks: u32,
+    swings: u32,
+}
+
+#[derive(Default)]
+struct Cadence {
+    previous: Option<u64>,
+    count: usize,
+    sum: u64,
+    squares: u64,
+}
+
+impl Cadence {
+    fn sample(&mut self, now: u64) -> Option<(f64, f64)> {
+        let then = self.previous.replace(now)?;
+        let gap = now.saturating_sub(then);
+        // Packet bursts and 20 Hz client ticks are not reliable evidence.
+        if !(20..=145).contains(&gap) {
+            *self = Self {
+                previous: Some(now),
+                ..Self::default()
+            };
+            return None;
+        }
+        self.count += 1;
+        self.sum += gap;
+        self.squares += gap * gap;
+        if self.count < CLICK_SAMPLES {
+            return None;
+        }
+        let mean = self.sum as f64 / self.count as f64;
+        let deviation = (self.squares as f64 / self.count as f64 - mean * mean)
+            .max(0.)
+            .sqrt();
+        *self = Self {
+            previous: Some(now),
+            ..Self::default()
+        };
+        let tick_error = (mean - (mean / 50.).round() * 50.).abs();
+        (mean <= 100. && deviation <= 1.5 && tick_error >= 4.).then_some((mean, deviation))
+    }
+}
+
+#[derive(Default)]
+struct Runs {
+    first: Option<u64>,
+    count: u16,
+}
+impl Runs {
+    fn add(&mut self, now: u64, period: u64, threshold: u16) -> bool {
+        if self.first.is_none_or(|t| now.saturating_sub(t) > period) {
+            self.first = Some(now);
+            self.count = 0;
+        }
+        self.count += 1;
+        if self.count < threshold {
+            return false;
+        }
+        *self = Self::default();
+        true
+    }
+}
+
+#[derive(Default)]
+struct Motion {
+    last: Option<u64>,
+    start: Option<u64>,
+    path: f64,
+    samples: u32,
+    fast_windows: u8,
+    hover_start: Option<u64>,
+    hover_samples: u32,
+    hover_path: f64,
+    impulse: Option<Response>,
+    grace: u64,
+    weak: Runs,
+}
+struct Response {
+    start: u64,
+    horizontal: f64,
+    vertical: f64,
+    traveled: f64,
+    rise: f64,
+    samples: u32,
+}
+
+#[derive(Default)]
+pub struct Watch {
+    alerts: bool,
+    next_alert: u64,
+    pending: Vec<Evidence>,
+    cooldown: [u64; MAX_PENDING],
+    traffic: Traffic,
+    clicks: Cadence,
+    reach: Runs,
+    aim: Runs,
+    rotated: bool,
+    pitch: Runs,
+    motion: Motion,
+    fast: bool,
+    special: bool,
+}
+
+impl Watch {
+    pub fn toggle(&mut self) -> String {
+        self.alerts = !self.alerts;
+        self.next_alert = 0;
+        (if self.alerts {
+            "Watch alerts enabled (review only)"
+        } else {
+            "Watch alerts disabled"
+        })
+        .into()
+    }
+    fn report(&mut self, check: Check, now: u64, detail: impl FnOnce() -> String) {
+        let next = &mut self.cooldown[check as usize];
+        if now < *next || self.pending.len() >= MAX_PENDING {
+            return;
+        }
+        *next = now.saturating_add(COOLDOWN);
+        self.pending.push(Evidence {
+            check,
+            time: now,
+            detail: detail(),
+        });
+    }
+    pub fn packet(&mut self, kind: i32, now: u64) {
+        // Count attacks separately from swings so one click isn't counted twice.
+        self.rotated |= matches!(kind, 31 | 32);
+        let t = &mut self.traffic;
+        let elapsed = now.saturating_sub(*t.start.get_or_insert(now));
+        t.total = t.total.saturating_add(1);
+        match kind {
+            1 => t.attacks = t.attacks.saturating_add(1),
+            30..=33 => t.moves = t.moves.saturating_add(1),
+            46 => t.swings = t.swings.saturating_add(1),
+            _ => (),
+        }
+        if elapsed >= 1000 || t.total >= 500 {
+            let frame = std::mem::take(t);
+            let span = elapsed.max(1000);
+            let rate = |count: u32| u64::from(count) * 1000 / span;
+            if rate(frame.total) > 240 || rate(frame.moves) > 90 {
+                self.report(Check::Spam, now, || {
+                    format!(
+                        "{} packets in {elapsed}ms moves={} attacks={} swings={} (bursts possible)",
+                        frame.total, frame.moves, frame.attacks, frame.swings
+                    )
+                });
+            }
+            if rate(frame.attacks) > 26 || rate(frame.swings) > 32 {
+                self.report(Check::ClickRate, now, || {
+                    format!(
+                        "attacks={} swings={} in {elapsed}ms (legacy rapid clicks enabled)",
+                        frame.attacks, frame.swings
+                    )
+                });
+            }
+        }
+        if kind == 1
+            && let Some((mean, sigma)) = self.clicks.sample(now)
+        {
+            self.report(Check::Cadence,now,||format!("{CLICK_SAMPLES} attack intervals mean={mean:.1}ms sd={sigma:.1}ms (clock quantization possible)"));
+        }
+    }
+
+    /// The caller performs the actual rewind and ray vs hitbox test. A rejected
+    /// angle is tracked separately from reach; obstruction should be excluded.
+    pub fn hit(&mut self, distance: f64, limit: f64, on_target: bool, now: u64, ping: u64) {
+        if !distance.is_finite()
+            || !limit.is_finite()
+            || distance < 0.
+            || limit <= 0.
+            || ping > LAG_MS
+        {
+            self.reach = Runs::default();
+            self.aim = Runs::default();
+            return;
+        }
+        let slack = 0.25 + ping as f64 * 0.002;
+        if distance > limit + slack {
+            if self.reach.add(now, 2500, 4) {
+                self.report(Check::Reach,now,||format!("4 long attempts in 2.5s, last={distance:.2} limit={limit:.2} allowance={slack:.2} ping={ping}ms on_ray={on_target}"));
+            }
+        } else if !on_target && distance > 0.6 {
+            if self.aim.add(now, 1500, 8) {
+                self.report(Check::Aim,now,||format!("8 ray/hitbox misses in 1.5s, last={distance:.2} limit={limit:.2} ping={ping}ms (target movement possible)"));
+            }
+        } else if on_target {
+            self.aim = Runs::default();
+            self.reach = Runs::default();
+        }
+    }
+
+    // Sample at most once per simulation tick and only after a rotation update.
+    // Yaw is deliberately unbounded: the vanilla client can turn repeatedly.
+    fn rotation(&mut self, pitch: f32, now: u64) {
+        if !std::mem::take(&mut self.rotated) {
+            return;
+        }
+        if pitch.is_finite() && pitch.abs() <= 90.01 {
+            self.pitch = Runs::default();
+        } else if self.pitch.add(now, 1500, 3) {
+            self.report(Check::Pitch,now,||format!("3 pitch samples outside +/-90 degrees in 1.5s, last={pitch:.2} (check client mods)"));
+        }
+    }
+
+    pub fn reset_motion(&mut self) {
+        self.rotated = false;
+        self.pitch = Runs::default();
+        self.motion = Motion::default();
+        self.reach = Runs::default();
+        self.aim = Runs::default();
+    }
+    pub fn context(&mut self, fast: bool, special: bool) {
+        if special || fast != self.fast || special != self.special {
+            self.motion = Motion::default();
+        }
+        self.fast = fast;
+        self.special = special;
+    }
+    pub fn impulse(&mut self, v: [f64; 3], now: u64) {
+        if !v.iter().all(|n| n.is_finite()) {
+            return;
+        }
+        let m = &mut self.motion;
+        m.start = None;
+        m.path = 0.;
+        m.samples = 0;
+        m.fast_windows = 0;
+        m.hover_start = None;
+        m.grace = now.saturating_add(1100);
+        let horizontal = v[0].hypot(v[2]);
+        m.impulse = (horizontal >= 0.25 && v[1] >= 0.20).then_some(Response {
+            start: now,
+            horizontal,
+            vertical: v[1],
+            traveled: 0.,
+            rise: 0.,
+            samples: 0,
+        });
+    }
+
+    pub fn movement(&mut self, from: [f64; 3], to: [f64; 3], ground: bool, now: u64, ping: u64) {
+        if self.special || ping > LAG_MS || !from.iter().chain(&to).all(|n| n.is_finite()) {
+            self.motion = Motion::default();
+            return;
+        }
+        let horizontal = (to[0] - from[0]).hypot(to[2] - from[2]);
+        let dy = to[1] - from[1];
+        // Do not infer motion across a network stall, a teleport or a clock reset.
+        if self
+            .motion
+            .last
+            .is_some_and(|last| now < last || now - last > 500)
+        {
+            self.motion = Motion::default();
+        }
+        self.motion.last = Some(now);
+        if let Some(response) = &mut self.motion.impulse {
+            response.traveled += horizontal;
+            response.rise += dy.max(0.);
+            response.samples = response.samples.saturating_add(1);
+            let elapsed = now.saturating_sub(response.start);
+            if elapsed >= 300 + ping
+                && let Some(v) = self.motion.impulse.take()
+            {
+                if elapsed <= 900 && v.samples >= 4 && v.traveled < 0.08 && v.rise < 0.07 {
+                    if self.motion.weak.add(now, 12000, 3) {
+                        self.report(Check::Impulse,now,||format!("3 weak responses in 12s, impulse xz={:.2} y={:.2} moved={:.2} rose={:.2} over {elapsed}ms ping={ping}ms (walls or ceiling possible)",v.horizontal,v.vertical,v.traveled,v.rise));
+                    }
+                } else {
+                    self.motion.weak = Runs::default();
+                }
+            }
+        }
+        if now < self.motion.grace {
+            return;
+        }
+        let m = &mut self.motion;
+        let elapsed = now.saturating_sub(*m.start.get_or_insert(now));
+        m.path += horizontal;
+        m.samples = m.samples.saturating_add(1);
+        let mut speed_event = None;
+        if elapsed >= 1000 {
+            let bps = m.path * 1000. / elapsed as f64;
+            let limit = (if self.fast { 13. } else { 9.5 }) + ping as f64 * 0.004;
+            if m.samples >= 10 && bps > limit {
+                m.fast_windows += 1;
+                if m.fast_windows >= 2 {
+                    speed_event = Some((bps, limit, m.samples));
+                    m.fast_windows = 0;
+                }
+            } else {
+                m.fast_windows = 0;
+            }
+            m.path = 0.;
+            m.samples = 0;
+            m.start = Some(now);
+        }
+        // A fall, jump apex or sporadic stationary updates cannot by themselves
+        // produce a hover notice. Require sustained lateral motion at level Y.
+        let mut hover_event = None;
+        if ground || dy.abs() > 0.012 {
+            m.hover_start = None;
+        } else {
+            if m.hover_start.is_none() {
+                m.hover_samples = 0;
+                m.hover_path = 0.;
+            }
+            let time = now.saturating_sub(*m.hover_start.get_or_insert(now));
+            m.hover_path += horizontal;
+            m.hover_samples = m.hover_samples.saturating_add(1);
+            if time >= 1750 && m.hover_samples >= 20 && m.hover_path >= 1.5 {
+                hover_event = Some((time, m.hover_samples, m.hover_path));
+                m.hover_start = None;
+            }
+        }
+        if let Some((bps, limit, count)) = speed_event {
+            self.report(Check::Speed,now,||format!("2 fast windows, last={bps:.1} blocks/s threshold={limit:.1}, samples={count} ping={ping}ms (check ice and boosts)"));
+        }
+        if let Some((time, count, path)) = hover_event {
+            self.report(Check::Hover,now,||format!("level airborne motion for {time}ms, path={path:.1} samples={count} ping={ping}ms (check edges and special blocks)"));
+        }
+    }
+}
+
+pub(super) fn tick(players: &mut [Player], now: u64) {
+    use std::io::Write;
+    let mut first = None;
+    let mut count = 0usize;
+    for p in players.iter_mut() {
+        if p.pending || p.dead || !p.ready {
+            p.watch.rotated = false;
+        } else {
+            p.watch.rotation(p.pitch, now);
+        }
+        if p.watch.pending.is_empty() {
+            continue;
+        }
+        let world: String = p
+            .world
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(48)
+            .collect();
+        for e in p.watch.pending.drain(..) {
+            let summary = format!("{} #{} {:?} | {}", p.name, p.id, e.check, e.detail);
+            // Context is sampled when the simulation drains the report.
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "[watch t={}ms] {} | world={} pos={:.2},{:.2},{:.2} yaw={:.1} pitch={:.1} ping={}ms ground={} sprint={} sneak={} speed_effect={} teleport_pending={} corrections={}",
+                e.time,
+                summary,
+                world,
+                p.pos[0],
+                p.pos[1],
+                p.pos[2],
+                p.yaw,
+                p.pitch,
+                p.latency,
+                p.ground,
+                p.sprint,
+                p.sneak,
+                p.fast,
+                p.pending,
+                p.diagnostics.corrections
+            );
+            count += 1;
+            first.get_or_insert(summary);
+        }
+    }
+    let Some(summary) = first else { return };
+    let extra = if count > 1 {
+        format!(" (+{} more in log)", count - 1)
+    } else {
+        String::new()
+    };
+    let packet = ui::chat(&format!("[Watch] Review {summary}{extra}"));
+    for p in players {
+        if p.admin && p.watch.alerts && p.ready && !p.closed && now >= p.watch.next_alert {
+            // Player::emit marks a player closed if their queue is full.
+            // Telemetry is optional, so discard this notification on pressure.
+            let _ = p.out.try_send(packet.clone());
+            p.watch.next_alert = now.saturating_add(750);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn raised(w: &Watch, c: Check) -> bool {
+        w.pending.iter().any(|e| e.check == c)
+    }
+    #[test]
+    fn pitch_needs_distinct_updates_and_accepts_vertical_look() {
+        let mut w = Watch::default();
+        w.packet(31, 0);
+        for n in 0..5 {
+            w.rotation(91., n * 50);
+        }
+        assert!(w.pending.is_empty());
+        w.packet(32, 300);
+        w.rotation(-90., 300);
+        for n in 1..=3 {
+            w.packet(32, 300 + n * 50);
+            w.rotation(120., 300 + n * 50);
+        }
+        assert!(raised(&w, Check::Pitch));
+    }
+    #[test]
+    fn distinguishes_clock_ticks_from_mechanical_cadence() {
+        let mut w = Watch::default();
+        for n in 0..100 {
+            w.packet(1, n * 50);
+            w.packet(46, n * 50);
+        }
+        assert!(w.pending.is_empty());
+        for n in 0..100 {
+            w.packet(1, 6000 + n * 67);
+        }
+        assert!(raised(&w, Check::Cadence));
+        assert_eq!(w.pending.len(), 1);
+    }
+    #[test]
+    fn gaps_and_high_ping_do_not_count_as_reach_or_aim() {
+        let mut w = Watch::default();
+        for n in 0..10 {
+            w.hit(5., 3., true, n * 100, 500);
+        }
+        for n in 0..10 {
+            w.hit(4., 3., true, 1000 + n * 1000, 30);
+        }
+        assert!(w.pending.is_empty());
+        w.reset_motion();
+        for n in 0..5 {
+            w.hit(4., 3., true, 12000 + n * 100, 30);
+        }
+        assert!(raised(&w, Check::Reach));
+        for n in 0..9 {
+            w.hit(2., 3., false, 13000 + n * 100, 30);
+        }
+        assert!(raised(&w, Check::Aim));
+    }
+    #[test]
+    fn normal_jump_and_lag_are_not_hover() {
+        let mut w = Watch::default();
+        for n in 0..60 {
+            w.movement([0., 65., 0.], [0.25, 65.1, 0.], false, n * 50, 0);
+        }
+        assert!(w.pending.is_empty());
+        w.context(false, true);
+        for n in 60..100 {
+            w.movement([0.; 3], [0.9, 0., 0.], false, n * 50, 20);
+        }
+        assert!(w.pending.is_empty());
+        w.context(false, false);
+        for n in 100..150 {
+            w.movement([0.; 3], [0.7, 0., 0.], false, n * 50, 20);
+        }
+        assert!(raised(&w, Check::Speed));
+        assert!(raised(&w, Check::Hover));
+    }
+    #[test]
+    fn multiple_velocity_windows_are_required() {
+        let mut w = Watch::default();
+        for n in 0..3 {
+            let t = n * 700;
+            w.impulse([0.4, 0.3, 0.], t);
+            for k in 1..=7 {
+                w.movement([0.; 3], [0.; 3], true, t + 50 * k, 40);
+            }
+            assert_eq!(raised(&w, Check::Impulse), n == 2);
+        }
+        w.reset_motion();
+        assert!(w.motion.impulse.is_none());
+        assert_eq!(w.motion.weak.count, 0);
+    }
+    #[test]
+    fn spam_is_bounded_and_only_subscribed_admins_get_alerts() {
+        use std::sync::mpsc::sync_channel;
+        let mut receivers = Vec::new();
+        let mut players = Vec::new();
+        for id in 0..4 {
+            let (tx, rx) = sync_channel(1);
+            let mut p = Player::new(id, [0; 16], format!("test{id}"), tx, [0.; 3]);
+            p.ready = true;
+            p.admin = id != 0;
+            if id != 1 {
+                p.watch.toggle();
+            }
+            if id == 3 {
+                p.out.try_send((0, vec![])).unwrap();
+            }
+            players.push(p);
+            receivers.push(rx);
+        }
+        for n in 0..3000 {
+            players[0].watch.packet(1, n / 10);
+        }
+        assert!(raised(&players[0].watch, Check::Spam));
+        assert!(raised(&players[0].watch, Check::ClickRate));
+        assert_eq!(players[0].watch.pending.len(), 2);
+        tick(&mut players, 300);
+        assert!(receivers[0].try_recv().is_err());
+        assert!(receivers[1].try_recv().is_err());
+        assert_eq!(receivers[2].try_recv().unwrap().0, 125);
+        assert!(!players[3].closed);
+        assert!(players[0].watch.pending.is_empty());
+    }
+}

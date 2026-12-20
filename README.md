@@ -2,7 +2,7 @@
 
 # Obsidian
 
-Obsidian is a Minecraft Java Edition server written in Rust. Connect with a **Java 26.4.1** client to play with **1.7.10-inspired melee combat**. The server handles the protocol, physics, inventory and world simulation. The native Practice plugin runs 1v1 matches. WebAssembly modules can extend the server at runtime.
+Obsidian is a Minecraft Java Edition server written in Rust. Connect with a **Java 26.4.1** client to play with **1.7.10-inspired melee combat**. The server handles the protocol, physics, inventory and world simulation. The native Practice plugin runs duels and party matches. WebAssembly modules can extend the server at runtime.
 
 [Quick start](#quick-start) · [Combat](#combat) · [Worlds and player data](#worlds-and-player-data) · [Plugins](#plugins) · [Testing](#testing) · [German guide](docs/guide-de.md)
 
@@ -24,7 +24,7 @@ On Windows, `Start.cmd` also works. It uses the matching prebuilt executable whe
 2. Explore Astral Court or connect a second player to start a duel. New profiles start empty-handed.
 3. Use `/obsidian help` in chat to see your commands. Type `obsidian stop` in the server console to save and shut down.
 
-## Practice 1v1
+## Practice
 
 ![Citadel, Oasis and Glacier rendered from their block layouts](docs/images/practice.svg)
 
@@ -43,9 +43,11 @@ Join with two Java clients. Both players can type `/obsidian queue classic` to p
 
 **BuildUHC** enables building after the countdown. Use `/obsidian queue builduhc` or `/obsidian duel Alex builduhc`. Both players get Protection II diamond armor, a Sharpness III sword, a Power III bow, a rod, tools, 64 cobblestone, 64 planks, two water buckets and two lava buckets. Natural healing is disabled. The six golden apples heal four HP each. Three named golden apples act as Golden Heads and heal eight HP each over ten seconds. Building is limited to five layers above the arena floor. The original floor and walls are protected. The server discards all builds, liquid sources and pending flow on exit.
 
-Three arenas rotate between matches. Up to three pairs can play concurrently. Each match has a three-second countdown and a ten-minute time limit. Players return to their previous location with their original inventory, health and XP. Disconnecting forfeits a match. Persistent saves always use the pre-match profile.
+![Highlands, Zenith and Ember](docs/images/extra-maps.svg)
 
-The [Practice crate](plugins/practice) is compiled with the server. The shipped configuration enables it. Existing installations can add `[practice]` with `enabled = true` and restart. The world names `practice0`, `practice1` and `practice2` are reserved while enabled. Finish duels before reloading. The separate Wasm duel example changes server-wide join and combat rules and should stay inactive when using Practice.
+Up to 32 independent matches can run at once, subject to the configured player limit and available resources. Classic draws from Citadel, Oasis and Glacier. BuildUHC defaults to Highlands. NoDebuff and Combo draw from Zenith and Ember. Vote before the pairing to override the default. Each match has a three-second countdown and a ten-minute time limit. Players return to their previous location with their original inventory, health and XP. Disconnecting forfeits a match. Persistent saves always use the pre-match profile.
+
+The [Practice crate](plugins/practice) is compiled with the server. The shipped configuration enables it. Existing installations can add `[practice]` with `enabled = true` and restart. The world names `practice0` through `practice31` are reserved while enabled. Finish duels before reloading. The separate Wasm duel example changes server-wide join and combat rules and should stay inactive when using Practice.
 
 ### Astral Court
 
@@ -53,7 +55,35 @@ The shipped configuration sets `lobby = true` in `[practice]`. Players join on t
 
 The lobby uses the reserved name `lobby` and leaves the original `world` terrain intact. Set `lobby = false` and restart to resume regular world and position loading.
 
-## What's in 0.9
+## What's in 0.16
+
+In Astral Court, right-click a hotbar item or a lobby guide. The menu uses empty slots only. Your own items stay in place.
+
+| Command | Action |
+| --- | --- |
+| /obsidian menu | Open the Practice menu |
+| /obsidian editor classic | Swap two kit slots and save the layout |
+| /obsidian ranked classic | Join a rated 1v1 queue |
+| /obsidian unranked combo | Join a casual queue |
+| /obsidian vote Ember | Vote on the next map |
+| /obsidian rematch | Invite the last opponent to a casual duel |
+| /obsidian party invite Alex | Invite a party member |
+| /obsidian party accept | Join the party |
+| /obsidian party split classic | Split an even party into teams |
+| /obsidian party ffa combo | Play a free-for-all |
+| /obsidian party 2v2 nodebuff | Queue a pair or split four players |
+| /obsidian spectate Alex | Watch a match until it ends or use /obsidian leave |
+| /obsidian hide | Toggle other lobby players |
+| /obsidian profile, /obsidian history, /obsidian top classic | Inspect your record and the kit leaderboard |
+| /obsidian alerts | Toggle staff movement and combat alerts as an operator |
+
+Each kit starts at 1000 Elo. Only rated 1v1s change Elo. Two-player results and kit layouts live in worlds/practice.sqlite3. Matches with more than two participants do not enter individual history. Operator alerts are diagnostic and never automatically ban anyone.
+
+Run **obsidian backup** on the console. A clean stop also creates a snapshot. The last seven are retained. Run **node tools/restore.mjs --help** for verification and recovery into a new directory. Install the matching server and plugins separately. Keep an independent off-machine copy.
+
+See the [local load test guide](docs/load-test.md) for reproducible measurements. Protocol simulations cannot establish exact legacy combat parity or public capacity.
+
+## Server core
 
 - **Movement** — Ground and air acceleration, momentum when turning, collision checks and ping-aware recovery. A normal jump off a three-block ledge is safe.
 - **PvP** — Sprint resets, sword blocking, separate air knockback, directional hurt feedback and hit checks against recent target positions.
@@ -158,6 +188,7 @@ node tools/container-test.mjs target/debug/obsidian
 node tools/automation-test.mjs target/debug/obsidian
 node tools/practice-test.mjs target/debug/obsidian
 node tools/lobby-test.mjs target/debug/obsidian
+node tools/social-test.mjs target/debug/obsidian
 node tools/online-test.mjs target/debug/obsidian
 node tools/plugin-test.mjs target/debug/obsidian
 node tools/velocity-test.mjs target/debug/obsidian

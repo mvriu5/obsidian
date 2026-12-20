@@ -194,7 +194,7 @@ fn player_path(uuid: [u8; 16], name: &str, verified: bool) -> PathBuf {
     };
     Path::new("worlds/players").join(file)
 }
-fn verified(cfg: &Settings) -> bool {
+pub(super) fn verified(cfg: &Settings) -> bool {
     cfg.network.online_mode || std::env::var_os("OBSIDIAN_VELOCITY_SECRET").is_some()
 }
 pub(super) fn managed(cfg: &Settings, world: &str) -> bool {

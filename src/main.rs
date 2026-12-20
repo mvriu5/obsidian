@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", recipes::summary());
     let listener = TcpListener::bind((n.bind, cfg.port))?;
     listener.set_nonblocking(true)?;
-    let (tx, rx) = mpsc::sync_channel(1024);
+    let (tx, rx) = mpsc::sync_channel((n.max_players * 8).max(1024));
     ctrlc::set_handler(|| STOP.store(true, Relaxed))?;
     let game = thread::spawn(move || arena::run(rx, cfg, plugins));
     let console = tx.clone();

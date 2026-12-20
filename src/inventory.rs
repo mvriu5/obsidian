@@ -838,6 +838,26 @@ impl Inventory {
     pub(crate) fn player_slots_mut(&mut self) -> &mut [Stack] {
         &mut self.slots[9..OFF]
     }
+    /// Apply a destination-to-source permutation of storage and hotbar slots.
+    /// Reject malformed saved layouts before committing any changes.
+    pub fn apply_layout(&mut self, order: &[usize]) -> bool {
+        const N: usize = OFF - 9;
+        if order.len() != N {
+            return false;
+        }
+        let mut used = [false; N];
+        let mut next = [Stack::default(); N];
+        for (stack, &source) in next.iter_mut().zip(order) {
+            if source >= N || used[source] {
+                return false;
+            }
+            used[source] = true;
+            *stack = self.player_slots()[source];
+        }
+        self.player_slots_mut().copy_from_slice(&next);
+        self.changed();
+        true
+    }
     pub(crate) fn cursor(&self) -> Stack {
         self.cursor
     }
@@ -851,7 +871,12 @@ impl Inventory {
         self.state
     }
     pub(crate) fn changed(&mut self) {
-        self.state = (self.state + 1) & 0x7fff;
+        self.after_swap(self.state);
+    }
+    /// Continue the client menu revision across replacement inventories.
+    /// A queued click from the preceding inventory must not be accepted.
+    pub fn after_swap(&mut self, previous_state: i32) {
+        self.state = previous_state.wrapping_add(1) & 0x7fff;
         self.drag = None;
     }
     fn index(&self, hand: i32) -> Option<usize> {
@@ -1315,6 +1340,64 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kit_swap_rebases_revision_and_wraps_at_15_bits() {
+        let mut inv = Inventory::practice_kit(obsidian_practice::Kit::Classic);
+        let old = inv.state_id();
+        inv.after_swap(old);
+        assert_eq!(inv.state_id(), old + 1);
+        assert!(
+            inv.click(&[0, old as u8, 0, 36, 1, 4, 0, 0])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(inv.held(0).item, Item::IronSword);
+        inv.after_swap(32767);
+        assert_eq!(inv.state_id(), 0);
+    }
+
+    #[test]
+    fn layout_is_atomic_and_never_duplicates_a_stack() {
+        let mut inv = Inventory::practice_kit(obsidian_practice::Kit::NoDebuff);
+        let original = inv.slots;
+        let state = inv.state_id();
+        let mut order: Vec<_> = (0..36).rev().collect();
+        for source in [27, 36, usize::MAX] {
+            order[35] = source;
+            assert!(!inv.apply_layout(&order));
+        }
+        assert!(!inv.apply_layout(&order[..35]));
+        order.push(0);
+        assert!(!inv.apply_layout(&order));
+        assert_eq!(inv.slots, original);
+        assert_eq!(inv.state_id(), state);
+    }
+
+    #[test]
+    fn layout_preserves_equipment_and_rejects_stale_clicks() {
+        let mut inv = Inventory::practice_kit(obsidian_practice::Kit::Combo);
+        inv.slots[OFF] = Stack::new(Item::Shield, 1);
+        inv.cursor = Stack::new(Item::Arrow, 3);
+        click(&mut inv, -999, 0, 5);
+        assert!(inv.drag.is_some());
+        let state = inv.state_id();
+        let old = inv.slots;
+        let mut order: Vec<_> = (0..36).collect();
+        order.rotate_right(1);
+        assert!(inv.apply_layout(&order));
+        assert!(inv.drag.is_none());
+        assert_eq!(inv.slots[MAIN + 1], old[MAIN]);
+        assert_eq!(inv.slots[9], old[OFF - 1]);
+        assert_eq!(&inv.slots[..9], &old[..9]);
+        assert_eq!(&inv.slots[OFF..], &old[OFF..]);
+        assert_ne!(inv.state_id(), state);
+        inv.click(&[0, state as u8, 0, 9, 0, 0, 0, 0]).unwrap();
+        assert_eq!(inv.cursor, Stack::new(Item::Arrow, 3));
+        order.rotate_left(2);
+        assert!(inv.apply_layout(&order));
+        assert_eq!(inv.slots, old);
+    }
 
     #[test]
     fn practice_loadouts_are_valid_fresh_inventories() {
