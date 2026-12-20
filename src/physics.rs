@@ -201,6 +201,36 @@ pub fn grounded(blocks: &Blocks, world: &str, pos: Vec3) -> bool {
     clip(blocks, world, pos, false, 1, -1e-5).abs() < EPS
 }
 
+/// Clip the next displacement before emitting velocity. Preserve the
+/// tangential component of glancing hits, including at a ceiling.
+pub fn clip_impulse(blocks: &Blocks, world: &str, mut pos: Vec3, sneak: bool, mut v: Vec3) -> Vec3 {
+    if !v.iter().all(|n| n.is_finite()) {
+        return [0.; 3];
+    }
+    let order = if v[0].abs() < v[2].abs() {
+        [1, 2, 0]
+    } else {
+        [1, 0, 2]
+    };
+    for axis in order {
+        v[axis] = clip(blocks, world, pos, sneak, axis, v[axis].clamp(-5., 5.));
+        pos[axis] += v[axis];
+    }
+    v
+}
+
+/// When the horizontal centers coincide choose a consistent opposite push for
+/// each side of the pair. A crouched player's head may be below the other feet.
+pub fn push_pair(id: i32, a: Vec3, sneak: bool, other: i32, b: Vec3, other_sneak: bool) -> Vec3 {
+    if id == other || bounds(a, sneak).1[1] <= b[1] || bounds(b, other_sneak).1[1] <= a[1] {
+        return [0.; 3];
+    }
+    if (a[0] - b[0]).hypot(a[2] - b[2]) < EPS {
+        return [if id < other { -0.05 } else { 0.05 }, 0., 0.];
+    }
+    push(a, b)
+}
+
 /// Soft entity collision: the other player receives the opposite impulse.
 pub fn push(a: Vec3, b: Vec3) -> Vec3 {
     let [x, y, z] = std::array::from_fn(|i| a[i] - b[i]);
@@ -247,6 +277,10 @@ impl Motion {
 
     pub fn impulse(&mut self, v: Vec3, now: u64) {
         self.impulse = Some((now, v));
+        // A hit and its first client response can be delivered in the same
+        // packet burst. Reserve one displacement at most; repeated impulses
+        // replace this floor rather than accumulating travel credit.
+        self.budget = self.budget.max(v[0].hypot(v[2]).min(5.));
         if v[1] > 0. {
             self.airborne = None;
         }
@@ -323,7 +357,7 @@ impl Motion {
             } else {
                 fall.start
             };
-            damage = (origin - pos[1] - SAFE_DROP - EPS).ceil().max(0.) as f32;
+            damage = (origin - pos[1] - SAFE_DROP - CLIENT_EPS).ceil().max(0.) as f32;
             self.fall = None;
             self.airborne = None;
         }
@@ -379,7 +413,7 @@ impl Motion {
         // over time, including the momentum left by a sprint or ice slide.
         // Never derive credit from an untrusted displacement itself.
         let base: f64 = rate * if has_speed { 1.4 } else { 1. };
-        let drag = if self.airborne.is_some() {
+        let drag = if self.airborne.is_some() || matches!(floor, Medium::Ice | Medium::BlueIce) {
             AIR_DRAG
         } else {
             0.546
@@ -396,7 +430,7 @@ impl Motion {
         if horizontal > budget + EPS
             || horizontal > 5.
             || delta[1] < -4.1
-            || delta[1] > STEP_HEIGHT + EPS + boost[1].max(self.bounce)
+            || delta[1] > STEP_HEIGHT + CLIENT_EPS + boost[1].max(self.bounce)
         {
             return None;
         }
@@ -644,6 +678,7 @@ impl Motion {
     ) -> Result<(f64, u64), Miss> {
         if !attacker.into_iter().chain(target).all(f64::is_finite)
             || !yaw.is_finite()
+            || !pitch.is_finite()
             || !(-90.0..=90.0).contains(&pitch)
             || !reach.is_finite()
             || reach <= 0.
@@ -728,6 +763,9 @@ impl Motion {
         // With missing samples, never turn a stale pose into additional
         // rewind time. Accept only the next pose within half a game tick.
         let (t, p, pose) = after.filter(|(t, ..)| *t - expected <= 25).ok_or(current)?;
+        if (p[0] - target[0]).hypot(p[2] - target[2]) > 5. || (p[1] - target[1]).abs() > 5. {
+            return Err(current);
+        }
         intersects(p, pose).map(|d| (d, now - t))
     }
 }
@@ -1541,5 +1579,55 @@ mod tests {
         assert!(check([0.2, 64., 0.]).unwrap().ground);
         assert!(push(ORIGIN, [0.25, 64., 0.])[0] < 0.);
         assert_eq!(push(ORIGIN, [1., 64., 0.]), [0.; 3]);
+    }
+    #[test]
+    fn overlapping_pairs_separate_and_respect_stance() {
+        let lhs = push_pair(2, ORIGIN, false, 3, ORIGIN, true);
+        let rhs = push_pair(3, ORIGIN, true, 2, ORIGIN, false);
+        assert_ne!(lhs, [0.; 3]);
+        assert_eq!(lhs, rhs.map(|n| -n));
+        let above = [0.1, 65.55, 0.];
+        assert_eq!(push_pair(2, ORIGIN, true, 3, above, false), [0.; 3]);
+        assert_ne!(push_pair(2, ORIGIN, false, 3, above, false), [0.; 3]);
+    }
+    #[test]
+    fn impulse_credit_survives_a_burst_and_does_not_stack() {
+        let mut m = Motion {
+            last: Some(100),
+            ..Motion::default()
+        };
+        for _ in 0..3 {
+            m.impulse([0.9, 0.5, 0.], 100);
+        }
+        let hit = [0.9, 64.5, 0.];
+        let b = Blocks::default();
+        assert!(
+            m.validate(&b, "a", ORIGIN, hit, 100, false, false, false)
+                .is_some()
+        );
+        assert!(
+            m.validate(&b, "a", hit, [1.8, 64.5, 0.], 100, false, false, false)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn fall_threshold_matches_collision_precision() {
+        for (height, damage) in [
+            (3. + CLIENT_EPS * 0.5, 0.),
+            (3. + CLIENT_EPS * 2., 1.),
+            (4. + CLIENT_EPS * 0.5, 1.),
+        ] {
+            let step = Motion::default().finish([0., 64. + height, 0.], ORIGIN, [0.; 3], true);
+            assert_eq!(step.damage, damage);
+        }
+    }
+    #[test]
+    fn wall_clips_normal_but_preserves_knockback_slide() {
+        let b = tile("stone");
+        let v = clip_impulse(&b, "a", [-0.3, 64., 0.5], false, [0.4, 0.4, 0.2]);
+        assert_eq!(v, [0., 0.4, 0.2]);
+        let tangent = clip_impulse(&b, "a", [-0.3, 64., 0.5], false, [-0.4, 0.4, 0.2]);
+        assert_eq!(tangent, [-0.4, 0.4, 0.2]);
     }
 }

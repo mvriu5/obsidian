@@ -23,6 +23,7 @@ const ADMIN: &[&str] = &[
     "debug damage",
     "debug packets",
     "reload",
+    "rollback",
     "alerts",
     "combat",
     "combat profile legacy",
@@ -54,9 +55,22 @@ struct Node<'a> {
 pub(crate) fn direct(name: &str, practice: bool) -> bool {
     PUBLIC.contains(&name) || (practice && crate::arena::practice::COMMANDS.contains(&name))
 }
-pub fn tree(admin: bool, plugin: &[String]) -> Packet {
+pub(crate) fn reserved(name: &str) -> bool {
+    direct(name, true)
+        || ADMIN
+            .iter()
+            .any(|path| path.split_ascii_whitespace().next() == Some(name))
+}
+pub fn tree(admin: bool, plugin: &[String], grants: &[String]) -> Packet {
     let mut nodes = vec![Node::default()];
-    let extra = if admin { ADMIN } else { &[] };
+    let extra = ADMIN.iter().filter(|path| {
+        let permission = match path.split_ascii_whitespace().next().unwrap() {
+            "reports" | "alerts" => "staff",
+            "rollback" => "reload",
+            other => other,
+        };
+        admin || grants.iter().any(|g| g == permission)
+    });
     let args: Vec<_> = plugin.iter().map(|name| format!("{name} <args>")).collect();
     for (prefix, path) in PUBLIC
         .iter()
@@ -130,9 +144,23 @@ mod tests {
     use crate::wire::{bytes, int, text};
 
     #[test]
+    fn role_paths_and_nested_plugin_suggestions() {
+        let (_, packet) = tree(
+            false,
+            &["stage".into(), "stage open".into()],
+            &["reload".into()],
+        );
+        let has = |word: &[u8]| packet.windows(word.len()).any(|w| w == word);
+        assert!(has(b"open") && has(b"rollback"));
+        assert!(!has(b"combat"));
+        assert!(reserved("rollback") && reserved("reports") && reserved("duel"));
+        assert!(!reserved("stage"));
+    }
+
+    #[test]
     fn advertised_paths_respect_permissions_and_optional_arguments() {
         for admin in [false, true] {
-            let (id, packet) = tree(admin, &["welcome".into(), "duel".into()]);
+            let (id, packet) = tree(admin, &["welcome".into(), "duel".into()], &[]);
             assert_eq!(id, 17);
             let mut r = packet.as_slice();
             let count = int(&mut r).unwrap() as usize;

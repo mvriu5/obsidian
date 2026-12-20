@@ -1,7 +1,10 @@
+#[path = "world_rules.rs"]
+mod world_rules;
 use obsidian_combat::Config;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+pub use world_rules::{Region, WorldRules};
 
 pub const PRACTICE_WORLDS: [&str; 32] = [
     "practice0",
@@ -65,6 +68,11 @@ pub struct Network {
     pub max_players: usize,
     pub packets_per_second: usize,
     pub motd: String,
+    pub outbound_kib_per_second: usize,
+    pub login_queue: usize,
+    pub login_wait_seconds: u64,
+    pub reconnect_grace_seconds: u64,
+    pub adaptive_delivery: bool,
     pub dashboard_port: u16,
 }
 impl Default for Network {
@@ -76,6 +84,11 @@ impl Default for Network {
             max_players: 16,
             packets_per_second: 300,
             motd: "Obsidian".into(),
+            outbound_kib_per_second: 2048,
+            login_queue: 12,
+            login_wait_seconds: 8,
+            reconnect_grace_seconds: 20,
+            adaptive_delivery: true,
             dashboard_port: 8766,
         }
     }
@@ -83,6 +96,10 @@ impl Default for Network {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
+    pub worlds: BTreeMap<String, WorldRules>,
+    #[serde(default)]
+    pub regions: BTreeMap<String, Vec<Region>>,
     #[serde(default = "default_view")]
     pub view_distance: i32,
     #[serde(default)]
@@ -117,12 +134,7 @@ impl Settings {
     }
 
     pub fn rules(&self, name: &str) -> (bool, f64, &Config) {
-        let w = self.instances.get(name);
-        (
-            self.pvp && w.and_then(|w| w.pvp).unwrap_or(true),
-            self.reach,
-            &self.combat,
-        )
+        (self.world_rules(name).pvp, self.reach, &self.combat)
     }
     pub fn populate(&self, worlds: &mut crate::world::Worlds) -> Result<(), String> {
         for (name, w) in &self.instances {
@@ -135,8 +147,10 @@ impl Settings {
         Ok(())
     }
     pub fn load() -> Result<Self, String> {
-        let cfg =
-            Self::parse(&std::fs::read_to_string("obsidian.toml").map_err(|e| e.to_string())?)?;
+        Self::load_from(&std::fs::read_to_string("obsidian.toml").map_err(|e| e.to_string())?)
+    }
+    pub fn load_from(s: &str) -> Result<Self, String> {
+        let cfg = Self::parse(s)?;
         if cfg.local_admin && std::env::var_os("OBSIDIAN_VELOCITY_SECRET").is_some() {
             return Err("Use local_admin=false with Velocity".into());
         }
@@ -190,6 +204,7 @@ impl Settings {
         let mut cfg: Self = toml::Value::Table(table)
             .try_into()
             .map_err(|e: toml::de::Error| e.to_string())?;
+        cfg.validate_world_rules()?;
         let n = &cfg.network;
         if !n.online_mode && !n.bind.is_loopback() {
             return Err("Offline mode requires a loopback address".into());
@@ -199,6 +214,10 @@ impl Settings {
             || !(-1..=65536).contains(&n.compression)
             || !(30..=2000).contains(&n.packets_per_second)
             || n.motd.len() > 256
+            || n.login_queue > 128
+            || !(1..=15).contains(&n.login_wait_seconds)
+            || n.reconnect_grace_seconds > 120
+            || !(64..=65536).contains(&n.outbound_kib_per_second)
             || cfg.port == 0
         {
             return Err("Invalid network limits".into());

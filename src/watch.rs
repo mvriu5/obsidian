@@ -509,7 +509,12 @@ fn drain(
     };
     let packet = ui::chat(&format!("[Watch] Review {summary}{extra}"));
     for p in players {
-        if p.admin && p.watch.alerts && p.ready && !p.closed && now >= p.watch.next_alert {
+        if (p.admin || p.staff_access)
+            && p.watch.alerts
+            && p.ready
+            && !p.closed
+            && now >= p.watch.next_alert
+        {
             // Player::emit marks a player closed if their queue is full.
             // Telemetry is optional, so discard this notification on pressure.
             let _ = p.out.try_send(packet.clone());

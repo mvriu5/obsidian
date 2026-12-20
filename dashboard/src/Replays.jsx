@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react'
-import {format,maxBytes,save,validate,frameAt,isReplayId,serverClip} from './clips.mjs'
+import {archiveBytes,replayScene,format,maxBytes,save,validate,frameAt,isReplayId,serverClip} from './clips.mjs'
 import {ArrowLeft,ChevronRight,Copy,Film,Trophy} from 'lucide-react'
 import {StartSandbox,Diagnostics} from './Studio'
 import {maps,Radar} from './Matches'
@@ -39,7 +39,7 @@ function ArchivePlayer({id,token,go,notify}){
    const headers={'X-Obsidian-Session':sessionStorage.getItem('obsidian-session')||'','X-Obsidian-Token':token}
    const res=await fetch('/api/replay?id='+id,{headers,signal:controller.signal,cache:'no-store'})
    if(res.status===404)return set({error:'Dieses Replay ist nicht mehr im Archiv.'})
-   if(!res.ok||Number(res.headers.get('content-length'))>maxBytes)throw Error()
+   if(!res.ok||Number(res.headers.get('content-length'))>archiveBytes)throw Error()
    const file=await res.json()
    if(file.id!==id)throw Error()
    set({archive:file,frames:serverClip(file)})
@@ -65,6 +65,41 @@ function ArchivePlayer({id,token,go,notify}){
   {result?.frames&&<Player {...result}/>}
  </div>
 }
+// Synthesize short, unobtrusive cues from the recorded sound events.
+// An explicit user gesture is required. No game assets or remote requests.
+function playCue(ctx,[key,x,y,z],listener){
+ const kind=String(key).toLowerCase()
+ const step=/step|^14[1-5]/.test(kind)
+ const chime=/level|pickup|654|942/.test(kind)
+ const swish=/arrow|bow|throw|cast|splash|pearl|473|436|^67$/.test(kind)
+ const freq=step?105:chime?730:swish?420:170
+ const osc=ctx.createOscillator(),gain=ctx.createGain(),pan=ctx.createStereoPanner()
+ const time=ctx.currentTime,decay=step?.07:chime?.25:.14
+ const [a,b,c]=listener||[x,y,z]
+ const distance=Math.hypot(x-a,y-b,z-c)
+ pan.pan.value=Math.max(-1,Math.min(1,(x-a)/16))
+ osc.type=chime?'sine':'triangle'
+ osc.frequency.setValueAtTime(freq,time)
+ osc.frequency.exponentialRampToValueAtTime(chime?freq*1.5:freq*.28,time+decay)
+ gain.gain.setValueAtTime((step?.035:.09)/(1+distance*.09),time)
+ gain.gain.exponentialRampToValueAtTime(.0001,time+decay)
+ osc.connect(gain).connect(pan).connect(ctx.destination);osc.start(time);osc.stop(time+decay)
+}
+
+const itemLabel=name=>String(name||'air').replace(/^minecraft:/,'').replaceAll('_',' ').replace(/^air$/,'Leere Hand')
+function Gear({pose}){
+ const gear=pose.gear
+ if(!gear)return null
+ const slots=gear[5]?.slots||[]
+ const [,sprint,using,block]=pose.flags||[]
+ return <details className="gearDetails">
+  <summary>{pose.name} · {itemLabel(gear[1])} · {gear[3]??0} Rüstung {block?'· Blocken':using?'· Benutzen':sprint?'· Sprint':''}</summary>
+  <div className="gearSlots">{slots.map(({slot,stack})=><span key={slot} data-held={slot===36+gear[4]}>
+   <b>{slot===45?'Nebenhand':slot<=8?'Rüstung':slot>=36?'Slot '+(slot-35):'Inventar'}</b> {itemLabel(stack.item)} ×{stack.count}
+  </span>)}</div>
+  {pose.effects.map(([,id,amp])=><small key={id}>Effekt {id} · Stufe {amp+1} </small>)}
+ </details>
+}
 function Player({frames,archive}){
  const [index,seek]=useState(0),[speed,rate]=useState(1),[playing,play]=useState(false)
  const [arena,pick]=useState(''),[three,show]=useState(true)
@@ -72,12 +107,26 @@ function Player({frames,archive}){
  const highlights=useMemo(()=>archive?.highlights.filter(e=>allHits||e.kind!=='hit')
    .map(e=>({...e,index:frameAt(frames,e.tick)}))||[],[archive,frames,allHits])
  const frame=frames[index],last=frames.length-1
+ const timeline=useMemo(()=>replayScene(archive),[archive])
+ const scene=useMemo(()=>timeline?.seek(frame.tick),[timeline,frame.tick])
+ const audio=useRef(null),previous=useRef(-1),[sound,enable]=useState(false)
+ useEffect(()=>()=>{audio.current?.close();audio.current=null},[])
+ function toggleSound(){
+  if(!sound){audio.current??=new AudioContext();audio.current.resume()}
+  enable(!sound)
+ }
+ useEffect(()=>{
+  const from=previous.current
+  previous.current=frame.tick
+  if(!timeline||!playing||!sound||!audio.current||from<0||frame.tick-from>12)return
+  for(const cue of timeline.sounds(from,frame.tick))playCue(audio.current,cue.data,frame.data.players[0]?.pos)
+ },[timeline,frame,playing,sound])
  const rows=[...frame.data.players,...frame.data.guests]
  const arenas=[...new Set(rows.filter(r=>r.arena&&r.pos).map(r=>r.arena))]
  const selected=arenas.includes(arena)?arena:arenas[0]
- const roster=rows.filter(p=>p.arena===selected&&p.pos&&p.status!=='Zuschauer').map((p,id)=>({...p,id,x:p.pos[0],y:p.pos[1],z:p.pos[2]}))
+ const roster=rows.filter(p=>p.arena===selected&&p.pos&&p.status!=='Zuschauer').map((p,id)=>({...p,...scene?.poses[p.source],id,x:p.pos[0],y:p.pos[1],z:p.pos[2]}))
  const map=roster[0]?.map,mapIndex=maps.findIndex(m=>m[0]===map)
- const match={mapIndex,map,kit:roster[0]?.kit||'',startTick:selected,teams:roster.some(r=>r.team)}
+ const match={scene,mapIndex,map,kit:roster[0]?.kit||'',startTick:selected,teams:roster.some(r=>r.team)}
  useEffect(()=>{
   if(!playing)return
   let i=index,handle
@@ -112,10 +161,13 @@ function Player({frames,archive}){
     <button className="btn primary" disabled={!last} onClick={toggle}>{playing?'Pause':'Abspielen'}</button>
     <button className="btn" aria-label="Nächstes Bild" disabled={index===last} onClick={()=>jump(index+1)}>›</button>
     <select aria-label="Geschwindigkeit" value={speed} onChange={e=>rate(+e.target.value)}>{[.1,.25,.5,1,1.5,2,4].map(v=><option key={v} value={v}>{v}×</option>)}</select>
+    {timeline&&typeof AudioContext!=='undefined'&&<button className="btn" aria-pressed={sound} title="Synthetische Töne für aufgezeichnete Spielgeräusche" onClick={toggleSound}>{sound?'Ton an':'Ton aus'}</button>}
     {archive&&<span className="mono">Tick {frame.tick}</span>}
     <span className="push mono">{seconds(frame.at-frames[0].at)} / {seconds(frames[last].at-frames[0].at)}</span>
    </div>
    <div className="flex">{(selected?roster:rows).map(p=><span className="flex" key={p.name}><Head name={p.name} size={23}/>{p.name} · {p.hp??'–'} HP {archive&&'· '+p.hits+' Treffer'}</span>)}</div>
+   {scene&&<><div className="flex"><small>{scene.tiles.length} Blockänderungen · {scene.shots.length} Flugobjekte</small>{sound&&<small>Ton synthetisiert</small>}</div>
+    {scene.poses.map(p=><Gear key={p.name} pose={p}/>)}</>}
    {!archive&&<p>{frame.data.metrics.tps??'–'} TPS · {frame.data.metrics.mspt??'–'} ms · {frame.data.metrics.memoryMiB??'–'} MiB</p>}
   </div>
   {archive?<section className="pane studio">
@@ -144,14 +196,15 @@ export default function Replays({studio,data,act,go,focusId}){
   if(!file)return
   load(true)
   try{
-   if(file.size>maxBytes)throw Error('Maximal 24 MiB pro Replay.')
+   if(file.size>archiveBytes)throw Error('Maximal 64 MiB pro Replay.')
    const parsed=JSON.parse(await file.text())
    const archive=parsed?.format===format?null:parsed
+   if(!archive&&file.size>maxBytes)throw Error()
    const next=archive?serverClip(archive):validate(parsed)
    if(!replace())return
    clip.current={frames:next,archive,bytes:file.size}
    refresh(v=>v+1)
-  }catch{notify('Ungültiger Clip. Erwartet wird eine Obsidian-JSON-Datei bis 24 MiB.',true)}
+  }catch{notify('Ungültiger Clip. Erwartet wird eine Obsidian-JSON-Datei bis 64 MiB.',true)}
   finally{load(false)}
  }
  const restricted=data.operations?.role==='viewer'

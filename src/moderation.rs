@@ -71,7 +71,9 @@ impl Moderation {
         self.staff.extend(
             players
                 .iter()
-                .filter(|p| p.admin && p.ready && !p.closed && p.watch.subscribed())
+                .filter(|p| {
+                    (p.admin || p.staff_access) && p.ready && !p.closed && p.watch.subscribed()
+                })
                 .map(|p| p.id),
         );
     }
@@ -280,7 +282,7 @@ pub(super) fn action(
             .find(|p| i64::from(p.id) == id && p.ready && !p.closed && !p.npc)
             .ok_or("Spieler nicht online.")?;
         if kind == "staffMode" {
-            if !p.admin {
+            if !p.admin && !p.staff_access {
                 return Err("Nur für Admins verfügbar.".into());
             }
             let enabled = v["enabled"].as_bool().ok_or("Status fehlt.")?;
@@ -355,7 +357,7 @@ fn report(
     ));
     for staff in players
         .iter()
-        .filter(|p| p.admin && p.ready && !p.closed && p.watch.subscribed())
+        .filter(|p| (p.admin || p.staff_access) && p.ready && !p.closed && p.watch.subscribed())
     {
         let _ = staff.out.try_send(packet.clone());
     }
@@ -398,7 +400,7 @@ pub(super) fn command(
             report(players, &players[i], name, &words.join(" "), rt).unwrap_or_else(|e| e)
         }
         ["report", ..] => "/obsidian report <Spieler> <Grund>".into(),
-        _ if !players[i].admin => "Keine Berechtigung.".into(),
+        _ if !players[i].admin && !players[i].staff_access => "Keine Berechtigung.".into(),
         ["staff", "watch", name]
             if rt.cfg.practice.enabled
                 && players[i].before_match.is_none()

@@ -264,6 +264,7 @@ impl History {
             "combat":{"horizontal":combat.horizontal,"vertical":combat.vertical,"sprint":combat.sprint_horizontal,"reach":reach,"verticalLimit":combat.vertical_limit,"sprintVertical":combat.sprint_vertical,"friction":combat.friction_horizontal.unwrap_or(combat.friction),"frictionY":combat.friction_vertical.unwrap_or(combat.friction),"airHorizontal":combat.air_horizontal,"airVertical":combat.air_vertical},
             "pvp":rt.cfg.pvp,"viewDistance":rt.cfg.view_distance,"peakMspt":round(m.peak),"queueMs":round(m.queue_ms),"lateMs":round(m.tick_late_ms)
         });
+        data["network"] = crate::network::snapshot();
         data["profiler"] = profiler::snapshot();
         data["moderation"] = rt.moderation.snapshot();
         data["replays"] = rt.replays.catalog();

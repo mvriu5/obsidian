@@ -160,11 +160,36 @@ impl Lighting {
     }
 }
 
+/// Copy-on-write in Blocks preserves immutable snapshots through worker jobs.
+/// A slot can only be reused while it points to the exact same column.
+pub struct Overlay {
+    at: Coord,
+    cells: crate::blocks::BlockColumn,
+    encoded: OnceLock<Vec<Packet>>,
+}
+impl Overlay {
+    pub fn new(at: Coord, cells: &crate::blocks::BlockColumn) -> Self {
+        Self {
+            at,
+            cells: Arc::clone(cells),
+            encoded: OnceLock::new(),
+        }
+    }
+    pub fn matches(&self, cells: &crate::blocks::BlockColumn) -> bool {
+        Arc::ptr_eq(&self.cells, cells)
+    }
+    pub fn packets(&self) -> &[Packet] {
+        self.encoded
+            .get_or_init(|| crate::blocks::Blocks::encode_column(self.at, &self.cells))
+    }
+}
+
 pub struct Request {
     pub at: Coord,
     pub terrain: bool,
     pub void: bool,
     pub lights: Arc<Lighting>,
+    pub overlay: Option<Arc<Overlay>>,
 }
 
 pub struct ResultFrame {
@@ -172,6 +197,7 @@ pub struct ResultFrame {
     pub terrain: Option<Packet>,
     pub light: Option<Packet>,
     pub lit: bool,
+    pub overlay: Option<Arc<Overlay>>,
 }
 
 type Job = (Vec<Request>, SyncSender<Vec<ResultFrame>>);
@@ -195,6 +221,7 @@ fn worker(id: usize) -> SyncSender<Job> {
                     terrain,
                     void,
                     lights,
+                    overlay,
                 } in requests
                 {
                     let base = terrain.then(|| match (void, at) {
@@ -204,11 +231,15 @@ fn worker(id: usize) -> SyncSender<Job> {
                     });
                     let lit = !lights.is_empty();
                     let light = (!terrain || lit).then(|| lights.packet());
+                    if let Some(ref edits) = overlay {
+                        edits.packets();
+                    }
                     frames.push(ResultFrame {
                         at,
                         terrain: base,
                         light,
                         lit,
+                        overlay,
                     });
                 }
                 let _ = reply.try_send(frames);

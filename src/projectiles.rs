@@ -66,7 +66,9 @@ pub struct Projectiles {
     serial: i32,
     active: Vec<Body>,
     ticks: u64,
+    previous: TargetPositions,
 }
+type TargetPositions = std::collections::HashMap<i32, (String, Point)>;
 struct Body {
     id: i32,
     owner: i32,
@@ -145,6 +147,40 @@ fn intersection(origin: Point, v: Point, target: &Target) -> Option<f64> {
 }
 
 impl Body {
+    /// Sweep relative to the target's observed displacement over the same
+    /// tick. A new shot starts at the current pose. Never sweep teleports or
+    /// world transfers, and reject a padded hitbox that protrudes through cover.
+    fn contact(&self, t: &Target, previous: &TargetPositions, blocks: &Blocks) -> Option<f64> {
+        let delta = if self.age > 1
+            && let Some((world, pos)) = previous.get(&t.id)
+            && world == &t.world
+            && distance(t.pos, *pos) <= 2.
+        {
+            std::array::from_fn(|i| t.pos[i] - pos[i])
+        } else {
+            [0.; 3]
+        };
+        let time = intersection(along(self.pos, delta, 1.), along(self.v, delta, -1.), t)?;
+        let feet = along(t.pos, delta, time - 1.);
+        let impact = along(self.pos, self.v, time);
+        let height = if t.sneak { 1.5 } else { 1.8 };
+        let center = offset(feet, (impact[1] - feet[1]).clamp(0.01, height - 0.01));
+        if !blocks.clear(&self.world, impact, center) {
+            return None;
+        }
+        if self.stack.item == Item::FishingRod
+            && !self.dropped
+            && !blocks.clear(
+                &self.world,
+                center,
+                offset(t.pos, if t.sneak { 0.8 } else { 1. }),
+            )
+        {
+            return None;
+        }
+        Some(time)
+    }
+
     fn entity_type(&self) -> i32 {
         if self.dropped {
             return 74;
@@ -160,6 +196,9 @@ impl Body {
         }
     }
     fn spawn(&self) -> Vec<Packet> {
+        self.spawn_for(self.owner, self.hooked)
+    }
+    fn spawn_for(&self, owner: i32, hooked: Option<i32>) -> Vec<Packet> {
         let mut b = vec![];
         var(&mut b, self.id);
         b.extend((0x6f6273696469416e8000000000000000_u128 | self.id as u128).to_be_bytes());
@@ -173,7 +212,7 @@ impl Body {
         var(
             &mut b,
             if !self.dropped && matches!(self.stack.item, Item::FishingRod | Item::Bow) {
-                self.owner
+                owner
             } else {
                 0
             },
@@ -182,7 +221,7 @@ impl Body {
         if self.dropped || self.entity_type() == 110 {
             out.push(self.stack_packet());
         }
-        if let Some(target) = self.hooked {
+        if let Some(target) = hooked {
             out.push(self.hook_packet(target));
         }
         out
@@ -364,7 +403,13 @@ impl Body {
         }
         false
     }
-    fn step(&mut self, targets: &[Target], blocks: &Blocks, out: &mut Vec<Event>) -> bool {
+    fn step(
+        &mut self,
+        targets: &[Target],
+        previous: &TargetPositions,
+        blocks: &Blocks,
+        out: &mut Vec<Event>,
+    ) -> bool {
         self.age += 1;
         if self.age
             >= if self.dropped {
@@ -444,7 +489,7 @@ impl Body {
                 targets
                     .iter()
                     .filter(|t| t.world == self.world && t.id != self.owner)
-                    .filter_map(|t| intersection(self.pos, self.v, t).map(|time| (time, t.id)))
+                    .filter_map(|t| self.contact(t, previous, blocks).map(|time| (time, t.id)))
                     .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
             };
             let end = along(self.pos, self.v, hit.map_or(1., |h| h.0));
@@ -524,7 +569,34 @@ impl Body {
         true
     }
 }
+type ReplayBody = (i32, String, Point, i32, [f32; 2], Vec<Packet>);
+
 impl Projectiles {
+    /// Recorded spawns must never refer to a live entity. The replay camera uses
+    /// a private world and the same ghost IDs for owners and hooked targets.
+    pub(crate) fn replay(&self, world: &str, roster: &[i32]) -> Vec<ReplayBody> {
+        let ghost = |id: i32| {
+            roster
+                .iter()
+                .position(|&n| n == id)
+                .map(|i| 1_780_000_000 + i as i32)
+        };
+        self.active
+            .iter()
+            .filter(|b| b.world == world)
+            .map(|b| {
+                let packets = b.spawn_for(ghost(b.owner).unwrap_or(0), b.hooked.and_then(ghost));
+                (
+                    b.id,
+                    b.stack.item.name().to_owned(),
+                    b.pos,
+                    b.owner,
+                    b.angles(),
+                    packets,
+                )
+            })
+            .collect()
+    }
     pub fn is_empty(&self) -> bool {
         self.active.is_empty()
     }
@@ -532,6 +604,7 @@ impl Projectiles {
         self.active.iter().filter(|e| e.world == w).count()
     }
     pub fn remove_world(&mut self, world: &str) {
+        self.previous.retain(|_, (w, _)| w != world);
         self.active.retain(|e| e.world != world)
     }
     pub fn hide(&self, world: &str) -> Packet {
@@ -573,6 +646,17 @@ impl Projectiles {
             pickup_at: 20,
         };
         let out = body.spawn().into_iter().map(|p| body.packet(p)).collect();
+        // Retain the launch even if the first physics step consumes this
+        // projectile before the next replay sample.
+        crate::arena::replays::created(
+            &body.world,
+            body.owner,
+            body.id,
+            stack.item.name(),
+            body.pos,
+            body.angles(),
+            |owner| body.spawn_for(owner, None),
+        );
         self.active.push(body);
         out
     }
@@ -760,6 +844,7 @@ impl Projectiles {
                 }
             }
         }
+        let previous = &self.previous;
         let update = |batch: &mut [Body]| {
             let mut out = Vec::new();
             for e in batch {
@@ -770,7 +855,7 @@ impl Projectiles {
                         .and_then(|chunks| chunks.get(&(tile(e.pos[0]), tile(e.pos[2]))))
                         .map_or(&[][..], Vec::as_slice)
                 };
-                if !e.step(nearby, blocks, &mut out) {
+                if !e.step(nearby, previous, blocks, &mut out) {
                     out.push(e.destroy());
                     e.age = u32::MAX
                 }
@@ -795,6 +880,19 @@ impl Projectiles {
             update(&mut self.active)
         };
         self.active.retain(|e| e.age != u32::MAX);
+        if self.active.iter().any(|e| !e.dropped && !e.resting) {
+            let current: std::collections::HashSet<_> = targets.iter().map(|t| t.id).collect();
+            self.previous.retain(|id, _| current.contains(id));
+            for t in targets {
+                let prev = self.previous.entry(t.id).or_default();
+                if prev.0 != t.world {
+                    prev.0.clone_from(&t.world);
+                }
+                prev.1 = t.pos;
+            }
+        } else {
+            self.previous.clear();
+        }
         events.extend(out);
         events
     }
@@ -814,6 +912,42 @@ mod tests {
             holding_rod: true,
         }
     }
+    #[test]
+    fn arrow_catches_crossing_target_without_sweeping_teleports() {
+        let b = Blocks::default();
+        for (x, expected) in [(0.8, true), (4., false)] {
+            let mut shots = Projectiles::default();
+            let mut t = player(2, 4.5);
+            t.pos[0] = -x;
+            shots.launch(&player(1, 0.), 0., 0., Stack::new(Item::Bow, 1), 1.);
+            shots.tick(std::slice::from_ref(&t), &b);
+            t.pos[0] = x;
+            let events = shots.tick(&[t], &b);
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, Event::Hit { target: 2, .. })),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn replay_hook_references_ghosts_only() {
+        let mut shots = Projectiles::default();
+        let a = player(1, 0.);
+        shots.launch(&a, 0., 0., Stack::new(Item::FishingRod, 1), 1.);
+        shots.tick(&[a, player(2, 1.)], &Blocks::default());
+        let frames = shots.replay("main", &[1, 2]);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].3, 1);
+        assert_eq!(
+            frames[0].5,
+            shots.active[0].spawn_for(1_780_000_000, Some(1_780_000_001))
+        );
+        assert!(shots.replay("lobby", &[1, 2]).is_empty());
+    }
+
     #[test]
     fn vertical_potions_land_at_feet_regardless_of_yaw() {
         let mut p = Projectiles::default();

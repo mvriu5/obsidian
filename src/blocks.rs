@@ -26,6 +26,7 @@ const FACES: [Cell; 6] = [
 
 type Column = [i32; 2];
 type SharedColumn<T> = Arc<BTreeMap<Cell, T>>;
+pub(crate) type BlockColumn = SharedColumn<i32>;
 type Snapshot = Vec<(Cell, i32)>;
 #[derive(Clone, Default)]
 struct Edits {
@@ -54,6 +55,7 @@ struct Mining {
 }
 #[derive(Default)]
 pub struct Blocks {
+    regions: BTreeMap<String, Vec<crate::settings::Region>>,
     clock: u64,
     // Most recently used immutable bases. Active matches retain their own references.
     templates: Vec<(usize, obsidian_practice::Kit, Edits)>,
@@ -570,10 +572,15 @@ impl Blocks {
         false
     }
 
+    pub(crate) fn snapshot_column(&self, world: &str, chunk: Column) -> Option<&BlockColumn> {
+        self.maps.get(world)?.columns.get(&chunk)
+    }
+    #[cfg(test)]
     pub fn chunk_updates(&self, world: &str, chunk: Column) -> Vec<Packet> {
-        let Some(col) = self.maps.get(world).and_then(|m| m.columns.get(&chunk)) else {
-            return vec![];
-        };
+        self.snapshot_column(world, chunk)
+            .map_or_else(Vec::new, |col| Self::encode_column(chunk, col))
+    }
+    pub(crate) fn encode_column(chunk: Column, col: &BlockColumn) -> Vec<Packet> {
         if col.len() <= 16 {
             return col.iter().map(|(&p, &id)| update(p, id)).collect();
         }
@@ -701,7 +708,30 @@ impl Blocks {
             self.maps.insert(world.into(), clean);
             self.digging.retain(|_, m| m.world != world);
             self.arenas.get_mut(world).unwrap().1.revision = self.revision;
+            crate::arena::replays::reset(world);
         }
+    }
+    pub fn set_regions(&mut self, regions: BTreeMap<String, Vec<crate::settings::Region>>) {
+        self.regions = regions;
+        self.digging.clear();
+    }
+    fn protected(&self, world: &str, p: Cell) -> bool {
+        self.regions
+            .get(world)
+            .is_some_and(|v| v.iter().any(|r| r.contains(p)))
+    }
+    pub fn copy_world(&mut self, source: &str, dest: &str) -> Result<(), String> {
+        if source == dest || self.is_arena(source) || self.is_arena(dest) {
+            return Err("Cannot copy an arena or replace the source".into());
+        }
+        let mut copy = self.maps.get(source).cloned().unwrap_or_default();
+        self.revision += 1;
+        copy.revision = self.revision;
+        copy.light_revision = self.revision;
+        self.set_void(dest, self.is_void(source));
+        self.digging.retain(|_, m| m.world != dest);
+        self.maps.insert(dest.to_owned(), copy);
+        Ok(())
     }
     pub fn remove(&mut self, world: &str) {
         self.arenas.remove(world);
@@ -761,6 +791,9 @@ impl Blocks {
         Ok(())
     }
     fn edit(&mut self, world: &str, p: Cell, state: i32) -> bool {
+        if self.protected(world, p) {
+            return false;
+        }
         if !(64..320).contains(&p[1]) {
             return false;
         }
@@ -797,7 +830,36 @@ impl Blocks {
         }
     }
 
+    pub(crate) fn replay_edit(&mut self, world: &str, p: Cell, state: i32) -> Option<Packet> {
+        if !(64..320).contains(&p[1])
+            || state_name(state).is_none()
+            || p[0].unsigned_abs() > 29_999_984
+            || p[2].unsigned_abs() > 29_999_984
+        {
+            return None;
+        }
+        let old = self.state(world, p);
+        if old != state {
+            if old != 0 && !self.commit_edit(world, p, 0) {
+                return None;
+            }
+            if state != 0 && !self.commit_edit(world, p, state) {
+                return None;
+            }
+        }
+        Some(update(p, state))
+    }
     fn apply_edit(&mut self, world: &str, p: Cell, state: i32) -> bool {
+        let old = self.state(world, p);
+        if !self.commit_edit(world, p, state) {
+            return false;
+        }
+        crate::arena::replays::edit(world, p, state);
+        self.refresh_mechanisms(world, p, old, state);
+        self.wake(world, p);
+        true
+    }
+    fn commit_edit(&mut self, world: &str, p: Cell, state: i32) -> bool {
         let old = self.state(world, p);
         let map = self.maps.entry(world.to_owned()).or_default();
         let k = column(p);
@@ -842,8 +904,6 @@ impl Blocks {
         } else {
             map.hoppers.remove(&p);
         }
-        self.refresh_mechanisms(world, p, old, state);
-        self.wake(world, p);
         true
     }
     // Return the first medium or solid block hit and the last empty cell.

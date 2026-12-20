@@ -167,7 +167,7 @@ pub(super) fn hit(rt: &mut Runtime, id: i32, target: i32, damage: f32) -> u32 {
     let Some(r) = round(rt, id) else { return 0 };
     let total = score_hit(r, id, target, damage, now);
     let combo = r.scores[&id].combo;
-    rt.replays.hit(now, id, target, total, combo);
+    rt.replays.hit(now, id, target, total, combo, damage);
     total
 }
 pub(super) fn objective_line(rt: &Runtime, id: i32, kit: Kit) -> Option<String> {
@@ -271,6 +271,10 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
         && let Some(db) = rt.ratings.as_ref()
     {
         let key = a.key();
+        if db.pending(&key) {
+            a.chat("Dein Ergebnis wird gespeichert. Bitte kurz warten.");
+            return;
+        }
         let kit = line
             .split_whitespace()
             .skip(1)
@@ -286,11 +290,8 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
     }
     match cmd {
         "season" | "rewards" => {
-            if let Some(db) = rt.ratings.as_ref() {
-                a.chat(&db.season());
-                for line in db.rewards(&a.key()) {
-                    a.chat(&line)
-                }
+            if let Some(db) = rt.ratings.as_mut() {
+                db.query(a, ratings::Query::Season);
             }
             return;
         }
@@ -298,30 +299,13 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
             return practice_ui::open(players, i, rt, line);
         }
         "profile" | "history" | "top" => {
-            let Some(db) = rt.ratings.as_ref() else {
-                return;
-            };
-            let key = a.key();
-            let (title, lines) = match cmd {
-                "profile" => ("Profil", db.stats(&key)),
-                "history" => ("Verlauf", db.history(&key)),
-                _ => ("Rangliste", db.top(Kit::parse(arg).unwrap_or(Kit::Classic))),
-            };
-            a.chat(&format!(
-                "{title} · {}",
-                if cmd == "top" {
-                    Kit::parse(arg).unwrap_or(Kit::Classic).name()
-                } else {
-                    &a.name
-                }
-            ));
-            if cmd == "profile"
-                && let Some(title) = db.title(&key)
-            {
-                a.chat(&title)
-            }
-            for line in lines {
-                a.chat(&line)
+            if let Some(db) = rt.ratings.as_mut() {
+                let query = match cmd {
+                    "profile" => ratings::Query::Profile,
+                    "history" => ratings::Query::History,
+                    _ => ratings::Query::Top(Kit::parse(arg).unwrap_or(Kit::Classic)),
+                };
+                db.query(a, query);
             }
             return;
         }
@@ -414,6 +398,9 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
     if !rt.cfg.practice.enabled {
         return;
+    }
+    if let Some(db) = rt.ratings.as_mut() {
+        db.poll(players);
     }
     rt.practice_time += 1;
     replays::tick(players, rt);
@@ -541,7 +528,8 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                     transfer(players, rt, id, Some((world, Some(kit), side)));
                     rt.plugins.event(18, id, arena as i32, kit as i32);
                 }
-                rt.replays.capture(arena, rt.practice_time, players);
+                rt.replays
+                    .capture(arena, rt.practice_time, players, &rt.projectiles);
             }
             Action::Respawn(id) => {
                 if let Some(i) = players
@@ -623,8 +611,13 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                         .is_some_and(|r| rt.practice_time >= r.start + 60)
                 });
                 let finished = rt.matches.remove(&arena);
-                let replay = rt.replays.finish(arena, rt.practice_time, winner, players);
+                let replay =
+                    rt.replays
+                        .finish(arena, rt.practice_time, winner, players, &rt.projectiles);
                 if let Some(code) = replay.as_deref() {
+                    for &actor in &ids {
+                        rt.plugins.replay(actor, code);
+                    }
                     for a in players.iter_mut().filter(|a| a.world == world && !a.closed) {
                         a.chat(&format!("Replay · /replay {code}"));
                     }
@@ -634,51 +627,20 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                     && let Some(db) = rt.ratings.as_mut()
                 {
                     let win = winner.and_then(|id| r.people.iter().position(|p| p.0 == id));
-                    match db.record_with_replay(
-                        replay.as_deref(),
-                        kit,
-                        ranked,
-                        [(&a.1, &a.2), (&b.1, &b.2)],
-                        win,
-                        rt.practice_time.saturating_sub(r.start + 60),
-                        r.hits,
-                        r.damage,
-                    ) {
-                        Ok(delta) => {
-                            let mut report = practice_ui::Report {
-                                kit,
-                                ranked,
-                                seconds: rt.practice_time.saturating_sub(r.start + 60) / 20,
-                                sides: [r.side(players, 0, delta[0]), r.side(players, 1, delta[1])],
-                            };
-                            for (n, p) in r.people.iter().enumerate() {
-                                if let Some(a) = players.iter_mut().find(|a| a.id == p.0) {
-                                    if n == 1 {
-                                        report.sides.swap(0, 1)
-                                    }
-                                    a.report = Some(report.clone());
-                                    let title = match winner {
-                                        Some(id) if id == a.id => "§a§lSIEG",
-                                        Some(_) => "§c§lNIEDERLAGE",
-                                        None => "§e§lUNENTSCHIEDEN",
-                                    };
-                                    a.batch(ui::title(
-                                        title,
-                                        &format!(
-                                            "§f{} Treffer  §8•  §b{:+} Elo",
-                                            r.hits[n], delta[n]
-                                        ),
-                                    ));
-                                    a.chat("/result | Statistik & Inventare");
-                                    a.chat(&format!(
-                                        "{} Treffer | {:.1} Schaden | {:+} Elo",
-                                        r.hits[n], r.damage[n], delta[n]
-                                    ));
-                                }
-                            }
-                        }
-                        Err(e) => eprintln!("Practice result: {e}"),
-                    }
+                    let ticks = rt.practice_time.saturating_sub(r.start + 60);
+                    let game = ratings::Game {
+                        replay: replay.clone(),
+                        players: [a.clone(), b.clone()],
+                        winner: win,
+                        ticks,
+                        report: practice_ui::Report {
+                            kit,
+                            ranked,
+                            seconds: ticks / 20,
+                            sides: [r.side(players, 0, 0), r.side(players, 1, 0)],
+                        },
+                    };
+                    db.submit(game, players);
                 }
                 for id in ids {
                     rt.plugins
@@ -923,6 +885,7 @@ pub(super) fn transfer(
     a.teleport_facing(pos, yaw, pitch);
     a.batch(a.inventory.resume_packets());
     practice_ui::refresh(a, rt);
+    a.apply_world_rules(rt.cfg.world_rules(&a.world));
     a.emit(a.vitals());
     a.sync_status(rt.practice_time.saturating_mul(50));
     a.gain(0);

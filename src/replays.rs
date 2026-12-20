@@ -1,7 +1,14 @@
-//! Practice clips contain sampled body motion and confirmed hits only.
-//! No authentication properties, chat, real UUIDs or player inventory data.
+//! Practice clips store simulated world changes, match inventory and motion.
+//! Authentication, account IDs, chat and lobby inventory stay off the timeline.
 use super::*;
+#[path = "replay_journal.rs"]
+mod journal;
+#[path = "replay_native.rs"]
+mod native;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+#[cfg(test)]
+pub(crate) use native::reset;
+pub(crate) use native::{created, edit, impulse, observe};
 use obsidian_practice::{Kit, MAPS};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,7 +22,7 @@ use std::{
 };
 
 const ROOT: &str = "worlds/replays";
-const LIMIT: u64 = 24 * 1024 * 1024;
+const LIMIT: u64 = 64 * 1024 * 1024;
 const MAX_VIEWERS: usize = 8;
 const GHOST: i32 = 1_780_000_000;
 type Body = (f64, f64, f64, f32, f32, f32, bool, u32);
@@ -39,8 +46,12 @@ struct Summary {
     winner: Option<String>,
     ticks: u64,
     highlights: Vec<Mark>,
+    #[serde(default)]
+    version: u8,
+    #[serde(default)]
+    partial: bool,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Frame {
     tick: u64,
     players: Vec<Option<Body>>,
@@ -50,8 +61,14 @@ struct Clip {
     #[serde(flatten)]
     summary: Summary,
     frames: Vec<Frame>,
+    #[serde(default)]
+    events: Vec<native::Event>,
+    #[serde(default)]
+    keyframes: Vec<native::Keyframe>,
 }
 struct Recording {
+    native: native::Recorder,
+    written: (usize, usize),
     start: u64,
     world: &'static str,
     ids: Vec<i32>,
@@ -59,8 +76,16 @@ struct Recording {
     clip: Clip,
 }
 impl Recording {
-    fn capture(&mut self, now: u64, players: &[Player]) {
+    fn capture(&mut self, now: u64, players: &[Player], shots: &projectiles::Projectiles) {
         let tick = now.saturating_sub(self.start);
+        self.native.collect(
+            self.world,
+            &self.ids,
+            tick,
+            players,
+            shots,
+            &mut self.clip.events,
+        );
         if self.clip.frames.last().is_some_and(|f| f.tick == tick) {
             self.clip.frames.pop();
         }
@@ -140,6 +165,8 @@ fn load(id: &str) -> Option<Clip> {
     let clip: Clip = serde_json::from_slice(&read_clip(id)?).ok()?;
     let s = &clip.summary;
     if s.id != id
+        || s.version > 2
+        || !clip.events.is_sorted_by_key(|e| e.tick)
         || s.map_index >= MAPS.len()
         || Kit::parse(&s.kit).is_none()
         || !(2..=32).contains(&s.players.len())
@@ -158,7 +185,8 @@ fn load(id: &str) -> Option<Clip> {
     }
     Some(clip)
 }
-fn save(root: &Path, clip: &Clip) -> io::Result<()> {
+fn save(root: &Path, clip: &mut Clip) -> io::Result<()> {
+    native::index(clip);
     let id = &clip.summary.id;
     fs::create_dir_all(root)?;
     let tmp = root.join(format!("{id}.tmp"));
@@ -166,19 +194,30 @@ fn save(root: &Path, clip: &Clip) -> io::Result<()> {
         io::BufWriter::new(fs::File::create(&tmp)?),
         Compression::fast(),
     );
-    serde_json::to_writer(&mut out, clip)?;
-    out.finish()?.flush()?;
+    // Batch the serializer's small writes before entering the compressor.
+    let mut buffer = io::BufWriter::with_capacity(64 * 1024, &mut out);
+    serde_json::to_writer(&mut buffer, clip)?;
+    buffer.flush()?;
+    drop(buffer);
+    let mut file = out.finish()?;
+    file.flush()?;
+    file.get_ref().sync_data()?;
+    drop(file);
     fs::rename(&tmp, root.join(format!("{id}.json.gz")))?;
     fs::write(&tmp, serde_json::to_vec(&clip.summary)?)?;
-    fs::rename(tmp, root.join(format!("{id}.meta")))
+    fs::rename(tmp, root.join(format!("{id}.meta")))?;
+    let _ = fs::remove_file(root.join(format!("{id}.partial")));
+    Ok(())
 }
 type Catalog = Arc<Mutex<Vec<Summary>>>;
 enum Job {
-    Save(Clip),
+    Save(Box<Clip>),
+    Journal(Box<journal::Part>),
     Load(String, SyncSender<Option<Clip>>),
 }
 fn archive(rx: Receiver<Job>, list: Catalog) {
     let root = Path::new(ROOT);
+    journal::recover(root);
     let mut existing = Vec::new();
     if let Ok(files) = fs::read_dir(root) {
         for f in files.flatten() {
@@ -210,7 +249,12 @@ fn archive(rx: Receiver<Job>, list: Catalog) {
     *list.lock().unwrap() = existing;
     for job in rx {
         match job {
-            Job::Save(clip) => match save(root, &clip) {
+            Job::Journal(part) => {
+                if let Err(err) = journal::append(root, &part) {
+                    eprintln!("Replay checkpoint: {err}")
+                }
+            }
+            Job::Save(mut clip) => match save(root, &mut clip) {
                 Ok(()) => {
                     let mut items = list.lock().unwrap();
                     items.insert(0, clip.summary);
@@ -295,10 +339,18 @@ impl Replays {
             winner: None,
             ticks: 0,
             highlights: vec![],
+            version: 2,
+            partial: false,
         };
+        native::begin(
+            crate::settings::PRACTICE_WORLDS[arena],
+            people.iter().map(|p| p.0).collect(),
+        );
         self.recording.insert(
             arena,
             Recording {
+                native: Default::default(),
+                written: (0, 0),
                 start,
                 world: crate::settings::PRACTICE_WORLDS[arena],
                 ids: people.iter().map(|p| p.0).collect(),
@@ -306,17 +358,42 @@ impl Replays {
                 clip: Clip {
                     summary,
                     frames: Vec::new(),
+                    events: vec![],
+                    keyframes: vec![],
                 },
             },
         );
     }
-    pub(super) fn capture(&mut self, arena: usize, now: u64, players: &[Player]) {
+    pub(super) fn capture(
+        &mut self,
+        arena: usize,
+        now: u64,
+        players: &[Player],
+        shots: &projectiles::Projectiles,
+    ) {
         if let Some(r) = self.recording.get_mut(&arena) {
-            r.capture(now, players)
+            r.capture(now, players, shots)
         }
     }
-    pub(super) fn hit(&mut self, now: u64, id: i32, target: i32, hits: u32, combo: u32) {
+    pub(super) fn hit(
+        &mut self,
+        now: u64,
+        id: i32,
+        target: i32,
+        hits: u32,
+        combo: u32,
+        damage: f32,
+    ) {
         if let Some(r) = self.recording.values_mut().find(|r| r.ids.contains(&id)) {
+            if let (Some(a), Some(b)) = (
+                r.ids.iter().position(|v| *v == id),
+                r.ids.iter().position(|v| *v == target),
+            ) {
+                r.clip.events.push(native::Event {
+                    tick: now.saturating_sub(r.start),
+                    change: native::Change::Damage(a, b, damage),
+                });
+            }
             r.mark(
                 now,
                 id,
@@ -341,16 +418,23 @@ impl Replays {
         now: u64,
         winner: Option<i32>,
         players: &[Player],
+        shots: &projectiles::Projectiles,
     ) -> Option<String> {
         let mut r = self.recording.remove(&arena)?;
-        r.capture(now, players);
+        r.capture(now, players, shots);
+        native::end(r.world);
         r.clip.summary.winner = r
             .ids
             .iter()
             .position(|id| Some(*id) == winner)
             .map(|i| r.clip.summary.players[i].clone());
         let id = r.clip.summary.id.clone();
-        if self.tx.as_ref()?.try_send(Job::Save(r.clip)).is_err() {
+        if self
+            .tx
+            .as_ref()?
+            .try_send(Job::Save(Box::new(r.clip)))
+            .is_err()
+        {
             eprintln!("Replay {id}: archive unavailable or full");
             return None;
         }
@@ -359,6 +443,8 @@ impl Replays {
 }
 
 struct Playback {
+    stage: native::Stage,
+    jumped: bool,
     clip: Clip,
     frame: usize,
     rate: u8,
@@ -376,6 +462,7 @@ fn ghost(i: usize) -> (i32, [u8; 16]) {
 }
 impl Playback {
     fn seek(&mut self, frame: usize) {
+        self.jumped = true;
         self.frame = frame.min(self.clip.frames.len() - 1);
         self.carry = 0;
         self.dirty = true;
@@ -391,7 +478,7 @@ impl Playback {
             self.paused = true
         }
     }
-    fn render(&mut self, a: &mut Player, now: u64) {
+    fn render(&mut self, a: &mut Player, now: u64, blocks: &mut Blocks) {
         if a.pending && self.last.is_none() {
             return;
         }
@@ -435,19 +522,33 @@ impl Playback {
                 let spawned = !self.shown[i];
                 if spawned {
                     a.batch(p::spawn_with(id, uuid, &s.players[i], [x, y, z], &[]));
-                    a.emit(self.kit.full_equipment(id));
+                    if s.version < 2 {
+                        a.emit(self.kit.full_equipment(id));
+                    }
                 }
-                if !self.shown[i] || prev.is_none_or(|b| b.6 != sneak) {
+                if s.version < 2 && (!self.shown[i] || prev.is_none_or(|b| b.6 != sneak)) {
                     a.emit(visuals::pose(id, sneak, false))
                 }
                 self.shown[i] = true;
                 if spawned || self.last != Some(self.frame) {
-                    a.batch(p::movement(id, [x, y, z], yaw, pitch, true));
-                    if prev.is_some_and(|b| hits > b.7) {
+                    if s.version < 2 {
+                        a.batch(p::movement(id, [x, y, z], yaw, pitch, true));
+                    }
+                    if s.version < 2 && prev.is_some_and(|b| hits > b.7) {
                         a.emit(p::animation(id, 0))
                     }
                 }
             }
+        }
+        if s.version >= 2 {
+            self.stage.render(
+                a,
+                blocks,
+                &self.clip,
+                frame,
+                self.camera,
+                std::mem::take(&mut self.jumped),
+            );
         }
         if self.last.is_none() || now.is_multiple_of(10) {
             let perspective = self
@@ -565,13 +666,16 @@ pub(super) fn disconnect(rt: &mut Runtime, id: i32) {
 }
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
     for r in rt.replays.recording.values_mut() {
-        r.capture(rt.practice_time, players)
+        r.capture(rt.practice_time, players, &rt.projectiles);
+        if let Some(tx) = rt.replays.tx.as_ref() {
+            journal::checkpoint(r, tx)
+        }
     }
     for i in 0..players.len() {
         let id = players[i].id;
         if let Some(view) = rt.replays.watching.get_mut(&id) {
             if !players[i].closed {
-                view.render(&mut players[i], rt.practice_time)
+                view.render(&mut players[i], rt.practice_time, &mut rt.blocks)
             }
             continue;
         }
@@ -617,6 +721,8 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         rt.replays.watching.insert(
             id,
             Playback {
+                stage: Default::default(),
+                jumped: false,
                 shown: vec![false; clip.summary.players.len()],
                 clip,
                 frame: 0,
@@ -640,6 +746,7 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, i: usize, line: 
     let arg = words.next().unwrap_or("");
     if let Some(view) = rt.replays.watching.get_mut(&id) {
         if root == "leave" || (root == "replay" && cmd == "stop") {
+            view.stage.clear(a);
             for (n, on) in view.shown.iter().enumerate() {
                 if *on {
                     let (entity, uuid) = ghost(n);
@@ -730,7 +837,7 @@ fn request(a: &mut Player, rt: &mut Runtime, code: &str) {
 mod tests {
     use super::*;
 
-    fn clip() -> Clip {
+    pub(super) fn clip() -> Clip {
         let (tx, rx) = mpsc::sync_channel(1);
         let mut r = Replays::default();
         r.tx.replace(tx);
@@ -748,16 +855,19 @@ mod tests {
         let code = r.id_for(1).unwrap();
         assert!(valid_id(&code));
         for n in 100..=120 {
-            r.capture(0, n, &[]);
+            r.capture(0, n, &[], &Default::default());
         }
-        r.hit(110, 1, 2, 3, 3);
+        r.hit(110, 1, 2, 3, 3, 4.);
         r.kill(120, 1, 2);
-        assert_eq!(r.finish(0, 120, Some(1), &[]), Some(code));
+        assert_eq!(
+            r.finish(0, 120, Some(1), &[], &Default::default()),
+            Some(code)
+        );
         assert!(r.id_for(1).is_none());
         let Job::Save(clip) = rx.recv().unwrap() else {
             panic!()
         };
-        clip
+        *clip
     }
 
     #[test]
@@ -781,8 +891,24 @@ mod tests {
     }
 
     #[test]
+    fn legacy_motion_clips_load_without_the_native_track() {
+        let mut doc = serde_json::to_value(clip()).unwrap();
+        let obj = doc.as_object_mut().unwrap();
+        for field in ["version", "partial", "events", "keyframes"] {
+            obj.remove(field);
+        }
+        let legacy: Clip = serde_json::from_value(doc).unwrap();
+        assert_eq!(legacy.summary.version, 0);
+        assert!(!legacy.summary.partial);
+        assert!(legacy.events.is_empty() && legacy.keyframes.is_empty());
+        assert_eq!(legacy.frames.len(), 21);
+    }
+
+    #[test]
     fn playback_speed_steps_highlights_and_viewpoint() {
         let mut view = Playback {
+            stage: Default::default(),
+            jumped: false,
             clip: clip(),
             frame: 0,
             rate: 4,

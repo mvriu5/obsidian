@@ -58,20 +58,24 @@ pub fn read(r: &mut impl Read) -> io::Result<Packet> {
     receive(r, None)
 }
 
-fn frame_len(r: &mut impl Read) -> io::Result<usize> {
+fn frame_len(r: &mut impl Read) -> io::Result<(usize, usize)> {
     let mut n = 0;
     for shift in [0, 7, 14] {
         let [b] = bytes(r)?;
         n |= usize::from(b & 127) << shift;
         if b < 128 {
-            return Ok(n);
+            return Ok((n, shift / 7 + 1));
         }
     }
     Err(invalid())
 }
 
 pub fn receive(r: &mut impl Read, threshold: Option<usize>) -> io::Result<Packet> {
-    let n = frame_len(r)?;
+    receive_counted(r, threshold).map(|p| p.0)
+}
+
+pub fn receive_counted(r: &mut impl Read, threshold: Option<usize>) -> io::Result<(Packet, usize)> {
+    let (n, prefix) = frame_len(r)?;
     // Allow room for the compression header and zlib overhead.
     let limit = if threshold.is_some() {
         MAX_INBOUND + 1024
@@ -120,7 +124,7 @@ pub fn receive(r: &mut impl Read, threshold: Option<usize>) -> io::Result<Packet
     let offset = buf.len() - len;
     buf.copy_within(offset.., 0);
     buf.truncate(len);
-    Ok((id, buf))
+    Ok(((id, buf), n + prefix))
 }
 
 /// Check the 779 packet envelope before handing a frame to the game thread.
@@ -177,12 +181,22 @@ pub fn transmit(w: &mut impl Write, packet: Packet, threshold: Option<usize>) ->
 // length fields. Compressed frames reserve three bytes for an unknown length.
 pub fn append_frame(
     frame: &mut Vec<u8>,
+    packet: Packet,
+    threshold: Option<usize>,
+) -> io::Result<()> {
+    append_balanced(frame, packet, threshold, false)
+}
+
+pub fn append_balanced(
+    frame: &mut Vec<u8>,
     (id, body): Packet,
     threshold: Option<usize>,
+    constrained: bool,
 ) -> io::Result<()> {
     if id < 0 || body.len() >= MAX_FRAME {
         return Err(invalid());
     }
+    let kind = id;
     let terrain = id == 47;
     let mut header = [0; 5];
     let id = encoded(id as u32, &mut header);
@@ -194,13 +208,35 @@ pub fn append_frame(
             None
         };
         if let Some(bytes) = slot.and_then(|s| s.get()) {
+            crate::network::cache(true);
             frame.extend_from_slice(bytes);
+            return Ok(());
+        }
+        if slot.is_some() {
+            crate::network::cache(false);
+        }
+        let cached = frame_slot(kind, &body);
+        if let Some(cell) = cached
+            && let Ok(entry) = cell.try_lock()
+            && let Some(entry) = entry.as_ref()
+            && entry.id == kind
+            && entry.body == body
+        {
+            frame.extend_from_slice(&entry.frame);
+            crate::network::cache(true);
             return Ok(());
         }
         let start = frame.len();
         frame.extend([0; 3]);
         var(frame, size as i32);
-        let mut z = ZlibEncoder::new(&mut *frame, Compression::fast());
+        // Spend extra CPU only on larger payloads while delivery has debt.
+        // Both levels use the same negotiated threshold and zlib format.
+        let compression = if constrained && size >= 4096 {
+            Compression::new(3)
+        } else {
+            Compression::fast()
+        };
+        let mut z = ZlibEncoder::new(&mut *frame, compression);
         z.write_all(id)?;
         z.write_all(&body)?;
         z.finish()?;
@@ -220,6 +256,16 @@ pub fn append_frame(
         if let Some(slot) = slot {
             slot.get_or_init(|| frame[start..].to_vec());
         }
+        if let Some(cell) = cached {
+            crate::network::cache(false);
+            if let Ok(mut entry) = cell.try_lock() {
+                *entry = Some(Compressed {
+                    id: kind,
+                    body,
+                    frame: frame[start..].to_vec(),
+                });
+            }
+        }
     } else {
         let n = size + usize::from(threshold.is_some());
         if n > MAX_FRAME {
@@ -235,9 +281,49 @@ pub fn append_frame(
     }
     Ok(())
 }
+// Cache plaintext compressed frames only. Encryption state belongs to each
+// connection. An exact payload comparison protects against hash collisions.
+struct Compressed {
+    id: i32,
+    body: Vec<u8>,
+    frame: Vec<u8>,
+}
+type CacheSlot = std::sync::Mutex<Option<Compressed>>;
+fn frame_slot(id: i32, body: &[u8]) -> Option<&'static CacheSlot> {
+    use std::hash::{Hash, Hasher};
+    static CELLS: [CacheSlot; 64] = [const { CacheSlot::new(None) }; 64];
+    if !matches!(id, 50 | 87) || !(256..=32768).contains(&body.len()) {
+        return None;
+    }
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut hash);
+    Some(&CELLS[hash.finish() as usize % CELLS.len()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn counted_frames_include_prefix_and_cache_only_matching_light() {
+        let mut bytes = vec![];
+        for value in [7, 7, 9] {
+            let start = bytes.len();
+            let packet = (50, vec![value; 8192]);
+            append_balanced(&mut bytes, packet.clone(), Some(256), true).unwrap();
+            let mut reader = &bytes[start..];
+            assert_eq!(
+                receive_counted(&mut reader, Some(256)).unwrap(),
+                (packet, bytes.len() - start)
+            );
+            assert!(reader.is_empty());
+        }
+        let mut plain = vec![];
+        append_frame(&mut plain, (50, vec![7; 8192]), None).unwrap();
+        assert_eq!(
+            receive_counted(&mut plain.as_slice(), None).unwrap().1,
+            plain.len()
+        );
+    }
     #[test]
     fn cached_terrain_compression_preserves_frame_boundaries_and_thresholds() {
         let mut modified = crate::chunk::chunk(2, -3);

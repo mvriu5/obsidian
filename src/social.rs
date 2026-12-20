@@ -260,28 +260,31 @@ fn change(a: &mut Player, c: &Connection, words: &[&str]) -> rusqlite::Result<St
     Ok(format!("Gespeichert · {change}"))
 }
 
-fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result<String> {
-    let c = open()?;
+pub(super) fn friend_list(c: &Connection, me: &str) -> rusqlite::Result<Vec<String>> {
+    let list = |v: Vec<String>| {
+        if v.is_empty() {
+            "–".to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
+    Ok(vec![
+        format!("Freunde · {}", list(names(c, me, true)?)),
+        format!("Anfragen · {}", list(names(c, me, false)?)),
+        "/friend add|accept|deny|remove <Name>".into(),
+    ])
+}
+
+fn execute(
+    c: &Connection,
+    players: &mut [Player],
+    i: usize,
+    words: &[&str],
+) -> rusqlite::Result<String> {
     let me = players[i].key();
     let sender = players[i].name.clone();
     let (other, reply, note) = match words {
-        ["settings" | "effect" | "tag", ..] => return change(&mut players[i], &c, words),
-        ["friend" | "friends"] | ["friend" | "friends", "list"] => {
-            let accepted = names(&c, &me, true)?;
-            let pending = names(&c, &me, false)?;
-            let list = |v: Vec<String>| {
-                if v.is_empty() {
-                    "–".to_owned()
-                } else {
-                    v.join(", ")
-                }
-            };
-            return Ok(format!(
-                "Freunde · {}\nAnfragen · {}\n/friend add|accept|deny|remove <Name>",
-                list(accepted),
-                list(pending)
-            ));
-        }
+        ["settings" | "effect" | "tag", ..] => return change(&mut players[i], c, words),
         [_, "add", name] => {
             let Some(target) = players
                 .iter()
@@ -290,7 +293,7 @@ fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result
                 return Ok("Spieler nicht online.".into());
             };
             let other = target.key();
-            if !request(&c, &me, &other)? {
+            if !request(c, &me, &other)? {
                 return Ok("Anfrage nicht möglich oder bereits vorhanden.".into());
             }
             (
@@ -302,7 +305,7 @@ fn execute(players: &mut [Player], i: usize, words: &[&str]) -> rusqlite::Result
             )
         }
         [_, action @ ("accept" | "deny" | "remove"), name] => {
-            let Some(other) = resolve(&c, &me, action, name)? else {
+            let Some(other) = resolve(c, &me, action, name)? else {
                 return Ok("Kein passender Eintrag.".into());
             };
             match *action {
@@ -407,7 +410,12 @@ fn deliver(players: &mut [Player], i: usize, words: &[&str], party: &[i32]) {
         }
     }
 }
-pub(super) fn command(players: &mut [Player], actor: i32, line: &str, rt: &super::Runtime) -> bool {
+pub(super) fn command(
+    players: &mut [Player],
+    actor: i32,
+    line: &str,
+    rt: &mut super::Runtime,
+) -> bool {
     if !matches!(
         line.split_whitespace().next(),
         Some(
@@ -434,16 +442,22 @@ pub(super) fn command(players: &mut [Player], actor: i32, line: &str, rt: &super
             return true;
         }
         ["party", ..] => return false,
+        ["friend" | "friends"] | ["friend" | "friends", "list"] => {
+            if let Some(db) = rt.ratings.as_mut() {
+                db.query(&mut players[i], super::ratings::Query::Friends);
+            } else {
+                players[i].chat("Datenbank nicht verfügbar.");
+            }
+            return true;
+        }
         ["trend", args @ ..] => {
             let kit = match args {
                 [] => Some(None),
                 [name] => obsidian_practice::Kit::parse(name).map(Some),
                 _ => None,
             };
-            if let (Some(db), Some(kit)) = (rt.ratings.as_ref(), kit) {
-                for line in db.trend(&players[i].key(), kit) {
-                    players[i].chat(&line);
-                }
+            if let (Some(db), Some(kit)) = (rt.ratings.as_mut(), kit) {
+                db.query(&mut players[i], super::ratings::Query::Trend(kit));
             } else {
                 players[i].chat("/trend [Kit]");
             }
@@ -451,7 +465,11 @@ pub(super) fn command(players: &mut [Player], actor: i32, line: &str, rt: &super
         }
         _ => {}
     }
-    match execute(players, i, &words) {
+    let Some(db) = rt.ratings.as_ref() else {
+        players[i].chat("Datenbank nicht verfügbar.");
+        return true;
+    };
+    match execute(db.social_connection(), players, i, &words) {
         Ok(reply) => {
             for msg in reply.lines() {
                 players[i].chat(msg)

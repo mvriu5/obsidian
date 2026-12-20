@@ -36,7 +36,11 @@ The dashboard binds to IPv4 loopback only. Local users and processes can adminis
 
 For UI changes, run `npm ci` and `npm run build` in `dashboard/`, commit the updated dist files, then rebuild the Rust binary from the repository root. Frontend license notices are available at /NOTICE.txt.
 
-See [roles, commands and scheduled tasks](docs/operations.md), [moderation](docs/moderation.md), [performance history](docs/profiler.md), [automatic match archives](docs/replays.md) and [skin lookup](docs/skins.md). Start.cmd enables public skin lookups by default. Set OBSIDIAN_OFFLINE_SKINS=0 to disable them. The 24-hour performance history is separate from the live charts.
+See [roles, commands and scheduled tasks](docs/operations.md), [moderation](docs/moderation.md), [performance history](docs/profiler.md), [automatic match archives](docs/replays.md) and [skin lookup](docs/skins.md). Start.cmd enables public skin lookups by default. Set OBSIDIAN_OFFLINE_SKINS=0 to disable them. Performance history includes 7-day and 30-day comparisons.
+
+### Server core
+
+See [world rules and schematics](docs/world-engine.md), [combat and movement](docs/combat.md), [network scheduling](docs/network.md), [simulation and chunk caching](docs/scaling.md), [database writes](docs/database.md), [startup checks and recovery](docs/security.md) and the [plugin API](plugins/API.md).
 
 ## Practice Lab
 
@@ -159,7 +163,7 @@ Use `/settings particles off` to hide particle effects. The same syntax supports
 
 Operator alerts are diagnostic and never automatically ban anyone. The [beta readiness checklist](docs/beta-readiness.md) describes the checks still needed before public access, including authentication with real accounts, recovery from backups and live playtesting.
 
-Run **obsidian backup** on the console. A clean stop also creates a snapshot. The last seven are retained. Run **node tools/restore.mjs --help** for verification and recovery into a new directory. Install the matching server and plugins separately. Keep an independent off-machine copy.
+Run **obsidian backup** on the console. The command queues a background snapshot. Wait for the completion message in the server log before copying it. A clean stop also creates a snapshot. The last seven are retained. Run **node tools/restore.mjs --help** for verification and recovery into a new directory. Install the matching server and plugins separately. Keep an independent off-machine copy.
 
 See the [local load test guide](docs/load-test.md) for reproducible measurements. Protocol simulations cannot establish exact legacy combat parity or public capacity.
 

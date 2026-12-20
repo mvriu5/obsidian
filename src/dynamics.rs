@@ -105,7 +105,7 @@ impl Blocks {
             self.change(w, below, 1, out);
             return;
         }
-        if under == 0 || under == 4962 {
+        if (under == 0 || under == 4962) && below[1] >= 64 && !self.protected(w, below) {
             self.change(w, below, base + 8, out);
             return;
         } else if liquid(under) == base && (depth != 0 || under == base + 8) {
@@ -123,7 +123,61 @@ impl Blocks {
         }
     }
 
+    // Resolve blast exposure against the original terrain so a block
+    // removed by this blast cannot expose another one behind it.
+    pub fn explode(&mut self, w: &str, origin: Point) -> Vec<(Cell, Packet)> {
+        if !origin
+            .iter()
+            .all(|v| v.is_finite() && v.abs() < 30_000_000.)
+        {
+            return vec![];
+        }
+        let center = origin.map(|v| v.floor() as i32);
+        let mut targets = Vec::new();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                for y in -2..=2 {
+                    let p = offset(center, [x, y, z]);
+                    if !matches!(
+                        self.state(w, p),
+                        15 | 661 | 2409 | 2411 | 2415 | 9184 | 9190 | 9191 | 10478 | 25219
+                    ) {
+                        continue;
+                    }
+                    let delta: Point = std::array::from_fn(|i| f64::from(p[i]) + 0.5 - origin[i]);
+                    if delta.iter().map(|d| d * d).sum::<f64>() > 4. {
+                        continue;
+                    }
+                    if (1..=8).all(|step| {
+                        let q = std::array::from_fn(|i| {
+                            (origin[i] + delta[i] * f64::from(step) / 8.).floor() as i32
+                        });
+                        q == p || self.state(w, q) == 0
+                    }) {
+                        targets.push(p);
+                    }
+                }
+            }
+        }
+        targets
+            .into_iter()
+            .filter(|&p| self.edit(w, p, 0))
+            .map(|p| (p, update(p, 0)))
+            .collect()
+    }
+    #[cfg(test)]
     pub fn advance(&mut self, w: &str, occupants: &[Point], limit: usize) -> Vec<(Cell, Packet)> {
+        self.advance_near(w, occupants, limit, &[], 0)
+    }
+
+    pub fn advance_near(
+        &mut self,
+        w: &str,
+        occupants: &[Point],
+        limit: usize,
+        views: &[Column],
+        radius: i32,
+    ) -> Vec<(Cell, Packet)> {
         let mut out = Vec::new();
         for _ in 0..limit {
             let Some(queue) = self.maps.get_mut(w).map(|m| &mut m.active) else {
@@ -136,16 +190,34 @@ impl Blocks {
                 break;
             }
             queue.pop_first();
+            if !views.is_empty() {
+                let [x, z] = column(p);
+                if !views
+                    .iter()
+                    .any(|&[cx, cz]| (x - cx).abs() <= radius && (z - cz).abs() <= radius)
+                {
+                    // Bound the cost of checking distant cells. A newly arrived
+                    // player can wait up to one second for offscreen flow.
+                    queue.insert((self.clock + 20, p));
+                    continue;
+                }
+            }
             let id = self.state(w, p);
             if matches!(id, 121 | 127) {
                 let q = offset(p, FACES[0]);
-                if matches!(self.state(w, q), 0 | 89..=120 | 4962) {
+                if q[1] >= 64
+                    && !self.protected(w, p)
+                    && !self.protected(w, q)
+                    && matches!(self.state(w, q), 0 | 89..=120 | 4962)
+                {
                     if occupants.iter().any(|&a| overlaps(a, q)) {
                         self.schedule(w, p);
                         continue;
                     }
                     self.change(w, p, 0, &mut out);
-                    self.change(w, q, id, &mut out);
+                    if self.state(w, p) == 0 {
+                        self.change(w, q, id, &mut out);
+                    }
                 }
             } else {
                 self.flow(w, p, &mut out)
@@ -165,6 +237,41 @@ mod tests {
             b.next_tick();
             b.advance("w", &[], 512);
         }
+    }
+    #[test]
+    fn copy_isolation_blast_and_region_protection() {
+        let mut b = Blocks::default();
+        let cells = [([0, 65, 0], 2409), ([0, 65, 1], 2409), ([1, 65, 0], 1)];
+        b.restore("source", &cells).unwrap();
+        b.copy_world("source", "dest").unwrap();
+        b.set_regions(BTreeMap::from([(
+            "dest".into(),
+            vec![crate::settings::Region {
+                min: [0, 65, 1],
+                max: [0, 65, 1],
+            }],
+        )]));
+        assert_eq!(b.explode("dest", [0.5, 65., 0.5]).len(), 1);
+        assert_eq!(b.state("source", [0, 65, 0]), 2409);
+        assert_eq!(b.state("dest", [0, 65, 0]), 0);
+        assert_eq!(b.state("dest", [0, 65, 1]), 2409);
+        assert_eq!(b.state("dest", [1, 65, 0]), 1);
+    }
+    #[test]
+    fn distant_falling_block_sleeps_and_resumes() {
+        let mut b = Blocks::default();
+        let cell = [-49, 65, 0];
+        b.restore("w", &[(cell, 121)]).unwrap();
+        for _ in 0..3 {
+            b.next_tick();
+            b.advance_near("w", &[], 32, &[[0, 0]], 3);
+        }
+        assert_eq!(b.state("w", cell), 121);
+        for _ in 0..21 {
+            b.next_tick();
+            b.advance_near("w", &[], 32, &[[-1, 0]], 3);
+        }
+        assert_eq!(b.state("w", [-49, 64, 0]), 121);
     }
     #[test]
     fn bounded_stream_drains_and_reloads() {

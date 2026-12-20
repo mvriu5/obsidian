@@ -15,6 +15,9 @@ use std::{
     path::Path,
 };
 
+#[path = "schematic.rs"]
+mod schematic;
+pub use schematic::read_schematic;
 type Block = ([i32; 3], i32);
 const MAX_CELLS: usize = 262_144;
 const MAX_CHUNK: usize = 4 << 20;
@@ -35,6 +38,7 @@ enum Tag<'a> {
     List(Vec<Tag<'a>>),
     Compound(BTreeMap<&'a [u8], Tag<'a>>),
     Longs(&'a [u8]),
+    Bytes(&'a [u8]),
     Skip,
 }
 impl<'a> Tag<'a> {
@@ -85,9 +89,11 @@ impl<'a> Parser<'a> {
         Ok(match ty {
             1 => Tag::Num(i32::from(self.byte()? as i8)),
             3 => Tag::Num(self.int()?),
-            2 | 4 | 5 | 6 => {
+            2 => Tag::Num(i32::from(i16::from_be_bytes(
+                self.take(2)?.try_into().map_err(|_| bad())?,
+            ))),
+            4..=6 => {
                 self.take(match ty {
-                    2 => 2,
                     5 => 4,
                     _ => 8,
                 })?;
@@ -101,7 +107,9 @@ impl<'a> Parser<'a> {
                 };
                 let len = self.count()?.checked_mul(stride).ok_or_else(bad)?;
                 let data = self.take(len)?;
-                if ty == 12 {
+                if ty == 7 {
+                    Tag::Bytes(data)
+                } else if ty == 12 {
                     Tag::Longs(data)
                 } else {
                     Tag::Skip
@@ -179,6 +187,7 @@ fn palette_id(entry: &Tag<'_>) -> io::Result<i32> {
     Ok(match name.strip_prefix("minecraft:").unwrap_or(name) {
         "air" | "void_air" | "cave_air" | "short_grass" | "tall_grass" | "fern" | "vine"
         | "light" => 0,
+        "ladder" => 7308 + 2 * property_index(entry, "facing", &HORIZONTAL, 0)?,
         "hopper" => {
             let enabled = property_index(entry, "enabled", &BOOL, 0)?;
             let facing = property_index(entry, "facing", &HOPPER_DIRECTIONS, 0)?;
@@ -424,6 +433,13 @@ fn section(b: &mut Vec<u8>, y: i32, states: &[i32]) -> io::Result<()> {
                     ],
                 );
             }
+            7308 | 7310 | 7312 | 7314 => properties(
+                b,
+                &[
+                    ("facing", HORIZONTAL[((state - 7308) / 2) as usize]),
+                    ("waterlogged", "false"),
+                ],
+            ),
             5543..=5566 => {
                 let i = (state - 5543) as usize;
                 properties(

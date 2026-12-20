@@ -60,7 +60,16 @@ CREATE TABLE IF NOT EXISTS layouts (
     PRIMARY KEY(profile,kit)
 );";
 
-pub struct Ratings(Connection, u64, std::cell::OnceCell<String>);
+#[path = "database.rs"]
+mod database;
+pub(super) use database::{Game, Query};
+
+pub struct Ratings(
+    Connection,
+    u64,
+    std::cell::OnceCell<String>,
+    Option<database::Worker>,
+);
 
 // Keep the familiar stats table as the active ladder so old profiles, game
 // IDs and layouts require no table rebuild. A rotation moves all kit totals
@@ -158,23 +167,37 @@ fn valid_order(order: &[usize]) -> bool {
 }
 
 impl Ratings {
-    pub fn open() -> Result<Self, String> {
-        std::fs::create_dir_all("worlds").map_err(|e| e.to_string())?;
-        Self::init(Connection::open("worlds/practice.sqlite3").map_err(error)?)
+    pub(super) fn social_connection(&self) -> &Connection {
+        &self.0
     }
 
-    fn init(mut db: Connection) -> Result<Self, String> {
-        db.busy_timeout(std::time::Duration::from_millis(25))
+    pub fn open() -> Result<Self, String> {
+        std::fs::create_dir_all("worlds").map_err(|e| e.to_string())?;
+        const PATH: &str = "worlds/practice.sqlite3";
+        let mut main = Self::init(Connection::open(PATH).map_err(error)?)?;
+        let background = Self::connection(Connection::open(PATH).map_err(error)?, 2000)?;
+        main.3 = Some(database::Worker::start(background)?);
+        Ok(main)
+    }
+
+    fn init(db: Connection) -> Result<Self, String> {
+        let mut ratings = Self::connection(db, 25)?;
+        migrate(&mut ratings.0).map_err(error)?;
+        Ok(ratings)
+    }
+
+    fn connection(db: Connection, timeout_ms: u64) -> Result<Self, String> {
+        db.busy_timeout(std::time::Duration::from_millis(timeout_ms))
             .map_err(error)?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
         )
         .map_err(error)?;
-        migrate(&mut db).map_err(error)?;
-        Ok(Self(db, 0, Default::default()))
+        Ok(Self(db, 0, Default::default(), None))
     }
 
     pub fn backup(&self, path: &Path) -> Result<(), String> {
+        self.flush()?;
         if path.try_exists().map_err(|e| e.to_string())? {
             return Err("Diese Sicherung existiert bereits.".into());
         }
@@ -258,6 +281,7 @@ impl Ratings {
     }
 
     pub fn rotate(&mut self) -> Result<String, String> {
+        self.flush()?;
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -814,7 +838,12 @@ mod tests {
         ));
         r.backup(&path).unwrap();
         assert!(r.backup(&path).is_err());
-        let copy = Ratings(Connection::open(&path).unwrap(), 0, Default::default());
+        let copy = Ratings(
+            Connection::open(&path).unwrap(),
+            0,
+            Default::default(),
+            None,
+        );
         assert_eq!(copy.load_layout("a", k), Some(order));
         drop(copy);
         std::fs::remove_file(path).unwrap();

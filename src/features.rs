@@ -14,10 +14,11 @@ pub fn startup() {
         let _ = std::fs::write(
             format!("crash-reports/{time}.txt"),
             format!(
-                "Obsidian {} | players={} packets={}\n{info}\n{}",
+                "Obsidian {} | players={} packets={}\n{}\n{info}\n{}",
                 env!("CARGO_PKG_VERSION"),
                 ONLINE.load(Relaxed),
                 PACKETS.load(Relaxed),
+                crate::safety::diagnostic(),
                 std::backtrace::Backtrace::force_capture()
             ),
         );
@@ -80,6 +81,8 @@ impl Metrics {
 pub(super) struct Diagnostics {
     plugin_world: String,
     npc_pos: Option<[f64; 3]>,
+    npc_token: i32,
+    menu_token: i32,
     hologram: bool,
     custom_tab: bool,
     movement: bool,
@@ -145,7 +148,7 @@ pub(super) fn npc_click(a: &Player, target: i32, rt: &mut Runtime) -> bool {
         if (x - eye[0]).hypot(z - eye[2]).hypot(dest[1] - eye[1]) <= 3.5
             && rt.blocks.clear(&a.world, eye, dest)
         {
-            rt.plugins.event(22, a.id, NPC, 0);
+            rt.plugins.event(22, a.id, NPC, a.diagnostics.npc_token);
         }
     }
     true
@@ -289,7 +292,13 @@ impl Player {
                     let slot = i16::from_be_bytes(bytes(&mut r)?);
                     if slot >= 0
                         && (slot as usize) < self.menu
-                        && rt.plugins.event(17, self.id, MENU, i32::from(slot)) & 1 != 0
+                        && rt.plugins.event(
+                            17,
+                            self.id,
+                            self.diagnostics.menu_token,
+                            i32::from(slot),
+                        ) & 1
+                            != 0
                     {
                         self.batch(self.menu_frames.clone());
                         return Ok(true);
@@ -309,7 +318,7 @@ impl Player {
         var(&mut b, HOLOGRAM);
         self.emit((79, b));
     }
-    fn plugin_ui(&mut self, kind: i32, content: &str, rt: &mut Runtime) {
+    fn plugin_ui(&mut self, kind: i32, token: i32, content: &str, rt: &mut Runtime) {
         let mut fields = content.split('|');
         let title = fields.next().unwrap_or("");
         match kind {
@@ -325,12 +334,17 @@ impl Player {
                 fields.next().and_then(|n| n.parse().ok()).unwrap_or(1.),
             )),
             6 => {
+                if practice_ui::opened(self) {
+                    return;
+                }
                 self.close_workbench(rt);
+                self.diagnostics.menu_token = if token == 0 { MENU } else { token };
                 let items = fields
                     .take(54)
                     .map(|name| {
+                        let (name, label) = name.split_once('=').unwrap_or((name, ""));
                         Item::from_name(name)
-                            .map(|i| Stack::new(i, 1))
+                            .map(|i| Stack::new(i, 1).with_name(label))
                             .unwrap_or_default()
                     })
                     .collect::<Vec<_>>();
@@ -357,6 +371,7 @@ impl Player {
                 }
             }
             9 => {
+                self.diagnostics.npc_token = token;
                 self.diagnostics.npc_pos = None;
                 if self.npc {
                     self.batch(p::remove(NPC, PROFILE));
@@ -392,17 +407,58 @@ impl Player {
                     self.diagnostics.hologram = true;
                 }
             }
+            12 => {
+                let effect = match title {
+                    "spark" => ui::Effect::Spark,
+                    "portal" => ui::Effect::Portal,
+                    "smoke" => ui::Effect::Smoke,
+                    "heal" => ui::Effect::Heal,
+                    "cloud" => ui::Effect::Cloud,
+                    "critical" => ui::Effect::Critical,
+                    _ => return,
+                };
+                let pos = if fields.clone().next().is_none() {
+                    self.pos
+                } else if let Ok(v) = fields.map(str::parse::<f64>).collect::<Result<Vec<_>, _>>()
+                    && let Ok(pos) = <[f64; 3]>::try_from(v)
+                    && rt.worlds.inside(&self.world, pos)
+                {
+                    pos
+                } else {
+                    return;
+                };
+                self.emit(ui::particles(pos, effect));
+            }
             _ => (),
         }
     }
 }
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
-    rt.plugins.sync_viewers(
-        players
-            .iter()
-            .filter(|a| !a.closed)
-            .map(|a| (a.id, a.world.as_str(), a.admin, a.hidden)),
-    );
+    rt.plugins
+        .sync_viewers(players.iter().filter(|a| !a.closed).map(|a| {
+            (
+                a.id,
+                a.world.as_str(),
+                a.admin,
+                a.hidden,
+                crate::plugins::Entity {
+                    name: a.name.clone(),
+                    pos: a.pos,
+                    angles: [a.yaw, a.pitch],
+                    hp: a.hp,
+                    flags: i32::from(a.sneak)
+                        | (i32::from(a.sprint) << 1)
+                        | (i32::from(a.ground) << 2)
+                        | (i32::from(a.dead) << 3)
+                        | (i32::from(a.spectating) << 4),
+                    radius: rt.worlds.radius(&a.world),
+                    void: rt.worlds.is_void(&a.world),
+                    replay: rt.replays.id_for(a.id),
+                    grants: rt.permissions.nodes(&a.name).to_vec(),
+                    hidden: a.hidden,
+                },
+            )
+        }));
     let deaths: Vec<_> = players
         .iter()
         .filter(|a| a.dead && !a.diagnostics.death_sent)
@@ -454,7 +510,11 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
             .iter_mut()
             .find(|p| p.id == effect.actor && !p.closed)
         {
-            a.plugin_ui(effect.kind, &effect.text, rt);
+            if matches!(effect.kind, 6..=8) && (a.before_match.is_some() || a.spectating || a.dead)
+            {
+                continue;
+            }
+            a.plugin_ui(effect.kind, effect.token, &effect.text, rt);
             if effect.kind == 7 {
                 let id = a.id;
                 let w = a.world.clone();

@@ -83,6 +83,23 @@ fn bad(e: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e)
 }
 impl Store {
+    pub(super) fn clone_world(&mut self, source: &str, dest: &str) {
+        let copy: Vec<_> = self
+            .0
+            .iter()
+            .filter(|((w, _), _)| w == source)
+            .map(|((_, cell), v)| ((dest.to_owned(), *cell), v.clone()))
+            .collect();
+        self.0.extend(copy);
+    }
+    pub(super) fn remove_cells(
+        &mut self,
+        world: &str,
+        cells: &std::collections::BTreeSet<[i32; 3]>,
+    ) {
+        self.0.retain(|(w, c), _| w != world || !cells.contains(c));
+    }
+
     pub(super) fn remove(&mut self, world: &str) {
         self.0.retain(|(w, _), _| w != world)
     }

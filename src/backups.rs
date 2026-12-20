@@ -1,4 +1,4 @@
-//! Call only at save barriers (startup, explicit backup, clean shutdown).
+//! Shutdown uses a save barrier. Live backups pin active player and world data before dispatch.
 //! Never mix files from an in-flight autosave with a SQLite snapshot.
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,12 @@ fn name(path: &Path) -> io::Result<String> {
 }
 
 fn transient(file: &str) -> bool {
+    if matches!(file, ".obsidian-session" | "checkpoint.commit")
+        || file.ends_with(".pending")
+        || file.ends_with(".journal")
+    {
+        return true;
+    }
     let lower = file.to_ascii_lowercase();
     lower.ends_with(".tmp")
         || [".db", ".sqlite", ".sqlite3"]
@@ -192,7 +198,15 @@ fn rotate(root: &Path, current: &Path) -> io::Result<()> {
     Ok(())
 }
 
+type Images = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn snapshot(base: &Path, backup_db: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+    snapshot_with(base, Images::default(), backup_db)
+}
+fn snapshot_with(
+    base: &Path,
+    images: Images,
+    backup_db: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let worlds = base.join("worlds");
     if !plain(&worlds)?.is_dir() {
         return Err(io::Error::other("missing worlds directory"));
@@ -224,7 +238,7 @@ fn snapshot(base: &Path, backup_db: impl FnOnce(&Path) -> io::Result<()>) -> io:
             if dir {
                 fs::create_dir(stage.join(rel))
             } else {
-                if rel.extension().is_some_and(|s| s == "pending") {
+                if images.contains_key(rel) {
                     return Ok(());
                 }
                 if !transient(rel.file_name().and_then(|n| n.to_str()).unwrap_or_default()) {
@@ -233,6 +247,16 @@ fn snapshot(base: &Path, backup_db: impl FnOnce(&Path) -> io::Result<()>) -> io:
                 Ok(())
             }
         })?;
+        for (rel, bytes) in images {
+            let mut file = File::create_new(stage.join(&rel))?;
+            let (bytes, sha256) = checksum(bytes.as_slice(), &mut file)?;
+            file.sync_all()?;
+            copied.push(Entry {
+                path: name(&rel)?,
+                bytes,
+                sha256,
+            });
+        }
         for config in ["obsidian.toml", "access.toml"] {
             let src = base.join(config);
             if src.try_exists()? {
@@ -296,6 +320,7 @@ pub(super) fn create(db: Option<&super::ratings::Ratings>) -> Result<String, Str
                         .ok_or_else(|| io::Error::other("invalid path"))?],
                 )
                 .map_err(io::Error::other)?;
+            crate::safety::check_db(&target)?;
             File::options().write(true).open(target)?.sync_all()?;
         }
         if let Some(db) = db {
@@ -303,6 +328,7 @@ pub(super) fn create(db: Option<&super::ratings::Ratings>) -> Result<String, Str
             if !plain(dst)?.is_file() || fs::metadata(dst)?.len() == 0 {
                 return Err(io::Error::other("missing SQLite backup"));
             }
+            crate::safety::check_db(dst)?;
             File::options().write(true).open(dst)?.sync_all()?;
         }
         Ok(())
@@ -311,6 +337,77 @@ pub(super) fn create(db: Option<&super::ratings::Ratings>) -> Result<String, Str
     Ok(path.display().to_string())
 }
 
+#[derive(Default)]
+pub(super) struct Worker(Option<std::thread::JoinHandle<Result<String, String>>>);
+impl Worker {
+    pub(super) fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+    pub(super) fn poll(&mut self) {
+        if self.0.as_ref().is_some_and(|job| job.is_finished()) {
+            self.finish()
+        }
+    }
+    pub(super) fn finish(&mut self) {
+        if let Some(job) = self.0.take() {
+            match job.join() {
+                Ok(Ok(path)) => {
+                    crate::console::log("BACKUP", &format!("Sicherung abgeschlossen · {path}"))
+                }
+                Ok(Err(reason)) => {
+                    crate::console::log("ERROR", &format!("Sicherung fehlgeschlagen · {reason}"))
+                }
+                Err(_) => crate::console::log("ERROR", "Sicherung abgebrochen"),
+            }
+        }
+    }
+    pub(super) fn start(
+        &mut self,
+        job: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Result<String, String> {
+        if self.busy() {
+            return Err("Sicherung läuft bereits.".into());
+        }
+        self.0 = Some(
+            std::thread::Builder::new()
+                .name("backup".into())
+                .spawn(job)
+                .map_err(|e| e.to_string())?,
+        );
+        Ok("Sicherung gestartet. Abschluss im Serverprotokoll.".into())
+    }
+}
+pub(super) fn background(images: Images) -> Result<String, String> {
+    snapshot_with(Path::new("."), images, |dst| {
+        for name in ["moderation.sqlite3", "practice.sqlite3"] {
+            let src = Path::new("worlds").join(name);
+            if !src.try_exists()? {
+                continue;
+            }
+            if !plain(&src)?.is_file() {
+                return Err(io::Error::other("invalid database"));
+            }
+            let target = dst.with_file_name(name);
+            let db = rusqlite::Connection::open_with_flags(
+                src,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(io::Error::other)?;
+            db.execute(
+                "VACUUM INTO ?1",
+                [target
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("invalid database destination"))?],
+            )
+            .map_err(io::Error::other)?;
+            crate::safety::check_db(&target)?;
+            File::options().write(true).open(target)?.sync_all()?;
+        }
+        Ok(())
+    })
+    .map(|p| p.display().to_string())
+    .map_err(|e| e.to_string())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,12 +422,18 @@ mod tests {
         fs::create_dir(&worlds)?;
         fs::write(worlds.join("obsidian.json"), b"{}")?;
         fs::write(worlds.join("practice.sqlite3"), b"live")?;
+        fs::write(worlds.join(".obsidian-session"), b"locked")?;
+        fs::write(worlds.join("checkpoint.commit"), b"pending")?;
         fs::write(worlds.join("practice.sqlite3-wal"), b"journal")?;
         fs::write(worlds.join("player.tmp"), b"pending")?;
         fs::write(base.join("obsidian.toml"), b"port=25565")?;
         assert!(snapshot(&base, |_| Err(io::Error::other("failed snapshot"))).is_err());
         let root = base.join("backups").canonicalize()?;
         assert_eq!(fs::read_dir(&root)?.count(), 0);
+        let files = Images::from([(PathBuf::from("worlds/obsidian.json"), b"new".to_vec())]);
+        let live = base.join(snapshot_with(&base, files, |p| fs::write(p, b"db"))?);
+        assert_eq!(fs::read(live.join("worlds/obsidian.json"))?, b"new");
+        assert_eq!(fs::read(worlds.join("obsidian.json"))?, b"{}");
         fs::create_dir(root.join("unrelated"))?;
         for _ in 0..KEEP + 2 {
             let path = base.join(snapshot(&base, |p| fs::write(p, b"snapshot"))?);
@@ -338,6 +441,8 @@ mod tests {
             assert_eq!(m.files.len(), 3);
             assert_eq!(m.files, index(&path)?);
             assert_eq!(fs::read(path.join(DB))?, b"snapshot");
+            assert!(!path.join("worlds/.obsidian-session").exists());
+            assert!(!path.join("worlds/checkpoint.commit").exists());
         }
         assert_eq!(fs::read_dir(&root)?.count(), KEEP + 1);
         assert!(root.join("unrelated").exists());

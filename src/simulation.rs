@@ -1,8 +1,11 @@
 use super::*;
+#[path = "spatial.rs"]
+mod spatial;
 use crate::{
     projectiles::{Event as Flight, Target},
     stack::Stack,
 };
+pub(super) use spatial::Spatial;
 
 impl Player {
     fn target(&self) -> Target {
@@ -131,24 +134,30 @@ impl Player {
         self.physics.record(now, self.pos, self.sneak);
         self.check_workbench(rt);
         let lobby = rt.cfg.lobby() && self.world == "lobby";
+        let rules = rt.cfg.world_rules(&self.world);
         if lobby && self.pos[1] < 80. {
             self.teleport(self.home);
             self.broadcast(others, self.movement());
             return;
         }
         if self.pos[1] < -120. && rt.worlds.is_void(&self.world) {
-            self.die("Fell into the void");
+            if rules.environment_damage {
+                self.die("Fell into the void");
+            } else {
+                self.teleport(self.home);
+                self.broadcast(others, self.movement());
+            }
             return;
         }
         let using = self.using_item();
-        let damage = self.item_tick(now, &rt.blocks, others);
+        let damage = self.item_tick_with_rules(now, &rt.blocks, others, rules);
         if using != self.using_item() {
             self.broadcast(
                 others,
                 vec![self.use_flags(), self.inventory.full_equipment(self.id)],
             )
         }
-        if !lobby && !practice::points_only(rt.practice.kit(self.id)) {
+        if rules.environment_damage && !lobby && !practice::points_only(rt.practice.kit(self.id)) {
             self.environment(damage, others);
         }
         if self.dead {
@@ -189,51 +198,9 @@ impl Player {
                 }
                 self.broadcast(others, self.movement());
             }
-            if !lobby && !practice::points_only(rt.practice.kit(self.id)) {
+            if rules.fall_damage && !lobby && !practice::points_only(rt.practice.kit(self.id)) {
                 self.land(s.damage, others);
             }
-            if self.dead {
-                return;
-            }
-        }
-
-        let mut drawn = 0;
-        let mut separation = [0_f64; 3];
-        let resolve = !lobby
-            && !self.pending
-            && self.ground
-            && (now / 50).is_multiple_of(4)
-            && !self.physics.recent_impulse(now);
-        // Most ticks need neither collision pairs nor debug geometry.
-        let debug = self.hitboxes && (now / 50).is_multiple_of(5);
-        if !resolve && !debug {
-            return;
-        }
-        for b in others.iter() {
-            if !self.sees(b) || !b.sees(self) || !b.ready || b.dead || b.closed {
-                continue;
-            }
-            if debug && drawn < 4 && (self.pos[0] - b.pos[0]).hypot(self.pos[2] - b.pos[2]) < 16. {
-                self.batch(visuals::hitbox(b.pos, b.sneak));
-                drawn += 1;
-            }
-            if resolve && !b.pending {
-                let push = physics::push(self.pos, b.pos);
-                separation[0] += push[0];
-                separation[2] += push[2];
-            }
-        }
-        if separation != [0.; 3] {
-            let scale = 0.1 / separation[0].hypot(separation[2]).max(0.1);
-            for axis in [0, 2] {
-                let momentum = if now.saturating_sub(self.last_move) < 100 {
-                    self.velocity[axis]
-                } else {
-                    0.
-                };
-                separation[axis] = momentum + separation[axis] * scale;
-            }
-            self.emit(p::velocity(self.id, separation));
         }
     }
     fn projectile_hit(
@@ -253,10 +220,21 @@ impl Player {
             return;
         }
         let Some(b) = others.iter_mut().find(|b| {
-            b.id == target && b.world == self.world && !b.dead && !b.pending && !b.closed
+            b.id == target
+                && b.world == self.world
+                && !b.dead
+                && !b.pending
+                && !b.closed
+                && !b.spectating
         }) else {
             return;
         };
+        if [self.pos, b.pos]
+            .into_iter()
+            .any(|pos| rt.cfg.protected(&self.world, pos.map(|x| x.floor() as i32)))
+        {
+            return;
+        }
         if rt
             .plugins
             .event(15, self.id, target, (damage * 100.) as i32)
@@ -266,6 +244,7 @@ impl Player {
         {
             return;
         }
+        let v = physics::clip_impulse(&rt.blocks, &b.world, b.pos, b.sneak, v);
         if damage <= 0. {
             b.impulse(v, now);
             return;
@@ -297,11 +276,12 @@ impl Player {
     }
 }
 
-fn with_player(players: &mut [Player], id: i32, f: impl FnOnce(&mut Player, &mut [Player])) {
-    if let Some(i) = players
-        .iter()
-        .position(|a| a.id == id && !a.dead && !a.closed)
-    {
+fn with_player(
+    players: &mut [Player],
+    index: Option<usize>,
+    f: impl FnOnce(&mut Player, &mut [Player]),
+) {
+    if let Some(i) = index.filter(|&i| !players[i].dead && !players[i].closed) {
         players.swap(0, i);
         let (a, others) = players.split_first_mut().unwrap();
         f(a, others);
@@ -312,31 +292,8 @@ fn with_player(players: &mut [Player], id: i32, f: impl FnOnce(&mut Player, &mut
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
     rt.blocks.next_tick();
     super::containers::tick(players, rt);
-    let active: std::collections::BTreeSet<_> = players.iter().map(|a| a.world.as_str()).collect();
-    let limit = 32 / active.len().max(1);
-    for w in active
-        .into_iter()
-        .filter(|w| rt.blocks.due(w))
-        .map(str::to_owned)
-        .collect::<Vec<_>>()
-    {
-        let occupants: Vec<_> = players
-            .iter()
-            .filter(|a| a.world == w && !a.dead && !a.spectating)
-            .map(|a| a.pos)
-            .collect();
-        let changes = rt.blocks.advance(&w, &occupants, limit.max(1));
-        if changes.is_empty() {
-            continue;
-        }
-        for a in players.iter_mut().filter(|a| a.world == w) {
-            for &([x, _, z], ref frame) in &changes {
-                if a.chunks.has_column([x.div_euclid(16), z.div_euclid(16)]) {
-                    a.emit(frame.clone())
-                }
-            }
-        }
-    }
+    rt.spatial.index(players);
+    rt.spatial.dynamics(players, &mut rt.blocks, &rt.cfg);
     for i in 0..players.len() {
         players.swap(0, i);
         let (a, others) = players.split_first_mut().unwrap();
@@ -344,6 +301,7 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
         a.step(others, rt, now);
         players.swap(0, i);
     }
+    rt.spatial.contacts(players, &rt.blocks, &rt.cfg, now);
     if !rt.projectiles.is_empty() {
         let targets: Vec<_> = players
             .iter()
@@ -360,83 +318,122 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
     while let Some(event) = queue.pop_front() {
         match event {
             Flight::Packet(world, packet) => {
-                for a in players.iter_mut().filter(|a| a.world == world) {
-                    a.emit(packet.clone())
+                for &i in rt.spatial.members(&world) {
+                    players[i].emit(packet.clone())
                 }
             }
-            Flight::Explosion { owner, world, pos } => with_player(players, owner, |a, others| {
-                if a.world != world
-                    || a.dead
-                    || a.spectating
-                    || !rt.rules(&world).0
-                    || !rt.practice.fighting(owner)
-                {
-                    return;
-                }
-                let fx = vec![
-                    ui::particles(pos, ui::Effect::Spark),
-                    ui::sound(pos, ui::Sound::Break),
-                ];
-                a.batch(fx.clone());
-                a.broadcast(others, fx);
-                if let Some((_, v)) = projectiles::blast(&rt.blocks, &world, pos, a.pos)
-                    && rt.plugins.event(15, owner, owner, 0) & 1 == 0
-                {
-                    a.impulse(v, now);
-                }
-                let impacts: Vec<_> = others
-                    .iter()
-                    .filter(|b| b.world == world && !b.spectating && !b.dead)
-                    .filter_map(|b| {
-                        projectiles::blast(&rt.blocks, &world, pos, b.pos)
-                            .map(|(d, v)| (b.id, d, v))
-                    })
-                    .collect();
-                for (id, d, v) in impacts {
-                    a.projectile_hit(others, id, d, v, rt, now);
-                }
-            }),
+            Flight::Explosion { owner, world, pos } => {
+                with_player(players, rt.spatial.slot(owner), |a, others| {
+                    if a.world != world
+                        || a.dead
+                        || a.spectating
+                        || !rt.rules(&world).0
+                        || !rt.practice.fighting(owner)
+                    {
+                        return;
+                    }
+                    let fx = vec![
+                        ui::particles(pos, ui::Effect::Spark),
+                        ui::sound(pos, ui::Sound::Break),
+                    ];
+                    a.batch(fx.clone());
+                    a.broadcast(others, fx);
+                    if let Some((_, v)) = projectiles::blast(&rt.blocks, &world, pos, a.pos)
+                        && rt.plugins.event(15, owner, owner, 0) & 1 == 0
+                    {
+                        a.impulse(
+                            physics::clip_impulse(&rt.blocks, &a.world, a.pos, a.sneak, v),
+                            now,
+                        );
+                    }
+                    let impacts: Vec<_> = others
+                        .iter()
+                        .filter(|b| b.world == world && !b.spectating && !b.dead)
+                        .filter_map(|b| {
+                            projectiles::blast(&rt.blocks, &world, pos, b.pos)
+                                .map(|(d, v)| (b.id, d, v))
+                        })
+                        .collect();
+                    for (id, d, v) in impacts {
+                        a.projectile_hit(others, id, d, v, rt, now);
+                    }
+                    if rt.cfg.world_rules(&world).block_breaking {
+                        for ([x, _, z], frame) in rt.blocks.explode(&world, pos) {
+                            let at = [x.div_euclid(16), z.div_euclid(16)];
+                            if a.chunks.has_column(at) {
+                                a.emit(frame.clone())
+                            }
+                            for b in others
+                                .iter_mut()
+                                .filter(|b| b.world == world && b.chunks.has_column(at))
+                            {
+                                b.emit(frame.clone());
+                            }
+                        }
+                    }
+                })
+            }
             Flight::Hit {
                 owner,
                 target,
                 damage,
                 velocity,
-            } => with_player(players, owner, |a, others| {
+            } => with_player(players, rt.spatial.slot(owner), |a, others| {
                 a.projectile_hit(others, target, damage, velocity, rt, now)
             }),
-            Flight::Teleport { owner, mut pos } => with_player(players, owner, |a, others| {
-                if a.spectating {
-                    return;
-                }
-                if !rt.worlds.is_void(&a.world) {
-                    pos[1] = pos[1].max(64.);
-                }
-                if rt.blocks.collides(&a.world, pos) {
-                    pos[1] = pos[1].ceil()
-                }
-                if rt.worlds.inside(&a.world, pos) && !rt.blocks.collides(&a.world, pos) {
-                    a.close_workbench(rt);
-                    let fx = vec![
-                        ui::particles(a.pos, ui::Effect::Portal),
-                        ui::particles(pos, ui::Effect::Portal),
-                        ui::sound(pos, ui::Sound::Teleport),
-                    ];
-                    a.teleport(pos);
-                    a.batch(fx.clone());
-                    a.broadcast(others, fx);
-                    a.broadcast(others, a.movement());
-                    a.environment(5., others)
-                }
-            }),
+            Flight::Teleport { owner, mut pos } => {
+                with_player(players, rt.spatial.slot(owner), |a, others| {
+                    if a.spectating {
+                        return;
+                    }
+                    if !rt.worlds.is_void(&a.world) {
+                        pos[1] = pos[1].max(64.);
+                    }
+                    if rt.blocks.collides(&a.world, pos) {
+                        pos[1] = pos[1].ceil()
+                    }
+                    if rt.worlds.inside(&a.world, pos) && !rt.blocks.collides(&a.world, pos) {
+                        a.close_workbench(rt);
+                        let fx = vec![
+                            ui::particles(a.pos, ui::Effect::Portal),
+                            ui::particles(pos, ui::Effect::Portal),
+                            ui::sound(pos, ui::Sound::Teleport),
+                        ];
+                        a.teleport(pos);
+                        a.batch(fx.clone());
+                        a.broadcast(others, fx);
+                        a.broadcast(others, a.movement());
+                        if rt.cfg.world_rules(&a.world).environment_damage {
+                            a.environment(5., others)
+                        }
+                    }
+                })
+            }
             Flight::Splash {
                 owner,
                 target,
                 item,
                 strength,
             } => {
-                if let Some(b) = players.iter_mut().find(|a| !a.dead && a.id == target)
-                    && (owner == target || rt.rules(&b.world).0)
+                let Some(i) = rt.spatial.slot(target) else {
+                    continue;
+                };
+                let b = &players[i];
+                if !b.dead
+                    && !b.closed
+                    && !b.spectating
+                    && (owner == target
+                        || (rt.rules(&b.world).0
+                            && rt.spatial.slot(owner).is_some_and(|j| {
+                                let source = &players[j];
+                                source.world == b.world
+                                    && !source.spectating
+                                    && ![source.pos, b.pos].into_iter().any(|pos| {
+                                        rt.cfg.protected(&b.world, pos.map(|x| x.floor() as i32))
+                                    })
+                            })))
                 {
+                    let b = &mut players[i];
                     b.splash(item, now, strength);
                     let [x, y, z] = b.pos;
                     let fx = match item {
@@ -447,20 +444,22 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
                     b.emit(ui::particles([x, y + 1., z], fx));
                 }
             }
-            Flight::Pickup { id, player, stack } => with_player(players, player, |a, others| {
-                let mut inventory = a.inventory.clone();
-                let accepted = stack.count.saturating_sub(inventory.insert(stack).count);
-                if accepted > 0 {
-                    let events = rt.projectiles.collect(id, player, accepted);
-                    if !events.is_empty() {
-                        queue.extend(events);
-                        a.inventory = inventory;
-                        a.batch(a.inventory.resync());
-                        a.emit(ui::sound(a.pos, ui::Sound::Pickup));
-                        a.broadcast(others, vec![a.inventory.full_equipment(a.id)])
+            Flight::Pickup { id, player, stack } => {
+                with_player(players, rt.spatial.slot(player), |a, others| {
+                    let mut inventory = a.inventory.clone();
+                    let accepted = stack.count.saturating_sub(inventory.insert(stack).count);
+                    if accepted > 0 {
+                        let events = rt.projectiles.collect(id, player, accepted);
+                        if !events.is_empty() {
+                            queue.extend(events);
+                            a.inventory = inventory;
+                            a.batch(a.inventory.resync());
+                            a.emit(ui::sound(a.pos, ui::Sound::Pickup));
+                            a.broadcast(others, vec![a.inventory.full_equipment(a.id)])
+                        }
                     }
-                }
-            }),
+                })
+            }
         }
     }
 }

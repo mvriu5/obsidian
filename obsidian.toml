@@ -14,6 +14,11 @@ enabled = true
 lobby = true
 
 [network]
+login_queue = 12
+login_wait_seconds = 8
+reconnect_grace_seconds = 20
+adaptive_delivery = true
+outbound_kib_per_second = 2048
 # Local-only React dashboard. Set 0 to disable.
 dashboard_port = 8766
 bind = "127.0.0.1"
@@ -41,3 +46,26 @@ radius = 1024
 [instances.spawn]
 radius = 64
 pvp = false
+
+# Reserved Practice lobby. Safe vitals and no PvP also apply to older configs.
+[worlds.lobby]
+pvp = false
+hunger = false
+fall_damage = false
+damage = false
+natural_regeneration = false
+block_breaking = false
+block_placing = false
+item_dropping = false
+player_collision = false
+weather = "clear"
+time = 6000
+daylight_cycle = false
+physics = false
+
+# Optional per-world overrides and inclusive protection boxes.
+# [worlds.world]
+# view_distance = 5
+# [[regions.world]]
+# min = [-8, 64, -8]
+# max = [8, 90, 8]

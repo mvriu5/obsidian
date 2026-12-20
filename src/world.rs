@@ -168,6 +168,9 @@ fn center_packet(center: Coord) -> Packet {
 #[derive(Default)]
 pub struct ColumnCache {
     worlds: BTreeMap<String, CachedWorld>,
+    // Weak entries deduplicate identical template columns across arena slots
+    // without extending their life beyond the arena cache or active jobs.
+    overlays: BTreeMap<usize, std::sync::Weak<chunk::Overlay>>,
 }
 
 #[derive(Default)]
@@ -175,7 +178,7 @@ struct CachedWorld {
     revision: u64,
     light_revision: u64,
     lights: BTreeMap<Coord, Arc<chunk::Lighting>>,
-    updates: BTreeMap<Coord, Vec<Packet>>,
+    updates: BTreeMap<Coord, Arc<chunk::Overlay>>,
 }
 
 impl ColumnCache {
@@ -221,18 +224,54 @@ impl ColumnCache {
         }
     }
 
-    fn append_updates(&mut self, blocks: &Blocks, world: &str, at: Coord, out: &mut Vec<Packet>) {
-        let make = || blocks.chunk_updates(world, at);
-        if let Some(cached) = self.shared(blocks, world, at) {
-            out.extend_from_slice(cached.updates.entry(at).or_insert_with(make))
-        } else {
-            out.extend(make())
+    fn overlay(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Option<Arc<chunk::Overlay>> {
+        let cells = blocks.snapshot_column(world, at)?;
+        let key = Arc::as_ptr(cells) as usize;
+        if self.overlays.len() >= 4096 {
+            self.overlays.retain(|_, v| v.strong_count() > 0);
+        }
+        let value = self
+            .overlays
+            .get(&key)
+            .and_then(|v| v.upgrade())
+            .filter(|v| v.matches(cells))
+            .unwrap_or_else(|| {
+                let result = Arc::new(chunk::Overlay::new(at, cells));
+                if self.overlays.len() < 4096 {
+                    self.overlays.insert(key, Arc::downgrade(&result));
+                }
+                result
+            });
+        if let Some(cache) = self.shared(blocks, world, at) {
+            cache.updates.insert(at, Arc::clone(&value));
+        }
+        Some(value)
+    }
+
+    fn append_updates(
+        &mut self,
+        blocks: &Blocks,
+        world: &str,
+        at: Coord,
+        prepared: Option<Arc<chunk::Overlay>>,
+        out: &mut Vec<Packet>,
+    ) {
+        let Some(cells) = blocks.snapshot_column(world, at) else {
+            return;
+        };
+        // A player can mine/build while terrain is being prepared. Never
+        // deliver a stale overlay even on an already-recycled world name.
+        if let Some(overlay) = prepared
+            .filter(|v| v.matches(cells))
+            .or_else(|| self.overlay(blocks, world, at))
+        {
+            out.extend_from_slice(overlay.packets());
         }
     }
     #[cfg(test)]
     fn updates(&mut self, blocks: &Blocks, world: &str, at: Coord) -> Vec<Packet> {
         let mut out = Vec::new();
-        self.append_updates(blocks, world, at, &mut out);
+        self.append_updates(blocks, world, at, None, &mut out);
         out
     }
 }
@@ -313,6 +352,7 @@ impl Stream {
     ) -> Vec<Packet> {
         self.poll_budget(blocks, world, pos, cache, 12)
     }
+    #[cfg(test)]
     pub fn poll_budget(
         &mut self,
         blocks: &Blocks,
@@ -321,6 +361,17 @@ impl Stream {
         cache: &mut ColumnCache,
         limit: usize,
     ) -> Vec<Packet> {
+        self.poll_radius(blocks, world, pos, cache, limit, view())
+    }
+    pub fn poll_radius(
+        &mut self,
+        blocks: &Blocks,
+        world: &str,
+        pos: [f64; 3],
+        cache: &mut ColumnCache,
+        limit: usize,
+        radius: i32,
+    ) -> Vec<Packet> {
         let center = [pos[0], pos[2]].map(|v| (v.floor() as i32).div_euclid(16));
         let mut out = Vec::new();
         let void = blocks.is_void(world);
@@ -328,7 +379,7 @@ impl Stream {
             self.void = void;
             self.world.clear(); // Invalidate in-flight terrain even if only the generator changed.
         }
-        self.focus(world, center, view(), &mut out);
+        self.focus(world, center, radius.clamp(2, 12), &mut out);
         for _ in 0..64 {
             let Some(at) = self.unload.pop_first() else {
                 break;
@@ -349,7 +400,7 @@ impl Stream {
                         self.loaded.insert(at);
                         self.unload.remove(&at);
                         out.push(packet);
-                        cache.append_updates(blocks, world, at, &mut out);
+                        cache.append_updates(blocks, world, at, frame.overlay, &mut out);
                     }
                     if !changed
                         && let Some(light) = frame.light
@@ -402,6 +453,11 @@ impl Stream {
                 terrain,
                 void,
                 lights,
+                overlay: if terrain {
+                    cache.overlay(blocks, world, at)
+                } else {
+                    None
+                },
             });
         }
         if !requests.is_empty() {
@@ -448,6 +504,28 @@ pub fn stream(old: Option<[i32; 2]>, pos: [f64; 3]) -> ([i32; 2], Vec<Packet>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streamed_overlay_follows_edits_between_submit_and_delivery() {
+        let mut blocks = Blocks::default();
+        let mut cache = ColumnCache::default();
+        let at = [0, 0];
+        blocks.restore("lobby", &[([2, 65, 2], 4926)]).unwrap();
+        let old = cache.overlay(&blocks, "lobby", at).unwrap();
+        assert!(Arc::ptr_eq(
+            &old,
+            &cache.overlay(&blocks, "lobby", at).unwrap()
+        ));
+        blocks.restore("lobby", &[([3, 65, 3], 1)]).unwrap();
+        let mut frames = vec![];
+        cache.append_updates(&blocks, "lobby", at, Some(old.clone()), &mut frames);
+        assert_ne!(frames, old.packets());
+        assert_eq!(frames, blocks.chunk_updates("lobby", at));
+        blocks.restore("lobby", &[]).unwrap();
+        frames.clear();
+        cache.append_updates(&blocks, "lobby", at, Some(old), &mut frames);
+        assert!(frames.is_empty());
+    }
+
     #[test]
     fn reuse_same_arena_in_one_tick_invalidates_old_jobs_and_columns() {
         let mut s = Stream::default();
@@ -510,6 +588,7 @@ mod tests {
             terrain: Some(chunk::chunk(0, 0)),
             light: Some((50, vec![1])),
             lit: true,
+            overlay: None,
         }])
         .unwrap();
         blocks.restore("lobby", &[]).unwrap();

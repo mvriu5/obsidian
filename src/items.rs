@@ -1,6 +1,7 @@
 //! Authoritative item use and status timers. All timestamps are server milliseconds.
 use super::*;
 use crate::blocks::Medium;
+use crate::settings::WorldRules;
 use crate::stack::{Item, Stack};
 use crate::ui::Sound;
 
@@ -498,7 +499,14 @@ impl Player {
     }
 
     fn bucket(&mut self, h: i32, item: Item, others: &mut [Player], rt: &mut Runtime) {
-        if self.world == "spawn" || (rt.cfg.lobby() && self.world == "lobby") || self.using_item() {
+        let rules = rt.cfg.world_rules(&self.world);
+        if self.using_item()
+            || if item == Item::Bucket {
+                !rules.block_breaking
+            } else {
+                !rules.block_placing
+            }
+        {
             return;
         }
         let mut eye = self.pos;
@@ -576,6 +584,7 @@ impl Player {
         self.check_workbench(rt);
         let mut r = body;
         let old = self.items.active.is_some();
+        let rules = rt.cfg.world_rules(&self.world);
         let had_rod = (0..=1).any(|h| self.inventory.held(h).item == Item::FishingRod);
         let mut sync = true;
         match kind {
@@ -599,7 +608,16 @@ impl Player {
                 rt.blocks.cancel(self.id);
                 self.items.active = None;
                 let dropped = if kind == 18 {
-                    self.inventory.click(body)?
+                    if rules.item_dropping {
+                        self.inventory.click(body)?
+                    } else {
+                        let mut candidate = self.inventory.clone();
+                        let dropped = candidate.click(body)?;
+                        if dropped.is_empty() {
+                            self.inventory = candidate;
+                        }
+                        Vec::new()
+                    }
                 } else {
                     self.items.workbench_world = None;
                     self.inventory.close()
@@ -659,8 +677,11 @@ impl Player {
                                         | Item::Stone
                                         | Item::Obsidian
                                 ))))
-                        && self.world != "spawn"
-                        && !(rt.cfg.lobby() && self.world == "lobby")
+                        && (if kind == 66 {
+                            rules.block_placing
+                        } else {
+                            rules.block_breaking
+                        })
                         && free
                         && if kind == 66 {
                             interact
@@ -741,7 +762,9 @@ impl Player {
                                 )],
                             );
                             self.break_container(rt, clicked);
-                            self.items.exhaustion = (self.items.exhaustion + 0.025).min(40.);
+                            if rules.hunger {
+                                self.items.exhaustion = (self.items.exhaustion + 0.025).min(40.);
+                            }
                             if held.is_pickaxe() {
                                 self.inventory.damage(0, 1);
                             }
@@ -769,6 +792,7 @@ impl Player {
                     rt.blocks.cancel(self.id);
                     // Protocol 779 added CHANGE_DESTROY_DIRECTION and CANCEL_USE_ITEM.
                     match op {
+                        4 | 5 if !rules.item_dropping => (),
                         4 | 5 => {
                             let stack = self.inventory.take_drop(op == 4);
                             if !stack.is_empty() {
@@ -920,7 +944,37 @@ impl Player {
         }
         drowning + damage
     }
+    pub(super) fn apply_world_rules(&mut self, rules: WorldRules) -> bool {
+        let old = (self.hp, self.items.food, self.items.saturation);
+        if !rules.hunger {
+            self.items.food = 20;
+            self.items.saturation = 20.;
+            self.items.exhaustion = 0.;
+            self.items.next_food = 0;
+        }
+        if !rules.damage && !self.dead {
+            self.hp = 20.;
+            self.items.poison = 0;
+            self.items.burning_until = 0;
+        }
+        old != (self.hp, self.items.food, self.items.saturation)
+    }
+
+    #[cfg(test)]
     pub(super) fn item_tick(&mut self, now: u64, blocks: &Blocks, others: &mut [Player]) -> f32 {
+        self.item_tick_with_rules(now, blocks, others, WorldRules::default())
+    }
+    pub(super) fn item_tick_with_rules(
+        &mut self,
+        now: u64,
+        blocks: &Blocks,
+        others: &mut [Player],
+        rules: WorldRules,
+    ) -> f32 {
+        if self.apply_world_rules(rules) {
+            self.emit(self.vitals());
+        }
+
         // Cancellations outside the input loop (teleport/menu) also reach observers.
         if self.items.use_dirty {
             self.broadcast(others, vec![self.use_flags()]);
@@ -985,7 +1039,7 @@ impl Player {
                 self.items.regen = 0;
             }
         }
-        if self.items.spend_exhaustion(now) {
+        if rules.hunger && self.items.spend_exhaustion(now) {
             self.emit(self.vitals());
         }
         if self.sprint && !self.items.can_sprint() {
@@ -993,15 +1047,35 @@ impl Player {
             self.emit(visuals::speed(self.id, false, self.items.speed()));
             self.broadcast(others, vec![visuals::pose(self.id, self.sneak, false)]);
         }
-        if self.items.uhc || self.hp >= 20. || self.items.food < 18 || self.items.next_heal == 0 {
+        if !rules.natural_regeneration
+            || self.items.uhc
+            || self.hp >= 20.
+            || self.items.food < 18
+            || self.items.next_heal == 0
+        {
             self.items.next_heal = now + 4000;
         } else if now >= self.items.next_heal {
             self.items.next_heal = now + 4000;
             self.hp = (self.hp + 1.).min(20.);
-            self.items.exhaustion = (self.items.exhaustion + 3.).min(40.);
+            if rules.hunger {
+                self.items.exhaustion = (self.items.exhaustion + 3.).min(40.);
+            }
         }
         if self.hp != old {
             self.emit(self.vitals());
+        }
+        if !rules.damage || !rules.environment_damage {
+            if self.items.air != 300 {
+                self.items.air = 300;
+                self.send_air();
+            }
+            if self.items.flame_flags != 0 {
+                self.items.flame_flags = 0;
+                let packet = visuals::pose(self.id, self.sneak, self.sprint);
+                self.emit(packet.clone());
+                self.broadcast(others, vec![packet]);
+            }
+            return 0.;
         }
         let mut damage = self.hazards(now, blocks, others);
         if self.items.food > 0 || self.items.next_starve == 0 {
@@ -1086,6 +1160,32 @@ mod tests {
         p.items.next_regen = 17850;
         p.item_tick(26600, &b, &mut []);
         assert_eq!(p.hp, 16.);
+    }
+    #[test]
+    fn lobby_restores_low_health_and_no_exhaustion_while_sprinting() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(10);
+        let mut p = Player::new(1, [0; 16], "Alex".into(), tx, [0., 64., 0.]);
+        p.hp = 1.;
+        p.items.food = 3;
+        p.items.exhaustion = 12.;
+        p.items.saturation = 0.;
+        p.sprint = true;
+        let rules = WorldRules {
+            hunger: false,
+            damage: false,
+            ..Default::default()
+        };
+        for now in [0, 5000, 10000] {
+            assert_eq!(
+                p.item_tick_with_rules(now, &Blocks::default(), &mut [], rules),
+                0.
+            );
+        }
+        assert_eq!(
+            (p.hp, p.items.food, p.items.saturation, p.items.exhaustion),
+            (20., 20, 20., 0.)
+        );
+        assert!(p.items.can_sprint() && p.sprint);
     }
     #[test]
     fn legacy_regen_costs_food_and_starvation_stops_at_one_hp() {

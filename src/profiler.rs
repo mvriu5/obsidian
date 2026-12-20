@@ -66,14 +66,16 @@ impl Stage {
 }
 #[derive(Default)]
 struct Window {
+    packets: HashMap<(bool, i32), PacketCost>,
     stages: BTreeMap<&'static str, Stage>,
     costs: HashMap<i32, Cost>,
     ticks: Vec<f64>,
 }
 
-pub(super) fn outbound(id: i32, bytes: usize) {
+pub(super) fn outbound(id: i32, kind: i32, bytes: usize) {
     STATE.with_borrow_mut(|s| {
         if let Some(p) = s {
+            packet(&mut p.window, false, kind, bytes);
             let cost = p.window.costs.entry(id).or_default();
             cost.out_count += 1;
             cost.out_bytes += bytes;
@@ -83,11 +85,11 @@ pub(super) fn outbound(id: i32, bytes: usize) {
 pub(super) struct Timer {
     id: i32,
     start: Option<Instant>,
-    input: Option<usize>,
+    input: Option<(i32, usize)>,
 }
-pub(super) fn input(id: i32, bytes: usize) -> Timer {
+pub(super) fn input(id: i32, kind: i32, bytes: usize) -> Timer {
     let mut result = timer(id);
-    result.input = Some(bytes);
+    result.input = Some((kind, bytes));
     result
 }
 pub(super) fn player(id: i32) -> Timer {
@@ -106,8 +108,11 @@ impl Drop for Timer {
         let elapsed = ms(start);
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s {
+                if let Some((kind, bytes)) = self.input {
+                    packet(&mut p.window, true, kind, bytes);
+                }
                 let cost = p.window.costs.entry(self.id).or_default();
-                if let Some(bytes) = self.input {
+                if let Some((_, bytes)) = self.input {
                     cost.in_count += 1;
                     cost.in_bytes += bytes;
                     p.window.stages.entry("input").or_default().add(elapsed);
@@ -120,12 +125,14 @@ impl Drop for Timer {
 pub(super) struct Tick {
     start: Option<Instant>,
     previous: Option<Instant>,
+    slowest: Option<(&'static str, f64)>,
 }
 pub(super) fn tick() -> Tick {
     let start = STATE.with_borrow(|s| s.is_some().then(Instant::now));
     Tick {
         start,
         previous: start,
+        slowest: None,
     }
 }
 impl Tick {
@@ -134,6 +141,9 @@ impl Tick {
             return;
         };
         let elapsed = ms(previous);
+        if self.slowest.is_none_or(|(_, dt)| dt < elapsed) {
+            self.slowest = Some((name, elapsed));
+        }
         STATE.with_borrow_mut(|s| {
             if let Some(p) = s {
                 p.window.stages.entry(name).or_default().add(elapsed);
@@ -151,6 +161,21 @@ impl Drop for Tick {
                 && p.window.ticks.len() < 2048
             {
                 p.window.ticks.push(elapsed);
+                p.sequence = p.sequence.wrapping_add(1);
+                if let Some((name, dt)) = self.slowest {
+                    if p.recent.len() >= 40 {
+                        p.recent.pop_front();
+                    }
+                    p.recent
+                        .push_back((p.sequence, name, precision(dt), precision(elapsed)));
+                }
+                for c in p.plugins.values_mut() {
+                    c.peak = c.peak.max(c.tick);
+                    if c.tick > c.budget {
+                        c.overruns += 1;
+                    }
+                    c.tick = 0.;
+                }
             }
         });
     }
@@ -174,6 +199,7 @@ pub(super) fn snapshot() -> Value {
             || json!({}),
             |p| {
                 let mut result = p.view.clone();
+                result["days"] = p.history.export();
                 result["minutes"] = Value::Array(p.rows.iter().cloned().collect());
                 result
             },
@@ -239,7 +265,120 @@ impl Bucket {
     }
 }
 
+#[derive(Default)]
+struct PacketCost {
+    count: usize,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct PluginCost {
+    budget: f64,
+    calls: u64,
+    total: f64,
+    tick: f64,
+    peak: f64,
+    overruns: u64,
+}
+
+pub(crate) fn plugin(name: &str, elapsed: Duration, budget_ms: f64) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s {
+            let map = &mut p.plugins;
+            if !map.contains_key(name) {
+                if map.len() >= 128 {
+                    return;
+                }
+                map.insert(name.into(), PluginCost::default());
+            }
+            if let Some(c) = map.get_mut(name) {
+                c.calls += 1;
+                c.budget = budget_ms;
+                let dt = elapsed.as_secs_f64() * 1000.;
+                c.total += dt;
+                c.tick += dt;
+            }
+        }
+    })
+}
+
+fn packet(window: &mut Window, incoming: bool, id: i32, bytes: usize) {
+    // Collapse unknown IDs into one bin even on malformed client traffic.
+    let id = if (0..256).contains(&id) { id } else { -1 };
+    let c = window.packets.entry((incoming, id)).or_default();
+    c.count += 1;
+    c.bytes += bytes;
+}
+
+#[derive(Default)]
+struct LongHistory {
+    days: BTreeMap<u64, BTreeMap<&'static str, Mean>>,
+}
+const DAY: u64 = 86400;
+const METRICS: [&str; 8] = [
+    "players", "ram", "cpu", "tps", "mspt", "inKiB", "outKiB", "p95",
+];
+impl LongHistory {
+    fn add(&mut self, row: &Value) {
+        let Some(t) = row["t"].as_u64() else { return };
+        let date = t / DAY * DAY;
+        self.days.retain(|d, _| *d >= date.saturating_sub(60 * DAY));
+        let day = self.days.entry(date).or_default();
+        for key in METRICS {
+            if let Some(x) = row[key].as_f64() {
+                day.entry(key).or_default().add(x)
+            }
+        }
+    }
+    fn export(&self) -> Value {
+        Value::Array(
+            self.days
+                .iter()
+                .map(|(date, items)| {
+                    let mut row = json!({"t":date,"counts":{}});
+                    for (key, m) in items {
+                        row[*key] = json!(m.value());
+                        row["counts"][*key] = json!(m.n);
+                    }
+                    row
+                })
+                .collect(),
+        )
+    }
+}
+
+// Sustained monotonic working-set growth at a stable population is suspicious,
+// never proof of a leak. Allow small short-term reversals.
+fn possible_leak(rows: &VecDeque<Value>) -> bool {
+    let mut ram = Vec::new();
+    let mut prev: Option<u64> = None;
+    let mut population = None;
+    for row in rows.iter().rev().take(11) {
+        let (Some(t), Some(x), Some(n)) = (
+            row["t"].as_u64(),
+            row["ram"].as_f64(),
+            row["players"].as_f64(),
+        ) else {
+            return false;
+        };
+        if prev.is_some_and(|last| !(50..=75).contains(&(last.saturating_sub(t))))
+            || population.is_some_and(|p| p != n)
+        {
+            return false;
+        }
+        ram.push(x);
+        prev = Some(t);
+        population = Some(n)
+    }
+    ram.len() == 11
+        && ram[0] - ram[10] > 64f64.max(ram[10] * 0.1)
+        && ram.windows(2).filter(|w| w[0] > w[1]).count() >= 9
+}
 struct Profiler {
+    history: LongHistory,
+    sequence: u64,
+    recent: VecDeque<(u64, &'static str, f64, f64)>,
+    plugins: BTreeMap<String, PluginCost>,
     window: Window,
     last: Instant,
     minute: Instant,
@@ -256,6 +395,10 @@ impl Profiler {
         let now = Instant::now();
         let (writer, loaded) = worker();
         Self {
+            history: LongHistory::default(),
+            sequence: 0,
+            recent: VecDeque::new(),
+            plugins: BTreeMap::new(),
             window: Window::default(),
             last: now,
             minute: now,
@@ -289,6 +432,8 @@ impl Profiler {
         for cost in frame.costs.values() {
             all.merge(*cost);
         }
+        let mut players_memory = 0usize;
+        let mut world_memory = 0usize;
         let mut arena_cost: HashMap<&str, Cost> = HashMap::new();
         let costs: Vec<_> = players
             .iter()
@@ -296,6 +441,7 @@ impl Profiler {
             .map(|p| {
                 let mut cost = frame.costs.get(&p.id).copied().unwrap_or_default();
                 cost.bytes = owned(p);
+                players_memory += cost.bytes;
                 arena_cost.entry(&p.world).or_default().merge(cost);
                 let mut row = cost.rates(dt, ticks);
                 row["id"] = json!(p.id);
@@ -310,8 +456,9 @@ impl Profiler {
                 let info = r.info.as_ref()?;
                 let world = crate::settings::PRACTICE_WORLDS[slot];
                 let mut cost = arena_cost.get(world).copied().unwrap_or_default();
-                cost.bytes += size_of::<practice::Round>()
-                    + rt.blocks.dashboard_cells(world) * size_of::<([i32; 3], i32)>();
+                let cells = rt.blocks.dashboard_cells(world) * size_of::<([i32; 3], i32)>();
+                world_memory += cells;
+                cost.bytes += size_of::<practice::Round>() + cells;
                 let mut row = cost.rates(dt, ticks);
                 row["id"] = json!(slot + 1);
                 row["map"] = json!(obsidian_practice::MAPS[info.map]);
@@ -349,7 +496,8 @@ impl Profiler {
         self.bucket.ticks.extend_from_slice(&frame.ticks);
         while let Ok(feedback) = self.loaded.try_recv() {
             match feedback {
-                Feedback::Loaded(rows) => {
+                Feedback::Loaded(rows, history) => {
+                    self.history = history;
                     self.rows = rows;
                     self.online = true;
                 }
@@ -365,9 +513,29 @@ impl Profiler {
             if self.rows.len() >= MINUTES {
                 self.rows.pop_front();
             }
+            self.history.add(&row);
             self.rows.push_back(row);
         }
-        self.view = json!({"stages":stages,"tick":{"mean":precision(mean),"p95":precision(p95),"peak":precision(peak),"count":frame.ticks.len()},
+        if m.tps > 0. && m.tps < 18. {
+            alerts.push(json!({"kind":"tps","message":format!("Tickrate auf {:.1} TPS gefallen. Ziel sind 20 TPS.",m.tps)}));
+        }
+        if possible_leak(&self.rows) {
+            alerts.push(json!({"kind":"leak","message":"RAM steigt seit zehn Minuten bei gleicher Spielerzahl. Caches und Speicherbindung prüfen."}));
+        }
+        let plugins:Vec<_>=self.plugins.iter_mut().filter_map(|(name,c)| {
+            if c.calls==0 && c.overruns==0 && c.peak==0. {return None;}
+            if c.overruns>0 {
+                alerts.push(json!({"kind":"plugin","message":format!("{} hat sein Tickbudget {} Mal überschritten.",name,c.overruns)}));
+            }
+            let row=json!({"name":name,"budget":c.budget,"calls":c.calls,"overruns":c.overruns,"mean":precision(c.total/ticks),"peak":precision(c.peak)});
+            c.total=0.;c.peak=0.;c.overruns=0;c.calls=0;
+            Some(row)
+        }).collect();
+        let mut packets: Vec<_> = frame.packets.into_iter().collect();
+        packets.sort_unstable_by_key(|(key, c)| (std::cmp::Reverse(c.bytes), *key));
+        let packets:Vec<_>=packets.into_iter().map(|((incoming,id),c)|json!({"incoming":incoming,"id":id,"pps":precision(c.count as f64/dt),"kib":precision(c.bytes as f64/dt/1024.)})).collect();
+        let memory = json!({"Spieler":players_memory,"Runden":rt.matches.len()*size_of::<practice::Round>(),"Arenablöcke":world_memory,"Projektilereignisse":rt.events.capacity()*size_of::<projectiles::Event>(),"Profiler":self.recent.capacity()*size_of::<(u64,&str,f64,f64)>()+self.bucket.ticks.capacity()*size_of::<f64>()+self.rows.capacity()*size_of::<Value>()});
+        self.view = json!({"memory":memory,"recent":self.recent,"plugins":plugins,"packets":packets,"stages":stages,"tick":{"mean":precision(mean),"p95":precision(p95),"peak":precision(peak),"count":frame.ticks.len()},
             "network":all.rates(dt,ticks),"growthMiB":growth,"alerts":alerts,"storage":self.online});
         self.view["players"] = Value::Array(costs);
         self.view["arenas"] = Value::Array(arenas);
@@ -387,7 +555,7 @@ fn growth(samples: &VecDeque<(Instant, f64)>, now: Instant) -> Option<f64> {
 }
 
 enum Feedback {
-    Loaded(VecDeque<Value>),
+    Loaded(VecDeque<Value>, LongHistory),
     Live(bool),
 }
 
@@ -421,10 +589,27 @@ fn save(db: &mut rusqlite::Connection, row: &Value) -> rusqlite::Result<()> {
         rusqlite::params![row["t"].as_u64(), row.to_string()],
     )?;
     tx.execute(
-        "DELETE FROM samples WHERE t IN (SELECT t FROM samples ORDER BY t DESC LIMIT -1 OFFSET ?1)",
-        [MINUTES],
+        "DELETE FROM samples WHERE t < ?1",
+        [row["t"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_sub(60 * DAY)],
     )?;
     tx.commit()
+}
+
+fn load_history(db: &rusqlite::Connection) -> rusqlite::Result<LongHistory> {
+    let mut history = LongHistory::default();
+    let mut statement=db.prepare("SELECT t,body FROM (SELECT t,body FROM samples WHERE length(body)<1024 ORDER BY t DESC LIMIT 86401) ORDER BY t")?;
+    for row in statement.query_map([], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))? {
+        let (t, text) = row?;
+        if let Ok(value) = serde_json::from_str::<Value>(&text)
+            && value["t"].as_u64() == Some(t)
+        {
+            history.add(&value)
+        }
+    }
+    Ok(history)
 }
 
 fn worker() -> (SyncSender<Value>, Receiver<Feedback>) {
@@ -437,7 +622,10 @@ fn worker() -> (SyncSender<Value>, Receiver<Feedback>) {
                 return;
             };
             let Ok(rows) = load(&db) else { return };
-            if feedback.send(Feedback::Loaded(rows)).is_err() {
+            let Ok(history) = load_history(&db) else {
+                return;
+            };
+            if feedback.send(Feedback::Loaded(rows, history)).is_err() {
                 return;
             }
             while let Ok(row) = input.recv() {
@@ -476,5 +664,46 @@ mod tests {
         assert_eq!(rows.len(), MINUTES);
         assert_eq!(rows.front().unwrap()["t"], 2);
         assert_eq!(rows.back(), Some(&row));
+    }
+
+    #[test]
+    fn bounded_packet_types_and_direction() {
+        let mut frame = Window::default();
+        for id in 0..1000 {
+            packet(&mut frame, true, id, 1);
+        }
+        packet(&mut frame, false, 1, 7);
+        assert_eq!(frame.packets.len(), 258);
+        assert_eq!(frame.packets[&(true, -1)].count, 744);
+        assert_eq!(frame.packets[&(false, 1)].bytes, 7);
+    }
+
+    #[test]
+    fn long_history_survives_reload_and_skips_missing_readings() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        load(&db).unwrap();
+        for (t, cpu) in [
+            (1, None),
+            (DAY, Some(2)),
+            (DAY + 60, None),
+            (DAY + 120, Some(4)),
+            (61 * DAY, Some(1)),
+        ] {
+            save(&mut db, &json!({"t":t,"cpu":cpu})).unwrap();
+        }
+        let history = load_history(&db).unwrap().export();
+        assert_eq!(history.as_array().unwrap().len(), 2);
+        assert_eq!(history[0]["counts"]["cpu"], 2);
+        assert_eq!(history[0]["cpu"], 3.);
+    }
+
+    #[test]
+    fn leak_requires_sustained_growth_and_constant_population() {
+        let mut rows: VecDeque<_> = (0..=10)
+            .map(|i| json!({"t":i*60,"players":2,"ram":128+i*10}))
+            .collect();
+        assert!(possible_leak(&rows));
+        rows[4]["players"] = json!(3);
+        assert!(!possible_leak(&rows));
     }
 }

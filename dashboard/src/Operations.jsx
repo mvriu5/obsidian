@@ -278,6 +278,109 @@ export function AntiCheat({data,act,go}){
   </div>
 }
 
+
+function parseStacks(text){
+  const node=name=>({name,total:0,children:new Map()})
+  const root=node('CPU')
+  let count=0
+  for(const line of text.split(/\r?\n/)){
+    if(!line.trim()||line.startsWith('#'))continue
+    const hit=line.trim().match(/^(.+) ([0-9]+)$/)
+    if(!hit||!Number.isSafeInteger(+hit[2]))throw Error('Erwartet werden gefaltete Stacks mit ganzzahliger Anzahl.')
+    const frames=hit[1].split(';')
+    if(frames.length>256)throw Error('Mehr als 256 Ebenen pro Stack.')
+    let parent=root
+    parent.total+=+hit[2]
+    for(const frame of frames){
+      if(!parent.children.has(frame)){
+        if(++count>50000)throw Error('Zu viele verschiedene Aufrufpfade.')
+        parent.children.set(frame,node(frame))
+      }
+      parent=parent.children.get(frame)
+      parent.total+=+hit[2]
+    }
+  }
+  if(!root.total||!Number.isSafeInteger(root.total))throw Error('Keine gültigen CPU-Samples.')
+  return root
+}
+function Flames(){
+  const [path,focus]=useState([]),[error,fail]=useState('')
+  const root=path.at(-1),bars=[]
+  async function load(e){
+    const file=e.target.files[0]
+    if(!file)return
+    e.target.value=''
+    try{
+      if(file.size>8*1024*1024)throw Error('Maximal 8 MiB je Profil.')
+      focus([parseStacks(await file.text())]);fail('')
+    }catch(err){fail(err.message);focus([])}
+  }
+  function visit(node,x,depth){
+    const width=node.total/root.total*100
+    if(width<.2||bars.length>=4000)return
+    const title=node.name+' · '+num(node.total)+' Samples · '+num(width)+' %'
+    bars.push(<button key={bars.length} title={title} aria-label={title} onClick={()=>focus([...path,node])}
+      disabled={node===root} style={{width:width+'%',left:x+'%',bottom:depth*23,background:'hsl('+(12+(depth*13+node.name.length*3)%38)+' 85% 70%)'}}>{node.name}</button>)
+    for(const child of node.children.values()){
+      visit(child,x,depth+1)
+      x+=child.total/root.total*100
+    }
+  }
+  if(root)visit(root,0,0)
+  return <Card icon={Activity} title="CPU-Flamegraph" tools={<label className="btn">Profil öffnen<input hidden type="file" onChange={load}/></label>}>
+    <small>Importiere CPU-Stichproben im Folded-Stack-Format, z. B. aus perf. Die Datei bleibt im Browser. Die Breite zeigt den Anteil an den Samples.</small>
+    {error&&<div className="ox-banner">{error}</div>}
+    {root&&<>
+      <div className="ox-row"><button className="btn" disabled={path.length<2} onClick={()=>focus(path.slice(0,-1))}>Zurück</button><b>{root.name}</b> · {num(root.total)} Samples</div>
+      <div className="ox-flames"><div style={{height:Math.max(...bars.map(b=>b.props.style.bottom))+23}}>{bars}</div></div>
+      <small>Klicke auf eine Funktion, um in den Aufrufpfad zu zoomen. Bis zu 4.000 Balken ab 0,2 % Breite.</small>
+    </>}
+  </Card>
+}
+function Diagnostics({profile}){
+  const [tab,set]=useState('recent')
+  const {recent=[],plugins=[],memory={},packets=[]}=profile
+  const max=Math.max(1,...Object.values(memory))
+  const names={Simulation:'simulation::tick',Practice:'practice::tick',Features:'features::tick',HUD:'hud::tick',Dashboard:'dashboard::tick','Anti-Cheat':'watch::review',Chunks:'poll_budget + batch',Plugins:'plugins.event'}
+  const [headers,rows]={
+    recent:[['Tick','Langsamster Abschnitt','Dauer (ms)','Tick (ms)'],[...recent].reverse().map(([id,name,dt,total])=>['#'+id,names[name]||name,num(dt,4),num(total,4)])],
+    packets:[['Richtung','Play-ID','Pakete/s','KiB/s'],packets.map(p=>[p.incoming?'Eingang':'Ausgang',p.id<0?'Sonstige':'0x'+p.id.toString(16).padStart(2,'0'),num(p.pps),num(p.kib)])],
+    plugins:[['Plugin','Aufrufe','Ø ms/Tick','Max. (ms)','Budget (ms)','Überschreitungen'],plugins.map(p=>[p.name,p.calls,num(p.mean,4),num(p.peak,4),num(p.budget,3),p.overruns])]
+  }[tab]
+  return <>
+    <Card icon={Timer} title="Messdetails" tools={<Tabs items={[['recent','Ticks'],['packets','Pakettypen'],['plugins','Pluginbudgets']]} value={tab} change={set}/>}>
+      {rows.length?<div className="ox-table"><table><thead><tr>{headers.map(k=><th key={k}>{k}</th>)}</tr></thead>
+      <tbody>{rows.map((row,i)=><tr key={i}>{row.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody></table></div>:<Empty>Keine Messwerte im aktuellen Zeitraum.</Empty>}
+      <small>{tab==='recent'?'Jeweils längster instrumentierter Abschnitt der letzten 40 Ticks. Eingaben liegen außerhalb des Ticks.':tab==='plugins'?'Das Zeitbudget gilt für alle Aufrufe eines Plugins pro Tick. Überschreitungen lösen eine Warnung aus.':'Nach Datenmenge sortiert. Die Play-ID gilt je Richtung.'}</small>
+    </Card>
+    <Card icon={HardDrive} title="Speicher nach Subsystem">
+      {Object.entries(memory).sort((a,b)=>b[1]-a[1]).map(([k,v])=><div key={k}><div className="ox-row">{k}<b className="ox-push">{bytes(v)}</b></div><div className="ox-meter"><i style={{width:v/max*100+'%'}}/></div></div>)}
+      <small>Untergrenzen für erfasste Strukturen und Puffer. Gemeinsame Caches und weitere Heap-Daten fehlen. Eine Wachstumswarnung ist ein Hinweis auf ein mögliches Speicherleck.</small>
+    </Card>
+    <Flames/>
+  </>
+}
+function Connections({data,go}){
+  const net=data.network
+  if(!net)return null
+  const names=new Map((data.players||[]).map(p=>[p.id,p.name]))
+  const links=[...(net.connections||[])].sort((a,b)=>b.backlog-a.backlog||b.jitter-a.jitter||a.id-b.id)
+  const quality={poor:'Schwach',fair:'Mittel',good:'Gut',excellent:'Sehr gut',pending:'Messung läuft'}
+  const total=net.cacheHits+net.cacheMisses
+  return <Card icon={Activity} title="Verbindungen" tools={<small>Login · {net.waiting} warten · {net.grace} s Rückkehrpriorität</small>}>
+    {links.length?<div className="ox-table" style={{maxHeight:340,overflow:'auto'}}><table>
+      <thead><tr>{['Spieler','Qualität','Ping','Jitter','Wartende Pakete','Schreibzeit · max.','Upload','Download'].map(label=><th key={label}>{label}</th>)}</tr></thead>
+      <tbody>{links.map(l=><tr key={l.id}>
+        <td>{names.has(l.id)?<button className="link" onClick={()=>go('players',l.id)}>{names.get(l.id)}</button>:'#'+l.id}</td>
+        <td style={{color:l.quality==='poor'?'var(--red)':undefined}}>{quality[l.quality]}</td>
+        <td>{l.ping==null?'–':l.ping+' ms'}</td><td>{l.ping==null?'–':l.jitter+' ms'}</td>
+        <td>{l.backlog}</td><td>{l.writeMs} ms</td><td>{num(l.upBps/1024,1)} KiB/s</td><td>{num(l.downBps/1024,1)} KiB/s</td>
+      </tr>)}</tbody>
+    </table></div>:<Empty>Keine aktiven Verbindungen.</Empty>}
+    <small>Aus Spielersicht · Größter Rückstau zuerst{total>0?' · Paketcache '+num(net.cacheHits*100/total,1)+' % Treffer':''}</small>
+  </Card>
+}
+
 export function Profiler({data,go}){
   const [mode,pick]=useState('players'),[sort,change]=useState('ms')
   const profile=data.profiler||{}, {tick={},stages=[],network={},alerts=[],growthMiB}=profile
@@ -308,16 +411,23 @@ export function Profiler({data,go}){
           {cols.map(([k])=><td key={k}>{num(row[k],k==='ms'?4:2)}</td>)}</tr>)}</tbody></table></div>:<Empty>Keine aktiven {mode==='players'?'Spieler':'Arenen'}.</Empty>}
       <small>Zeit für Eingaben, Spieler und Chunks pro Tick. Speicherwerte erfassen nur die gemessenen Strukturen und sind Untergrenzen.</small>
     </Card>
+    <Connections data={data} go={go}/>
+    <Diagnostics profile={profile}/>
   </div>
 }
 const metrics={players:'Spieler',tps:'TPS',cpu:'CPU (%)',ram:'RAM (MiB)',mspt:'Tickdauer (ms)',p95:'P95 (ms)',inKiB:'Eingang (KiB/s)',outKiB:'Ausgang (KiB/s)'}
 const mean=(rows,k)=>{
-  const values=rows.map(r=>r[k]).filter(Number.isFinite)
-  return values.length?values.reduce((a,b)=>a+b,0)/values.length:null
+  let weight=0,total=0
+  for(const row of rows)if(Number.isFinite(row[k])){
+    const n=row.counts?.[k]??1
+    weight+=n;total+=row[k]*n
+  }
+  return weight?total/weight:null
 }
 export function Comparisons({data}){
   const [span,set]=useState(60),[key,choose]=useState('mspt')
-  const samples=data.profiler?.minutes||[],end=samples.at(-1)?.t||0
+  const daily=span>=1440, samples=(daily?data.profiler?.days:data.profiler?.minutes)||[],end=samples.at(-1)?.t||0
+  const label=t=>daily?new Date(t*1000).toLocaleDateString('de-DE',{timeZone:'UTC'}):stamp(t)
   const periods=[0,1].map(i=>{
     const finish=end-i*span*60,start=finish-span*60
     const rows=samples.filter(r=>r.t>start&&r.t<=finish)
@@ -325,28 +435,28 @@ export function Comparisons({data}){
   })
   const ceiling=Math.max(.001,...periods.flatMap(p=>p.rows.map(r=>r[key]||0)))
   return <div className="ox">
-    <Card title="Zeiträume im Vergleich" icon={BarChart3} tools={<Tabs items={[[15,'15 Min.'],[60,'1 Std.'],[360,'6 Std.'],[720,'12 Std.']]} value={span} change={set}/>}>
+    <Card title="Zeiträume im Vergleich" icon={BarChart3} tools={<Tabs items={[[15,'15 Min.'],[60,'1 Std.'],[360,'6 Std.'],[720,'12 Std.'],[10080,'7 Tage'],[43200,'30 Tage']]} value={span} change={set}/>}>
       <div className="ox-row">
         <select aria-label="Messwert" value={key} onChange={e=>choose(e.target.value)}>{Object.entries(metrics).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select>
         <small className="ox-push">{data.profiler?.storage?'Verlauf gespeichert':'Verlauf im Arbeitsspeicher'}</small>
       </div>
       {!samples.length?<Empty>Warte auf den ersten Minutenwert …</Empty>:<>
-        <div className="ox-row">{periods.map(p=><span key={p.label} style={{color:p.color}}>{p.label} · {stamp(p.start)} – {stamp(p.finish,true)} · {p.rows.length} Werte</span>)}</div>
+        <div className="ox-row">{periods.map(p=><span key={p.label} style={{color:p.color}}>{p.label} · {label(p.start+(daily?86400:0))} – {label(p.finish)} · {p.rows.length} Werte</span>)}</div>
         <div className="ox-graph">
           <small>{num(ceiling,3)}</small>
           <svg viewBox="0 0 960 192" preserveAspectRatio="none" role="img" aria-label={metrics[key]}>
             {periods.map(p=>{
               const points=p.rows.filter(r=>Number.isFinite(r[key])).map(r=>({x:(r.t-p.start)/(span*60)*950+5,y:188-184*r[key]/ceiling,r}))
               return <g key={p.label} fill={p.color}>
-                <path d={points.map(({x,y,r},i)=>(!i||r.t-points[i-1].r.t>90?'M':'L')+x+' '+y).join(' ')} stroke={p.color} strokeWidth="2" fill="none"/>
-                {points.map(({x,y,r})=><circle key={r.t} cx={x} cy={y} r={points.length>100?1.8:3}><title>{stamp(r.t)+' · '+num(r[key],3)}</title></circle>)}
+                <path d={points.map(({x,y,r},i)=>(!i||r.t-points[i-1].r.t>(daily?86400:90)?'M':'L')+x+' '+y).join(' ')} stroke={p.color} strokeWidth="2" fill="none"/>
+                {points.map(({x,y,r})=><circle key={r.t} cx={x} cy={y} r={points.length>100?1.8:3}><title>{label(r.t)+' · '+num(r[key],3)}</title></circle>)}
               </g>
             })}
           </svg>
           <small>0</small>
         </div>
       </>}
-      <small>Jeder Punkt steht für eine gemessene Minute. Die Zeiträume enden mit dem letzten Messwert. Fehlende Minuten fließen nicht in den Mittelwert ein.</small>
+      <small>{daily?'Jeder Punkt zeigt einen UTC-Tag. Mittelwerte sind nach gemessenen Minuten gewichtet. Der letzte Tag kann unvollständig sein.':'Jeder Punkt steht für eine gemessene Minute.'} Die Zeiträume enden mit dem letzten Messwert. Fehlende Minuten fließen nicht in den Mittelwert ein.</small>
     </Card>
     <Card title="Mittelwerte" icon={Clock3}>
       <div className="ox-table"><table><thead><tr><th>Messwert</th><th>Zuletzt</th><th>Vorher</th><th>Differenz</th></tr></thead>

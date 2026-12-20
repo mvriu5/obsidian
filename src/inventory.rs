@@ -736,8 +736,44 @@ fn workbench_recipe(grid: &[Stack]) -> Stack {
 }
 
 fn fits(dst: Stack, result: Stack) -> bool {
-    dst.is_empty() || (same(dst, result) && dst.max_stack() - dst.count >= result.count)
+    dst.is_empty()
+        || (same(dst, result) && dst.max_stack().saturating_sub(dst.count) >= result.count)
 }
+
+/// Reconcile the changed slots, cursor and pending world drop by exact item
+/// identity (including wear, custom name, potion and enchantments). Never
+/// count the recipe preview as a real item. Ordinary clicks touch at most
+/// two identities, even when they distribute one stack over many slots.
+fn conserved(before: &([Stack; 55], Stack), after: &Inventory, drop: Stack) -> bool {
+    let mut balance: Vec<(Stack, i32)> = Vec::new();
+    let mut account = |s: Stack, sign: i32| {
+        if s.is_empty() {
+            return;
+        }
+        let delta = sign * i32::from(s.count);
+        if let Some((_, sum)) = balance.iter_mut().find(|(kind, _)| same(*kind, s)) {
+            *sum += delta;
+        } else {
+            balance.push((s, delta));
+        }
+    };
+    for (old, new) in before.0[1..]
+        .iter()
+        .zip(&after.slots[1..])
+        .chain([(&before.1, &after.cursor)])
+    {
+        if old != new {
+            if new.count > new.max_stack() {
+                return false;
+            }
+            account(*old, 1);
+            account(*new, -1);
+        }
+    }
+    account(drop, -1);
+    balance.iter().all(|(_, sum)| *sum == 0)
+}
+
 impl Inventory {
     fn preview(&mut self) {
         let grid = if self.is_open() {
@@ -799,7 +835,7 @@ impl Inventory {
                             if s.is_empty() {
                                 product.max_stack() as u16
                             } else if same(*s, product) {
-                                (s.max_stack() - s.count) as u16
+                                u16::from(s.max_stack().saturating_sub(s.count))
                             } else {
                                 0
                             }
@@ -1286,8 +1322,18 @@ impl Inventory {
             0 if slot == -999 && button <= 1 => {
                 drop = split(&mut self.cursor, if button == 0 { u8::MAX } else { 1 })
             }
-            5 => self.drag(i, button),
+            5 if matches!((slot, button), (-999, 0 | 2 | 4 | 6) | (1..=45, 1 | 5)) => {
+                self.drag(i, button)
+            }
+            5 => self.drag = None,
             _ if i == 0 => {
+                // A stale preview must never mint an output. Resync the corrected
+                // preview first; a subsequent click can craft the actual recipe.
+                self.preview();
+                if self.slots[0] != before.0[0] {
+                    self.changed();
+                    return Ok(vec![]);
+                }
                 let drops = self.craft(mode, button);
                 if before != (self.slots, self.cursor) {
                     self.changed()
@@ -1313,7 +1359,12 @@ impl Inventory {
             6 if button <= 1 && self.slots[i].is_empty() => self.collect(button == 1),
             _ => (),
         }
-        if before != (self.slots, self.cursor) {
+        if before != (self.slots, self.cursor) || !drop.is_empty() {
+            if !conserved(&before, self, drop) {
+                (self.slots, self.cursor) = before;
+                self.drag = None;
+                return Err(invalid());
+            }
             self.preview();
             self.changed()
         }
@@ -1621,6 +1672,33 @@ mod tests {
         assert_eq!(inv.held(0).count, 14);
         assert_eq!(click(&mut inv, 36, 1, 4), [Stack::new(Item::Arrow, 14)]);
         assert!(!inv.take_arrow());
+    }
+    #[test]
+    fn stale_recipe_preview_never_yields_an_item() {
+        let mut inv = Inventory::default();
+        inv.slots[0] = Stack::new(Item::Diamond, 64);
+        let revision = inv.state;
+        assert!(click(&mut inv, 0, 1, 4).is_empty());
+        assert_ne!(inv.state, revision);
+        assert!(inv.cursor.is_empty());
+        assert!(inv.slots.iter().all(|s| s.is_empty()));
+    }
+    #[test]
+    fn ledger_includes_cursor_drop_and_components() {
+        let mut inv = Inventory::default();
+        let stack = Stack::new(Item::Stone, 2).with_name("A");
+        inv.slots[MAIN] = stack;
+        let before = (inv.slots, inv.cursor);
+        inv.cursor = split(&mut inv.slots[MAIN], 1);
+        let drop = split(&mut inv.slots[MAIN], 1);
+        assert!(conserved(&before, &inv, drop));
+        assert!(!conserved(&before, &inv, stack));
+        assert!(!conserved(
+            &before,
+            &inv,
+            Stack::new(Item::Stone, 1).with_name("B")
+        ));
+        assert!(!conserved(&before, &inv, Stack::default()));
     }
     #[test]
     fn stale_or_forged_click_cannot_replace_server_stacks() {

@@ -1,8 +1,66 @@
 use super::*;
 use crate::stack::{Item, Stack};
+#[path = "permissions.rs"]
+mod permissions;
+pub(super) use permissions::Permissions;
+
+// Keep the last two accepted main configurations in memory only. Access and
+// plugin policy are read afresh, never resurrected from an obsolete snapshot.
+#[derive(Default)]
+struct Versions {
+    current: String,
+    previous: Option<String>,
+}
+impl Versions {
+    fn accept(&mut self, candidate: String) {
+        if self.current != candidate {
+            self.previous = Some(std::mem::replace(&mut self.current, candidate));
+        }
+    }
+}
+static VERSIONS: std::sync::Mutex<Option<Versions>> = std::sync::Mutex::new(None);
+pub(super) fn remember_config() -> Result<(), String> {
+    let current = std::fs::read_to_string("obsidian.toml").map_err(|e| e.to_string())?;
+    Settings::load_from(&current)?;
+    *VERSIONS
+        .lock()
+        .map_err(|_| "Konfigurationsspeicher fehlt")? = Some(Versions {
+        current,
+        previous: None,
+    });
+    Ok(())
+}
 
 pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), String> {
-    let cfg = Settings::load()?;
+    apply_config(players, rt, false)
+}
+pub(super) fn rollback(players: &mut [Player], rt: &mut Runtime) -> Result<(), String> {
+    apply_config(players, rt, true)
+}
+fn apply_config(players: &mut [Player], rt: &mut Runtime, rollback: bool) -> Result<(), String> {
+    let mut locked = VERSIONS
+        .lock()
+        .map_err(|_| "Konfigurationsspeicher fehlt")?;
+    let versions = locked
+        .as_mut()
+        .ok_or("Keine Startkonfiguration gespeichert")?;
+    let disk = std::fs::read_to_string("obsidian.toml").map_err(|e| e.to_string())?;
+    let candidate = if rollback {
+        if disk != versions.current {
+            return Err(
+                "Nicht geladene Änderungen in obsidian.toml. Datei zuerst sichern und abgleichen."
+                    .into(),
+            );
+        }
+        versions
+            .previous
+            .clone()
+            .ok_or("Keine frühere Konfiguration vorhanden.")?
+    } else {
+        disk
+    };
+    let cfg = Settings::load_from(&candidate)?;
+    let permissions = Permissions::load()?;
     if cfg.practice.enabled != rt.cfg.practice.enabled || cfg.lobby() != rt.cfg.lobby() {
         return Err("Practice enable/disable requires restart".into());
     }
@@ -41,6 +99,13 @@ pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), Str
     let access = storage::Access::load()?;
     rt.plugins.flush().map_err(|e| e.to_string())?;
     let plugins = Plugins::load()?;
+    if rollback {
+        storage::atomic(std::path::Path::new("obsidian.toml"), candidate.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    versions.accept(candidate);
+    drop(locked);
+    rt.permissions = permissions;
     rt.access = access;
     for name in rt.worlds.names().filter(|n| !worlds.contains(n)) {
         rt.spawns.remove(name);
@@ -50,12 +115,20 @@ pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), Str
     }
     rt.worlds = worlds;
     rt.cfg = cfg;
+    rt.blocks.set_regions(rt.cfg.region_rules());
     rt.plugins = plugins;
     let actions = rt.practice.reset();
     practice::apply(players, rt, actions);
     rt.overrides = None;
     for a in players.iter_mut() {
         a.admin = admin(&rt.cfg, &a.name, a.local_owner);
+        a.staff_access = a.admin || rt.permissions.allows(&a.name, "staff");
+        if !a.staff_access {
+            a.watch.set_alerts(false)
+        }
+        if a.apply_world_rules(rt.cfg.world_rules(&a.world)) {
+            a.emit(a.vitals());
+        }
         if !rt.access.allowed(&a.name) {
             a.emit(message(33, "Access revoked"));
             a.closed = true;
@@ -68,11 +141,18 @@ pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), Str
         a.diagnostics = Default::default();
         a.debug = false;
         a.hitboxes = false;
-        a.emit(crate::commands::tree(a.admin, &rt.commands(a.admin)));
+        a.emit(crate::commands::tree(
+            a.admin,
+            &rt.commands(a.admin),
+            rt.permissions.nodes(&a.name),
+        ));
     }
     Ok(())
 }
 pub(super) fn admin(cfg: &Settings, name: &str, local_owner: bool) -> bool {
+    if !cfg.network.bind.is_loopback() && !storage::verified(cfg) {
+        return false;
+    }
     cfg.operators.iter().any(|s| s.eq_ignore_ascii_case(name))
         || (cfg.operators.is_empty()
             && local_owner
@@ -160,7 +240,7 @@ fn combat(rt: &mut Runtime, world: &str, args: &[&str]) -> String {
     rt.overrides = Some((reach, rules));
     msg
 }
-const HELP: &str = "/obsidian stats | ping | version | performance | worlds | entities | plugins | debug movement/damage/packets | reload | combat profile legacy/ default | combat knockback horizontal/vertical/sprint <n> | combat reach <n> | combat debug | hitbox debug";
+const HELP: &str = "/obsidian performance | worlds | entities | plugins | debug movement/damage/packets | reload | rollback | staff | reports | combat profile legacy/default | combat knockback horizontal/vertical/sprint <n> | combat reach <n> | combat debug | hitbox debug";
 pub(super) fn console_item(rt: &Runtime, players: &mut [Player], name: &str, parts: &[&str]) {
     let Some(i) = players
         .iter()
@@ -246,6 +326,12 @@ pub(super) fn handle(
         }
     }
     let admin = players[i].admin;
+    let capability = match root.as_str() {
+        "alerts" => "staff",
+        "rollback" => "reload",
+        other => other,
+    };
+    let permitted = admin || rt.permissions.allows(&players[i].name, capability);
     let world = players[i].world.clone();
     if let Some(first) = parts.first()
         && !matches!(
@@ -262,6 +348,8 @@ pub(super) fn handle(
                 | "combat"
                 | "hitbox"
                 | "reload"
+                | "rollback"
+                | "alerts"
         )
         && rt.plugins.command(actor, admin, &parts.join(" "))
     {
@@ -284,7 +372,7 @@ pub(super) fn handle(
             m.mspt,
             PACKETS.load(Relaxed)
         ),
-        _ if !admin => "Operator permission required".into(),
+        _ if !permitted => "Keine Berechtigung.".into(),
         ["alerts"] => players[i].watch.toggle(),
         ["performance"] => m.report(),
         ["worlds"] => rt
@@ -305,8 +393,12 @@ pub(super) fn handle(
             rt.plugin_names().join(", ")
         ),
         ["debug", key] => players[i].diagnostics.toggle(key),
-        ["reload"] => match reload(players, rt) {
-            Ok(()) => "Reloaded combat, worlds and plugins".into(),
+        [cmd @ ("reload" | "rollback")] => match if *cmd == "rollback" {
+            rollback(players, rt)
+        } else {
+            reload(players, rt)
+        } {
+            Ok(()) => "Konfiguration, Welten und Plugins aktualisiert.".into(),
             Err(e) => format!(
                 "Reload rejected: {}",
                 e.lines().next().unwrap_or("invalid input")
@@ -330,6 +422,16 @@ pub(super) fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unchanged_reload_keeps_rollback_point() {
+        let mut versions = Versions {
+            current: "initial".into(),
+            previous: None,
+        };
+        versions.accept("new".into());
+        versions.accept("new".into());
+        assert_eq!(versions.previous.as_deref(), Some("initial"));
+    }
     #[test]
     fn internal_only() {
         let mut c: Settings = toml::from_str("port=25565\nlocal_admin=true\n[combat]").unwrap();

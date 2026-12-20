@@ -16,7 +16,7 @@ Sign in from the roles page. Sessions expire after eight hours. At most 32 sessi
 
 ## Console
 
-Use `help` for the supported commands. The dashboard routes commands through server actions. Inspect the player list with `list`, send announcements with `say TEXT` and check performance with `performance`. Admins can save and back up manually. Save and backup work can temporarily delay server ticks.
+Use `help` for the supported commands. The dashboard routes commands through server actions. Inspect the player list with `list`, send announcements with `say TEXT` and check performance with `performance`. Admins can save and back up manually. A manual save waits for outstanding writes. A backup captures the current world and player state, then copies files and snapshots SQLite on a worker. Check the BACKUP or ERROR log for completion. Avoid changing configuration files during a backup.
 
 ## Scheduled maintenance
 

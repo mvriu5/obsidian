@@ -133,6 +133,20 @@ impl Config {
     }
 }
 
+/// One reciprocal swing may arrive up to one tick after the first lethal hit.
+/// The caller consumes the option before invoking this, even for an invalid target.
+pub fn trade_allowed(trade: Option<(i32, u64)>, target: i32, now: u64) -> bool {
+    trade.is_some_and(|(source, at)| {
+        source == target && now.checked_sub(at).is_some_and(|elapsed| elapsed < 50)
+    })
+}
+
+/// Blocking must never increase a weak hit. Attack damage is still subject to
+/// the same invulnerability window, armor and potion modifiers.
+pub fn block_damage(raw: f32) -> f32 {
+    ((raw + 1.) * 0.5).min(raw).max(0.)
+}
+
 /// One window per victim, shared across attackers. Reset on respawn.
 /// Skip this if the host already applies its own hurt resistance.
 #[derive(Debug, Default, Clone, Copy)]
@@ -194,6 +208,23 @@ impl HurtResistance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trade_window_spans_tick_boundary_but_rejects_stale_swing() {
+        let hit = Some((42, 99));
+        assert!(trade_allowed(hit, 42, 100));
+        assert!(trade_allowed(hit, 42, 148));
+        assert!(!trade_allowed(hit, 42, 149));
+        assert!(!trade_allowed(hit, 42, 98));
+        assert!(!trade_allowed(hit, 43, 99));
+        assert!(!trade_allowed(None, 42, 99));
+    }
+
+    #[test]
+    fn blockhit_never_amplifies_a_scaled_hit() {
+        assert_eq!(block_damage(0.25), 0.25);
+        assert_eq!(block_damage(8.), 4.5);
+        assert_eq!(block_damage(0.), 0.);
+    }
 
     #[test]
     fn latency_offset_does_not_change_hit_windows() {

@@ -11,6 +11,7 @@ mod dashboard_assets;
 mod dashboard_lab;
 mod inventory;
 mod join;
+mod network;
 mod physics;
 mod players;
 mod plugins;
@@ -18,6 +19,7 @@ mod projectiles;
 mod recipe_data;
 mod recipes;
 mod registry;
+mod safety;
 mod settings;
 mod stack;
 mod ui;
@@ -44,6 +46,7 @@ static ONLINE: AtomicUsize = AtomicUsize::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 static PACKETS: AtomicUsize = AtomicUsize::new(0);
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    safety::preflight()?;
     arena::startup();
     let cfg = Settings::load()?;
     let proxy = auth::Velocity::from_env(&cfg.network, cfg.local_admin)?.map(Arc::new);
@@ -58,6 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     println!("{}", recipes::summary());
+    let safety_session = safety::session()?;
+    network::configure(&n);
     let listener = TcpListener::bind((n.bind, cfg.port))?;
     listener.set_nonblocking(true)?;
     let (tx, rx) = mpsc::sync_channel((n.max_players * 8).max(1024));
@@ -105,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while !STOP.load(Relaxed) && !game.is_finished() {
         match listener.accept() {
             Ok((stream, remote)) => {
-                if Arc::strong_count(&active) > n.max_players + 8 {
+                if Arc::strong_count(&active) > n.max_players + n.login_queue + 8 {
                     continue;
                 }
                 peers.retain(|(_, guard)| guard.strong_count() > 0);
@@ -153,6 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(listener);
     STOP.store(true, Relaxed);
     game.join().map_err(|_| "server runtime failed")?;
+    safety_session.finish()?;
     if arena::restart_requested() {
         std::process::exit(75);
     }
@@ -247,7 +253,6 @@ fn session(
     let mut r = start.as_slice();
     let name = text(&mut r, 16)?;
     if protocol != PROTOCOL
-        || ONLINE.load(Relaxed) >= n.max_players
         || name.is_empty()
         || !name.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'_')
     {
@@ -262,18 +267,29 @@ fn session(
     if !r.is_empty() {
         return Err(invalid());
     }
+    if proxy.is_none() && !network::login_allowed(s.peer_addr()?.ip().to_canonical()) {
+        return login_error(&mut s, "Too many login attempts. Please wait a moment.");
+    }
     // Protocol 779 stages both options until the Login Finished boundary.
     // Login Finished and its acknowledgement still use plain framing.
     let mut secret = key
         .map(|server| server.authenticate(&mut s, &name, claimed))
         .transpose()?;
-    let (uuid, properties) = if let Some(proxy) = proxy {
+    let (uuid, mut properties) = if let Some(proxy) = proxy {
         proxy.forward(&mut s, &name)?
     } else if let Some(session) = secret.as_mut() {
         (claimed, std::mem::take(&mut session.properties))
     } else {
-        (claimed, auth::offline_textures(&name))
+        (claimed, vec![])
     };
+    let verified = proxy.is_some() || secret.is_some();
+    let connection = match network::admit(id, uuid, verified, n) {
+        Ok(permit) => permit,
+        Err(reason) => return login_error(&mut s, reason),
+    };
+    if !verified {
+        properties = auth::offline_textures(&name);
+    }
     let threshold = usize::try_from(n.compression).ok();
     if threshold.is_some() {
         let mut b = vec![];
@@ -334,11 +350,18 @@ fn session(
         }
     }
     let (out, rx) = mpsc::sync_channel::<Packet>(2048);
+    let mut delivery = connection.delivery(n.outbound_kib_per_second);
     let output = thread::spawn(move || {
         let mut pending = Vec::with_capacity(8192);
         while let Ok(packet) = rx.recv() {
-            if prepare_batch(&mut pending, packet, &rx, threshold).is_err()
-                || writer.write_batch(&mut pending).is_err()
+            let Ok(count) =
+                prepare_batch(&mut pending, packet, &rx, threshold, delivery.constrained())
+            else {
+                break;
+            };
+            if delivery
+                .send(count, pending.len(), || writer.write_batch(&mut pending))
+                .is_err()
             {
                 break;
             }
@@ -361,8 +384,9 @@ fn session(
     let mut count = 0;
     let mut total = 0;
     let result = loop {
-        match receive(&mut reader, threshold) {
-            Ok(packet) => {
+        match receive_counted(&mut reader, threshold) {
+            Ok((packet, bytes)) => {
+                connection.received(bytes);
                 let arrived = Instant::now();
                 if arrived.duration_since(since) >= Duration::from_secs(1) {
                     since = arrived;
@@ -390,6 +414,12 @@ fn session(
     result
 }
 
+fn login_error(s: &mut TcpStream, reason: &str) -> io::Result<()> {
+    let mut body = Vec::new();
+    string(&mut body, &serde_json::json!({"text":reason}).to_string());
+    send(s, (0, body))
+}
+
 /// Never wait for more traffic. Bound both packet count and compression work,
 /// including for highly compressible columns whose wire size is very small.
 fn prepare_batch(
@@ -397,16 +427,21 @@ fn prepare_batch(
     first: Packet,
     rx: &mpsc::Receiver<Packet>,
     threshold: Option<usize>,
-) -> io::Result<()> {
+    constrained: bool,
+) -> io::Result<usize> {
     let mut work = 0;
+    let mut count = 0;
     for packet in std::iter::once(first).chain(rx.try_iter()).take(32) {
+        count += 1;
+        // Disconnect, hurt, keep-alive and velocity flush before any later terrain.
+        let urgent = matches!(packet.0, 33 | 44 | 46 | 104);
         work += packet.1.len();
-        append_frame(pending, packet, threshold)?;
-        if work >= 32768 {
+        append_balanced(pending, packet, threshold, constrained)?;
+        if urgent || work >= 32768 {
             break;
         }
     }
-    Ok(())
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -456,13 +491,13 @@ mod tests {
     fn batch_never_waits_or_reorders() {
         let (tx, rx) = mpsc::channel();
         let mut pending = vec![];
-        prepare_batch(&mut pending, (0, vec![]), &rx, None).unwrap();
+        prepare_batch(&mut pending, (0, vec![]), &rx, None, false).unwrap();
         assert_eq!(pending, [1, 0]);
         pending.clear();
         for id in 1..=32 {
             tx.send((id, vec![42; 128])).unwrap()
         }
-        prepare_batch(&mut pending, (0, vec![]), &rx, Some(32)).unwrap();
+        prepare_batch(&mut pending, (0, vec![]), &rx, Some(32), false).unwrap();
         let mut input = pending.as_slice();
         for i in 0..32 {
             let p = receive(&mut input, Some(32)).unwrap();
@@ -476,7 +511,23 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send((3, vec![])).unwrap();
         let mut pending = vec![];
-        prepare_batch(&mut pending, (2, vec![0; 32768]), &rx, Some(256)).unwrap();
+        prepare_batch(&mut pending, (2, vec![0; 32768]), &rx, Some(256), false).unwrap();
         assert_eq!(rx.try_recv().unwrap().0, 3);
+    }
+    #[test]
+    fn urgent_packet_flushes_before_later_bulk_work() {
+        let (tx, rx) = mpsc::channel();
+        tx.send((104, vec![7])).unwrap();
+        tx.send((47, vec![0; 4096])).unwrap();
+        let mut batch = vec![];
+        assert_eq!(
+            prepare_batch(&mut batch, (2, vec![]), &rx, Some(0), true).unwrap(),
+            2
+        );
+        let mut stream = batch.as_slice();
+        assert_eq!(receive(&mut stream, Some(0)).unwrap().0, 2);
+        assert_eq!(receive(&mut stream, Some(0)).unwrap().0, 104);
+        assert!(stream.is_empty());
+        assert_eq!(rx.try_recv().unwrap().0, 47);
     }
 }

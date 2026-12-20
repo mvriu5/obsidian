@@ -51,3 +51,7 @@
 @media(max-width:1100px){.ox-three{grid-template-columns:1fr}.ox-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:850px){.ox-two{grid-template-columns:minmax(0,1fr)}.ox-tools{margin-left:0}}
 @media(max-width:560px){.ox .pane{padding:14px}.ox-terminal>div:not(.ox-empty){grid-template-columns:8ch 1fr;gap:4px 10px}.ox-terminal span{grid-column:1/-1}.ox-stats{gap:8px}.ox-graph svg{height:140px}}
+.ox-flames{overflow:auto;max-height:430px;display:flex;flex-direction:column-reverse}
+.ox-flames>div{position:relative;flex:none;min-width:620px}
+.ox-flames button{position:absolute;height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:0;border-left:1px solid #171421;padding:0 2px;color:#271c30;font:11px var(--mono);text-align:left}
+.ox-flames button:enabled:hover{filter:brightness(1.2)}

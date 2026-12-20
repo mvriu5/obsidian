@@ -14,8 +14,12 @@ use wasmi::{
 const MAX_PLUGINS: usize = 16;
 const MAX_BYTES: u64 = 512 * 1024;
 const FUEL: u64 = 50_000;
+mod extensions;
+pub use extensions::Entity;
+use extensions::{Extension, Worker};
 
 pub struct Ui {
+    pub token: i32,
     pub actor: i32,
     pub kind: i32,
     pub text: String,
@@ -47,6 +51,7 @@ fn read_small(path: &Path) -> io::Result<String> {
 
 #[derive(Default)]
 struct Viewer {
+    entity: Entity,
     world: String,
     admin: bool,
     count: i32,
@@ -61,6 +66,7 @@ struct Timer {
 
 #[derive(Default)]
 struct Host {
+    ext: Extension,
     limits: StoreLimits,
     config: Values,
     data: Values,
@@ -90,7 +96,7 @@ impl Host {
         let save = next(".data.json");
         let cfg = read_small(&next(".toml"))?;
         let data = read_small(&save)?;
-        let config: Values = toml::from_str(&cfg).map_err(io::Error::other)?;
+        let (config, ext) = Extension::parse(path, &cfg)?;
         let data: Values = if data.is_empty() {
             Values::new()
         } else {
@@ -102,6 +108,7 @@ impl Host {
             }
         }
         Ok(Self {
+            ext,
             config,
             data,
             save: Some(save),
@@ -149,6 +156,7 @@ fn string(c: &mut Caller<'_, Host>, offset: i32, len: i32, max: usize) -> Option
 
 fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     let mut l = Linker::new(engine);
+    extensions::install(&mut l)?;
     l.func_wrap(
         "obsidian",
         "register",
@@ -159,23 +167,10 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let h = c.data_mut();
             if h.running
                 || !valid_key(&name)
+                || crate::commands::reserved(&name)
                 || matches!(
                     name.as_str(),
-                    "obsidian"
-                        | "stats"
-                        | "help"
-                        | "ping"
-                        | "reload"
-                        | "combat"
-                        | "hitbox"
-                        | "bot"
-                        | "kit"
-                        | "enchant"
-                        | "give"
-                        | "plugins"
-                        | "world"
-                        | "stop"
-                        | "debug"
+                    "obsidian" | "bot" | "kit" | "enchant" | "give" | "world" | "stop"
                 )
                 || h.commands.len() >= 8
                 || h.commands.contains_key(&name)
@@ -197,15 +192,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 return 0;
             };
             let h = c.data();
-            let permission = h.config.get(&format!("perm_{key}")).copied().unwrap_or(0);
-            i32::from(
-                h.actor > 0
-                    && match permission {
-                        1 => h.admin || h.viewers.get(&h.actor).is_some_and(|v| v.admin),
-                        2 => true,
-                        _ => false,
-                    },
-            )
+            i32::from(h.permitted(&key))
         },
     )?;
     l.func_wrap(
@@ -301,21 +288,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 };
                 text
             };
-            let h = c.data_mut();
-            if h.actor <= 0
-                || h.ui.len() >= 16
-                || !(1..=11).contains(&kind)
-                || (h.practice_event && (6..=9).contains(&kind))
-                || text.chars().any(|ch| ch.is_control() && ch != '\n')
-            {
-                return 0;
-            }
-            h.ui.push(Ui {
-                actor: h.actor,
-                kind,
-                text,
-            });
-            1
+            c.data_mut().enqueue(kind, 0, text)
         },
     )?;
     l.func_wrap(
@@ -323,7 +296,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         "after",
         |mut c: Caller<'_, Host>, delay: i32, token: i32| -> i32 {
             let h = c.data_mut();
-            if !h.budget() || !(1..=72_000).contains(&delay) || h.timers.len() >= 32 {
+            if !h.budget() || !(1..=72_000).contains(&delay) || h.timers.len() >= h.ext.max_timers {
                 return 0;
             }
             h.timers.push(Timer {
@@ -342,7 +315,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let h = c.data_mut();
             if !h.budget()
                 || !(1..=72_000).contains(&period)
-                || h.timers.len() >= 32
+                || h.timers.len() >= h.ext.max_timers
                 || h.timers
                     .iter()
                     .any(|t| t.actor == h.actor && t.token == token)
@@ -417,13 +390,30 @@ impl Plugin {
     fn new(name: String, data: &[u8]) -> Result<Self, wasmi::Error> {
         Self::instantiate(name, data, Host::default())
     }
-    fn instantiate(name: String, data: &[u8], mut host: Host) -> Result<Self, wasmi::Error> {
+    fn instantiate(name: String, data: &[u8], host: Host) -> Result<Self, wasmi::Error> {
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);
         let module = Module::new(&engine, data)?;
+        let (mut store, instance) = Self::instance(&engine, &module, host)?;
+        let function = instance.get_typed_func(&store, "obsidian_event")?;
+        if instance.get_export(&store, "obsidian_task").is_some() {
+            let worker = Worker::start(&engine, &module, store.data())?;
+            store.data_mut().ext.worker = Some(worker);
+        }
+        Ok(Self {
+            name,
+            store,
+            function,
+        })
+    }
+    fn instance(
+        engine: &Engine,
+        module: &Module,
+        mut host: Host,
+    ) -> Result<(Store<Host>, wasmi::Instance), wasmi::Error> {
         let limits = StoreLimitsBuilder::new()
-            .memory_size(2 * 1024 * 1024)
+            .memory_size(host.ext.memory_kib * 1024)
             .table_elements(1024)
             .instances(1)
             .memories(1)
@@ -431,35 +421,56 @@ impl Plugin {
             .trap_on_grow_failure(true)
             .build();
         host.limits = limits;
-        let mut store = Store::new(&engine, host);
+        let fuel = host.ext.fuel;
+        let mut store = Store::new(engine, host);
         store.limiter(|h| &mut h.limits);
-        store.set_fuel(FUEL)?;
-        let instance = linker(&engine)?
-            .instantiate(&mut store, &module)?
+        store.set_fuel(fuel)?;
+        let instance = linker(engine)?
+            .instantiate(&mut store, module)?
             .start(&mut store)?;
-        let function = instance.get_typed_func(&store, "obsidian_event")?;
         store.data_mut().running = true;
-        Ok(Self {
-            name,
-            store,
-            function,
-        })
+        Ok((store, instance))
     }
 
     fn call(&mut self, args: (i32, i32, i32, i32)) -> Result<i32, wasmi::Error> {
         let h = self.store.data_mut();
         h.actor = args.1;
-        h.practice_event = matches!(args.0, 18..=20);
+        h.practice_event = matches!(args.0, 18..=20 | 23);
         h.admin = args.0 == 10 && args.3 != 0;
         h.calls = 0;
-        if !matches!(args.0, 10 | 14) {
+        if !matches!(args.0, 10 | 14 | 23) {
             h.args.clear()
         }
-        self.store.set_fuel(FUEL)?;
-        self.function.call(&mut self.store, args)
+        let fuel = h.ext.fuel;
+        let budget = h.ext.budget_us as f64 / 1000.;
+        let start = std::time::Instant::now();
+        self.store.set_fuel(fuel)?;
+        let result = self.function.call(&mut self.store, args);
+        crate::arena::profiler::plugin(&self.name, start.elapsed(), budget);
+        result
     }
     fn dispatch(&mut self, args: (i32, i32, i32, i32)) -> Result<i32, wasmi::Error> {
         if args.0 == 5 {
+            for _ in 0..4 {
+                let Some((actor, token, result)) = self
+                    .store
+                    .data_mut()
+                    .ext
+                    .worker
+                    .as_mut()
+                    .and_then(Worker::poll)
+                else {
+                    break;
+                };
+                if self.store.data().viewers.contains_key(&actor) {
+                    self.call((
+                        if result.is_some() { 24 } else { 25 },
+                        actor,
+                        token,
+                        result.unwrap_or_default(),
+                    ))?;
+                }
+            }
             let h = self.store.data_mut();
             h.ticks += 1;
             if h.ticks == 100 {
@@ -498,19 +509,24 @@ impl Plugin {
 pub struct Plugins(Vec<Plugin>);
 
 impl Plugins {
-    pub fn sync_viewers<'a>(&mut self, players: impl Iterator<Item = (i32, &'a str, bool, bool)>) {
+    pub fn sync_viewers<'a>(
+        &mut self,
+        players: impl Iterator<Item = (i32, &'a str, bool, bool, Entity)>,
+    ) {
         if self.0.is_empty() {
             return;
         }
         let mut counts = BTreeMap::new();
         let mut viewers = BTreeMap::new();
-        for (actor, world, admin, hidden) in players {
+        for (actor, world, admin, hidden, mut entity) in players {
+            entity.hidden = hidden;
             if !hidden {
                 *counts.entry(world).or_insert(0) += 1;
             }
             viewers.insert(
                 actor,
                 Viewer {
+                    entity,
                     world: world.into(),
                     admin,
                     count: 0,
@@ -576,6 +592,7 @@ impl Plugins {
             }
             plugins.0.push(plugin);
         }
+        plugins.resolve()?;
         Ok(plugins)
     }
 
@@ -605,12 +622,22 @@ impl Plugins {
         veto
     }
     pub fn commands(&self, admin: bool) -> Vec<String> {
-        self.0
-            .iter()
-            .flat_map(|p| p.store.data().commands.iter())
-            .filter(|(_, (_, restricted))| admin || !*restricted)
-            .map(|(name, _)| name.clone())
-            .collect()
+        let mut paths = Vec::new();
+        for plugin in &self.0 {
+            let h = plugin.store.data();
+            for (name, (token, restricted)) in &h.commands {
+                if !admin && *restricted {
+                    continue;
+                }
+                paths.push(name.clone());
+                for (id, suffix) in &h.ext.suggestions {
+                    if id == token {
+                        paths.push(format!("{name} {suffix}"));
+                    }
+                }
+            }
+        }
+        paths
     }
     pub fn command(&mut self, actor: i32, admin: bool, input: &str) -> bool {
         let (cmd, args) = input
@@ -626,6 +653,7 @@ impl Plugins {
                 return true;
             }
             handled = true;
+            p.store.data_mut().ext.cancelled = false;
             p.store.data_mut().args = args.to_owned();
             if let Err(e) = p.call((10, actor, token, i32::from(admin))) {
                 eprintln!("Disabled {}: {e}", p.name);
@@ -633,6 +661,7 @@ impl Plugins {
             }
             true
         });
+        self.remove_orphans();
         handled
     }
     pub fn drain_ui(&mut self) -> Vec<Ui> {
@@ -648,29 +677,48 @@ impl Plugins {
         }
         Ok(())
     }
-    /// Combine actions in sorted file
-    /// order, filtering effects irrelevant to the event. Veto overrides actions.
+    /// Higher priority first. Ties follow dependency order, then file order.
+    /// Vetoes remain visible to later listeners and override all other flags.
     pub fn event(&mut self, kind: i32, actor: i32, target: i32, value: i32) -> i32 {
         let mask = match kind {
             1 => 1 | 2,
             2 => 16 | 32,
             3 | 6..=9 | 12 | 14 | 15 | 17 => 1,
             4 => 4 | 8,
-            5 | 13 | 16 | 18..=22 => 0,
+            5 | 13 | 16 | 18..=23 => 0,
             _ => return 0,
         };
         let mut flags = 0;
-        self.0
-            .retain_mut(|p| match p.dispatch((kind, actor, target, value)) {
+        let mut order = [0usize; MAX_PLUGINS];
+        let order = &mut order[..self.0.len()];
+        for (i, index) in order.iter_mut().enumerate() {
+            *index = i;
+        }
+        order.sort_by_key(|&i| {
+            std::cmp::Reverse(self.0[i].store.data().ext.priority[kind as usize])
+        });
+        let mut failed = [false; MAX_PLUGINS];
+        for &i in order.iter() {
+            let p = &mut self.0[i];
+            p.store.data_mut().ext.cancelled = flags & 1 != 0;
+            match p.dispatch((kind, actor, target, value)) {
                 Ok(result) => {
                     flags |= result & mask;
-                    true
                 }
                 Err(e) => {
                     eprintln!("Disabled {}: {e}", p.name);
-                    false
+                    failed[i] = true;
                 }
-            });
+            }
+        }
+        if failed.contains(&true) {
+            for i in (0..self.0.len()).rev() {
+                if failed[i] {
+                    self.0.remove(i);
+                }
+            }
+            self.remove_orphans();
+        }
         if flags & 1 != 0 { 1 } else { flags }
     }
 }
@@ -703,7 +751,8 @@ mod tests {
                 (3, "hub", false, true),
                 (4, "away", true, false),
             ]
-            .into_iter(),
+            .into_iter()
+            .map(|(id, world, admin, hidden)| (id, world, admin, hidden, Entity::default())),
         );
         p.event(21, 1, 0, 0);
         p.event(21, 2, 0, 0);

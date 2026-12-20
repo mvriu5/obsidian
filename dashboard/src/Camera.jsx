@@ -40,7 +40,7 @@ export default function Camera({match,roster,sandbox,replayAt}){
   })
   try{
    if(!rows.length){camera.current.stop();return}
-   if(!camera.current.start(match.mapIndex+1,match.startTick,rows))throw Error()
+   if(!camera.current.start(match.mapIndex+1,match.startTick,rows,match.scene))throw Error()
   }catch{
    camera.current.stop()
    setError('WebGL ist nicht verfügbar. Wechsle zur Karte.')

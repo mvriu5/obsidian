@@ -214,11 +214,7 @@ pub(super) fn run(v: &Value, players: &mut [Player], rt: &mut Runtime, m: &Metri
             rt.persist(players)?;
             Ok("Welten und Profile gespeichert.".into())
         }
-        "backup" => {
-            rt.persist(players)?;
-            let path = backups::create(rt.ratings.as_ref())?;
-            Ok(format!("Sicherung erstellt in {path}."))
-        }
+        "backup" => rt.request_backup(players),
         "stop" => {
             STOP.store(true, Relaxed);
             Ok("Server wird beendet.".into())

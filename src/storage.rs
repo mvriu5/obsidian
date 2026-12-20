@@ -438,7 +438,72 @@ impl Runtime {
         }
         store
     }
+    pub(super) fn restore_empty_worlds(&mut self, players: &[Player], initial: bool) {
+        if !initial && !self.cfg.worlds.values().any(|r| r.auto_restore) {
+            return;
+        }
+        let mut occupied = std::collections::BTreeSet::new();
+        for p in players {
+            for a in std::iter::once(p).chain(p.before_match.as_deref()) {
+                if self.cfg.world_rules(&a.world).auto_restore {
+                    occupied.insert(a.world.clone());
+                }
+            }
+        }
+        let previous = std::mem::replace(&mut self.occupied, occupied);
+        let candidates = if initial {
+            self.worlds.names().map(str::to_owned).collect()
+        } else {
+            previous
+        };
+        for name in candidates {
+            if !self.worlds.contains(&name)
+                || managed(&self.cfg, &name)
+                || self.occupied.contains(&name)
+                || !self.cfg.world_rules(&name).auto_restore
+            {
+                continue;
+            }
+            let result = template(&name)
+                .and_then(|path| read::<Cells>(&path))
+                .and_then(|cells| self.blocks.restore(&name, &cells));
+            match result {
+                Ok(()) => {
+                    self.containers.remove(&name);
+                    self.projectiles.remove_world(&name);
+                    self.chunk_cache.release(&name);
+                    crate::console::log("WORLD", &format!("{name} restored"));
+                }
+                Err(e) => crate::console::log(
+                    "WORLD",
+                    &format!("{name} retained, template unavailable: {e}"),
+                ),
+            }
+        }
+    }
+    pub(super) fn request_backup(&mut self, players: &[Player]) -> Result<String, String> {
+        self.backup.poll();
+        if self.backup.busy() {
+            return Err("Sicherung läuft bereits.".into());
+        }
+        let save = self.snapshot();
+        let containers = self.persistent_containers();
+        let accounts = profiles(players, &self.cfg)?;
+        self.backup.start(move || {
+            let mut files = std::collections::BTreeMap::from_iter(accounts);
+            files.insert(
+                FILE.into(),
+                serde_json::to_vec(&save).map_err(|e| e.to_string())?,
+            );
+            files.insert(
+                "worlds/containers.json".into(),
+                containers.encode().map_err(|e| e.to_string())?,
+            );
+            backups::background(files)
+        })
+    }
     pub(super) fn persist(&mut self, players: &[Player]) -> Result<(), String> {
+        let database = self.ratings.as_ref().map(|db| db.flush()).transpose();
         let plugins = self.plugins.flush().map_err(|e| e.to_string());
         if let Err(e) = self.writer.wait() {
             eprintln!("Previous save failed: {e}")
@@ -448,6 +513,7 @@ impl Runtime {
             self.persistent_containers(),
             profiles(players, &self.cfg)?,
         )?;
+        database?;
         plugins
     }
     pub(super) fn autosave(&mut self, players: &[Player]) {
@@ -603,7 +669,23 @@ pub(super) fn manage(
         [_, world, ..] if managed(&rt.cfg, world) => {
             return Err("Practice arenas are managed by the plugin".into());
         }
-        ["spawn" | "reset" | "import", world, ..]
+        ["clone", source, dest] => {
+            if !rt.worlds.contains(source) || managed(&rt.cfg, dest) || !rt.worlds.create(dest) {
+                return Err("Invalid source or destination".into());
+            }
+            if let Err(e) = rt.blocks.copy_world(source, dest) {
+                rt.worlds.remove(dest);
+                return Err(e);
+            }
+            rt.worlds.set_void(dest, rt.worlds.is_void(source));
+            rt.worlds.set_border(dest, rt.worlds.radius(source));
+            rt.containers.clone_world(source, dest);
+            if let Some(p) = rt.spawns.get(*source).copied() {
+                rt.spawns.insert(dest.to_string(), p);
+            }
+            return Ok(format!("Cloned {source} as {dest}"));
+        }
+        ["spawn" | "reset" | "import" | "schematic", world, ..]
             if players
                 .iter()
                 .any(|a| a.before_match.as_deref().is_some_and(|p| p.world == *world)) =>
@@ -644,8 +726,35 @@ pub(super) fn manage(
         return Err("Unknown world".into());
     }
     let mut imported_region = None;
+    let mut schem_cells = None;
     let cells: Cells = match args {
         ["reset", _, name] => read(&template(name)?)?,
+        ["schematic", _, name, x, y, z] => {
+            template(name)?;
+            let origin = [
+                x.parse().map_err(|_| "Bad X")?,
+                y.parse().map_err(|_| "Bad Y")?,
+                z.parse().map_err(|_| "Bad Z")?,
+            ];
+            let path = PathBuf::from(format!("worlds/{name}.schem"));
+            if !fs::symlink_metadata(&path)
+                .map_err(|e| e.to_string())?
+                .is_file()
+            {
+                return Err("Expected regular schematic".into());
+            }
+            let imported =
+                crate::anvil::read_schematic(&path, origin).map_err(|e| e.to_string())?;
+            if imported.iter().any(|(p, _)| {
+                rt.cfg.protected(world, *p) || !rt.worlds.inside(world, p.map(f64::from))
+            }) {
+                return Err("Schematic exceeds border or protected region".into());
+            }
+            let mut map: BTreeMap<_, _> = rt.blocks.snapshot(world).into_iter().collect();
+            schem_cells = Some(imported.iter().map(|(p, _)| *p).collect());
+            map.extend(imported);
+            map.into_iter().collect()
+        }
         ["import" | "export", _, x, z] => {
             let rx = x.parse::<i32>().map_err(|_| "Bad region X")?;
             let rz = z.parse::<i32>().map_err(|_| "Bad region Z")?;
@@ -678,7 +787,10 @@ pub(super) fn manage(
     )
     .map_err(|e| e.to_string())?;
     rt.blocks.restore(world, &cells)?;
-    if let Some((rx, rz)) = imported_region {
+    rt.chunk_cache.release(world);
+    if let Some(cells) = schem_cells {
+        rt.containers.remove_cells(world, &cells);
+    } else if let Some((rx, rz)) = imported_region {
         rt.containers.remove_region(world, rx, rz);
     } else {
         rt.containers.remove(world);
