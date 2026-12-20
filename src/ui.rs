@@ -84,10 +84,23 @@ pub fn tab(header: &str, footer: &str) -> Packet {
 }
 
 pub fn title(title: &str, subtitle: &str) -> Vec<Packet> {
-    let ticks = [5i32, 40, 10]
-        .into_iter()
-        .flat_map(i32::to_be_bytes)
-        .collect();
+    timed_title(title, subtitle, [5, 40, 10])
+}
+pub fn countdown(left: u8, kit: &str) -> Vec<Packet> {
+    let (title, dots) = match left {
+        3 => ("§c§l3", "§c◆ §8◇ ◇"),
+        2 => ("§6§l2", "§6◆ ◆ §8◇"),
+        1 => ("§e§l1", "§e◆ ◆ ◆"),
+        _ => return timed_title("§a§lLOS!", "", [0, 6, 6]),
+    };
+    timed_title(
+        title,
+        &format!("§f{}    {dots}", kit.to_uppercase()),
+        [2, 12, 5],
+    )
+}
+fn timed_title(title: &str, subtitle: &str, timing: [i32; 3]) -> Vec<Packet> {
+    let ticks = timing.into_iter().flat_map(i32::to_be_bytes).collect();
     vec![(118, ticks), label(115, subtitle), label(117, title)]
 }
 
@@ -422,6 +435,25 @@ mod tests {
         assert_eq!(&menu[0].1[..2], &[2, 5]);
         assert_eq!(&menu[54].1[..4], &[2, 0, 0, 53]);
         assert_eq!(close(2), (18, vec![2]));
+    }
+    #[test]
+    fn countdown_fades_before_the_next_title() {
+        for left in 0..=3 {
+            let frames = countdown(left, "classic");
+            assert_eq!(
+                frames.iter().map(|p| p.0).collect::<Vec<_>>(),
+                [118, 115, 117]
+            );
+            let total: i32 = frames[0]
+                .1
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(i32::from_be_bytes)
+                .sum();
+            assert!(total > 0 && total < 20);
+        }
     }
     #[test]
     fn xp_and_combat_payloads() {

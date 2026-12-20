@@ -406,6 +406,23 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
 pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Action>) {
     for action in actions {
         match action {
+            Action::Countdown(id, left) => {
+                if let Some(a) = players
+                    .iter_mut()
+                    .find(|p| p.id == id && !p.closed && !p.spectating && p.before_match.is_some())
+                {
+                    let kit = rt.practice.kit(id).map(Kit::name).unwrap_or("Practice");
+                    a.batch(ui::countdown(left, kit));
+                    a.emit(ui::sound(
+                        a.pos,
+                        if left == 0 {
+                            ui::Sound::LevelUp
+                        } else {
+                            ui::Sound::Pickup
+                        },
+                    ));
+                }
+            }
             Action::Message(id, text) => {
                 if let Some(a) = players.iter_mut().find(|a| a.id == id && !a.closed) {
                     a.chat(&text);
@@ -560,6 +577,18 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                                         report.sides.swap(0, 1)
                                     }
                                     a.report = Some(report.clone());
+                                    let title = match winner {
+                                        Some(id) if id == a.id => "§a§lSIEG",
+                                        Some(_) => "§c§lNIEDERLAGE",
+                                        None => "§e§lUNENTSCHIEDEN",
+                                    };
+                                    a.batch(ui::title(
+                                        title,
+                                        &format!(
+                                            "§f{} Treffer  §8•  §b{:+} Elo",
+                                            r.hits[n], delta[n]
+                                        ),
+                                    ));
                                     a.chat("/obsidian result | Statistik & Inventare");
                                     a.chat(&format!(
                                         "{} Treffer | {:.1} Schaden | {:+} Elo",

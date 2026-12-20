@@ -902,6 +902,22 @@ impl Inventory {
         for (slot, name, count) in gear.slots {
             let item = Item::from_name(name).expect("registered practice item");
             let mut stack = Stack::new(item, count);
+            if slot == MAIN && count == 1 {
+                let weapon = match name {
+                    "diamond_sword" => "Diamantschwert",
+                    "iron_sword" => "Eisenschwert",
+                    "stone_sword" => "Steinschwert",
+                    "bow" => "Bogen",
+                    "stick" => "Stock",
+                    _ => "",
+                };
+                if !weapon.is_empty() {
+                    stack = stack.with_name(&format!("§b{weapon} §8• §d{kit:?}"))
+                }
+            }
+            if name == "fishing_rod" {
+                stack = stack.with_name("§bAngel §8• §fRückstoß")
+            }
             match slot {
                 5..=8 => stack.protection = gear.protection,
                 9..=12 if kit == obsidian_practice::Kit::Gapple => {

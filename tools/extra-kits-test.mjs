@@ -14,7 +14,7 @@ if (!args.includes('--run')) {
   process.exit(0);
 }
 const fullBoxing = args.includes('--boxing');
-const exe = await realpath(resolve(args.find(a => !a.startsWith('--')) ?? 'obsidian-0.26.exe'));
+const exe = await realpath(resolve(args.find(a => !a.startsWith('--')) ?? 'obsidian-0.27.exe'));
 const listener = createServer();
 listener.listen(0, '127.0.0.1');
 await once(listener, 'listening');

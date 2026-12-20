@@ -28,7 +28,7 @@ On Windows, `Start.cmd` also works. It uses the matching prebuilt executable whe
 
 [Practice Lab](tools/lab/README.md) lets you follow local test clients on the map, inspect a fight in 3D and schedule a finite series of duels. The camera reconstructs movement from network data. Use a Java client to check actual animations and input timing.
 
-On Windows, install Node.js 22+ and place `obsidian-0.26.exe` in the project root. For a source checkout, build with `cargo build --release --locked` and copy `target/release/obsidian.exe` there under that name.
+On Windows, install Node.js 22+ and place `obsidian-0.27.exe` in the project root. For a source checkout, build with `cargo build --release --locked` and copy `target/release/obsidian.exe` there under that name.
 
 1. Run **Start-Lab.cmd** to start the dashboard at `http://127.0.0.1:8765` and an empty test server in a separate temporary directory.
 2. Add clients and start matches from the dashboard. To participate directly, connect to `127.0.0.1:25566`. The online authentication test uses the same port, so run these tools separately.
@@ -50,6 +50,8 @@ Join with two Java clients. Both players can type `/obsidian queue classic` to p
 | `/obsidian duel Alex nodebuff` | Send Alex a challenge valid for 30 seconds |
 | `/obsidian accept [name]` or `/obsidian deny [name]` | Respond to a challenge |
 | `/obsidian leave` | Leave the queue, cancel a challenge or forfeit a match |
+
+Fishing rods push away on impact only. Reeling in removes the hook without moving the opponent. The 0.27 default sprint impulse from rest is 0.54 horizontal and 0.36 vertical.
 
 **Classic** gives both players iron gear, a rod, a bow and three golden apples. **NoDebuff** uses enchanted diamond gear, healing and speed potions and pearls. **Combo** shortens the damage immunity window to five ticks and includes 32 golden apples.
 
@@ -80,7 +82,7 @@ The shipped configuration sets `lobby = true` in `[practice]`. Players join on t
 
 The lobby uses the reserved name `lobby` and leaves the original `world` terrain intact. Set `lobby = false` and restart to resume regular world and position loading.
 
-## Practice commands in 0.26
+## Practice commands in 0.27
 
 In Astral Court, right-click a hotbar item or a lobby guide. The menu uses empty slots only. Your own items stay in place.
 
@@ -168,15 +170,15 @@ reach = 3.0
 hurt_resistance_ticks = 10
 
 [instances.training.combat.knockback]
-horizontal = 0.40
-vertical = 0.40
-vertical_limit = 0.40
-sprint_horizontal = 0.50
-sprint_vertical = 0.10
+horizontal = 0.34
+vertical = 0.34
+vertical_limit = 0.34
+sprint_horizontal = 0.20
+sprint_vertical = 0.02
 friction_horizontal = 2.0
 friction_vertical = 2.0
-air_horizontal = 0.40
-air_vertical = 0.35
+air_horizontal = 0.34
+air_vertical = 0.30
 attacker_slowdown = 0.60
 sprint_reset = true
 ```

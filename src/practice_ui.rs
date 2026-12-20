@@ -95,13 +95,22 @@ struct Screen {
 }
 
 fn icon(item: &str, label: &str) -> Stack {
-    Stack::new(Item::from_name(item).unwrap_or(Item::Stone), 1).with_name(label)
+    let tint = match item {
+        "red_concrete" | "red_dye" | "barrier" => "§c",
+        "lime_concrete" | "lime_dye" | "lime_stained_glass_pane" => "§a",
+        "gold_ingot" | "golden_apple" | "totem_of_undying" | "diamond_sword" => "§6",
+        "nether_star" | "ender_pearl" | "writable_book" | "enchanted_golden_apple" => "§d",
+        "paper" | "book" | "map" | "clock" | "arrow" => "§e",
+        "gray_stained_glass_pane" | "light_gray_stained_glass_pane" => "§7",
+        _ => "§b",
+    };
+    Stack::new(Item::from_name(item).unwrap_or(Item::Stone), 1).with_name(&format!("{tint}{label}"))
 }
 
 impl Screen {
     fn new(title: &str, rows: usize) -> Self {
         let mut screen = Self {
-            title: title.into(),
+            title: format!("§5§l◆ §8{title}"),
             entries: vec![(Stack::default(), Idle); rows * 9],
         };
         let row = (rows - 1) * 9;
@@ -235,15 +244,42 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
         Page::Settings => account::settings(a),
         Page::Friends(incoming, page) => account::friends(a, players, incoming, page),
         Page::Home => {
-            let mut s = Screen::new("Practice • Übersicht", 5);
+            let mut s = Screen::new("Obsidian • Practice", 6);
             let hotbar = buttons(a, rt);
-            for (slot, index) in [0, 1, 2, 3, 5, 6, 7].into_iter().enumerate() {
+            // Keep matchmaking, party and account actions on separate rows.
+            for (slot, index) in [
+                (10, 0),
+                (11, 1),
+                (12, 2),
+                (14, 5),
+                (15, 6),
+                (16, 7),
+                (20, 3),
+            ] {
                 let (item, label, action) = &hotbar[index];
-                s.button(10 + slot, item, label, action.clone());
+                s.button(slot, item, label, action.clone());
+            }
+            s.button(13, "nether_star", "Practice • Übersicht", Idle);
+            for j in 0..9 {
+                let item = match j {
+                    0 | 8 => "purple_stained_glass_pane",
+                    3 | 5 => "magenta_stained_glass_pane",
+                    4 => "amethyst_shard",
+                    _ => "black_stained_glass_pane",
+                };
+                s.button(
+                    j,
+                    item,
+                    if j == 4 { "Obsidian Practice" } else { " " },
+                    Idle,
+                );
+            }
+            for slot in [9, 17, 18, 26, 27, 35, 36, 44] {
+                s.button(slot, "black_stained_glass_pane", " ", Idle);
             }
             s.button(19, "totem_of_undying", "Revanche", Run("rematch".into()));
             s.button(
-                20,
+                29,
                 "cake",
                 "Zur Party einladen",
                 Go(Page::People(Picker::Party, 0)),
@@ -262,8 +298,8 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
             s.button(23, "clock", "Letzte Kämpfe", Run("history".into()));
             s.button(24, "gold_ingot", "Rangliste", Go(Page::Top));
             s.button(25, "red_dye", "Verlassen", Run("leave".into()));
-            s.button(36, "nether_star", "Practice", Idle);
-            s.button(16, "book", "Mein Profil", Go(Page::Profile));
+            s.button(45, "nether_star", "Practice", Idle);
+            s.button(33, "name_tag", "Meine Saison", Run("season".into()));
             s.button(37, "writable_book", "Letzter Kampf", Go(Page::Result));
             s.button(39, "player_head", "Freunde", Go(Page::Friends(false, 0)));
             s.button(41, "comparator", "Einstellungen", Go(Page::Settings));
@@ -300,13 +336,34 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
                 _ => "Kit-Editor".into(),
             };
             let mut s = Screen::new(&title, 4);
+            for slot in 0..9 {
+                s.button(
+                    slot,
+                    if matches!(slot, 0 | 8) {
+                        "purple_stained_glass_pane"
+                    } else {
+                        "black_stained_glass_pane"
+                    },
+                    " ",
+                    Idle,
+                );
+            }
+            s.button(4, "compass", "Kit wählen", Idle);
+            for (slot, item) in [
+                (9, "cyan_stained_glass_pane"),
+                (17, "cyan_stained_glass_pane"),
+                (18, "purple_stained_glass_pane"),
+                (26, "purple_stained_glass_pane"),
+            ] {
+                s.button(slot, item, " ", Idle);
+            }
             for (index, kit) in Kit::ALL.into_iter().enumerate() {
                 let name = kit.name();
-                let mut label = name.to_string();
+                let mut label = format!("{kit:?}");
                 let action = match which {
                     Page::Queue(ranked) => {
                         let (waiting, playing) = rt.practice.counts(kit, ranked);
-                        label = format!("{name} • {waiting} warten • {playing} spielen");
+                        label = format!("{kit:?} §8• §f{waiting} §7Q §b{playing} §7PvP");
                         let cmd = if ranked { "queue ranked" } else { "queue" };
                         Run(format!("{cmd} {name}"))
                     }
@@ -400,7 +457,8 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
                     "cherry_sapling",
                     "magma_block",
                     "moss_block",
-                ][index % 6];
+                    "oak_planks",
+                ][index];
                 s.button(grid_slot(index), item, name, Run(format!("vote {name}")));
             }
             s
@@ -423,6 +481,9 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
                     stack
                 };
                 s.entries[destination] = (visible, Action::Swap(destination));
+            }
+            for slot in 36..45 {
+                s.button(slot, "purple_stained_glass_pane", " ", Idle);
             }
             s.button(40, "paper", "Zwei Plätze anklicken zum Tauschen", Idle);
             s.button(45, "arrow", "Kits", Go(Page::Kits));
@@ -789,6 +850,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn theme_icons_exist_and_navigation_keeps_color() {
+        for item in [
+            "amethyst_shard",
+            "purple_stained_glass_pane",
+            "magenta_stained_glass_pane",
+            "black_stained_glass_pane",
+            "cyan_stained_glass_pane",
+            "name_tag",
+        ] {
+            assert!(Item::from_name(item).is_some(), "{item}");
+        }
+        assert_eq!(
+            icon("diamond_sword", "Ranked").custom_name(),
+            Some("§6Ranked")
+        );
+        assert_eq!(
+            icon("iron_sword", "Unranked").custom_name(),
+            Some("§bUnranked")
+        );
+    }
     #[test]
     fn editor_trades_indices_only() {
         let mut draft = Draft::new(Kit::Classic, Some(vec![0; 36]));

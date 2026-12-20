@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.26.exe'));
+const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.27.exe'));
 const listener = createServer();
 listener.listen(0, '127.0.0.1');
 await once(listener, 'listening');

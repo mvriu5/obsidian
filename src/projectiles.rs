@@ -92,6 +92,12 @@ fn offset(mut pos: Point, dy: f64) -> Point {
 fn cell(p: Point) -> [i32; 3] {
     p.map(|n| n.floor() as i32)
 }
+fn rod_push(owner: Point, target: Point) -> Point {
+    let x = target[0] - owner[0];
+    let z = target[2] - owner[2];
+    let scale = 0.28 / x.hypot(z).max(1e-6);
+    [x * scale, 0.22, z * scale]
+}
 fn direction(yaw: f32, pitch: f32, speed: f64) -> Point {
     let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
     let (sp, cp) = f64::from(pitch).to_radians().sin_cos();
@@ -314,11 +320,25 @@ impl Body {
                     } else {
                         0.4
                     };
+                    let velocity = if item == Item::FishingRod {
+                        let position = |id| {
+                            targets
+                                .iter()
+                                .find(|t| t.id == id && t.world == self.world)
+                                .map(|t| t.pos)
+                        };
+                        match (position(owner), position(target)) {
+                            (Some(a), Some(b)) => rod_push(a, b),
+                            _ => [0., 0.22, 0.],
+                        }
+                    } else {
+                        [self.v[0] * strength / h, 0.35, self.v[2] * strength / h]
+                    };
                     out.push(Event::Hit {
                         owner,
                         target,
                         damage,
-                        velocity: [self.v[0] * strength / h, 0.35, self.v[2] * strength / h],
+                        velocity,
                     });
                 }
                 if item == Item::FishingRod {
@@ -568,24 +588,8 @@ impl Projectiles {
                     e.owner == owner.id && !e.dropped && e.stack.item == Item::FishingRod
                 }) {
                     let rod = self.active.swap_remove(i);
-                    let mut out = vec![rod.destroy()];
-                    if let Some(target) = rod.hooked
-                        && rod.world == owner.world
-                        && distance(owner.pos, rod.pos) < 32.
-                    {
-                        let mut velocity = std::array::from_fn(|i| {
-                            ((owner.pos[i] - rod.pos[i]) * 0.1).clamp(-1., 1.)
-                        });
-                        velocity[1] = (velocity[1] + 0.08 * distance(owner.pos, rod.pos).sqrt())
-                            .clamp(-1., 1.);
-                        out.push(Event::Hit {
-                            owner: owner.id,
-                            target,
-                            damage: 0.,
-                            velocity,
-                        });
-                    }
-                    return out;
+                    // PvP rods push on contact only. Reeling never moves a player.
+                    return vec![rod.destroy()];
                 }
                 direction(yaw, pitch, 1.5)
             }
@@ -917,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn rod_tether_uses_current_position_before_pull() {
+    fn rod_tether_expires_at_distance() {
         let mut p = Projectiles::default();
         let owner = player(1, 0.);
         let mut victim = player(2, 1.);
@@ -1178,17 +1182,29 @@ mod tests {
         assert!(p.active.is_empty());
     }
     #[test]
+    fn rod_points_away_even_after_crossing() {
+        for x in [-2., 0., 2.] {
+            for z in [-2., 0., 2.] {
+                let v = rod_push([x, 65., z], [0., 65., 0.]);
+                assert!(v[0] * x + v[2] * z <= 0.);
+                assert!(v[0].hypot(v[2]) <= 0.281);
+            }
+        }
+    }
+    #[test]
     fn rod_retracts_and_drops_survive_disconnect() {
         let mut p = Projectiles::default();
         let a = player(1, 0.);
         let rod = Stack::new(Item::FishingRod, 1);
         p.launch(&a, 0., 0., rod, 1.);
-        p.tick(&[a.clone(), player(2, 1.)], &Blocks::default());
-        assert!(
-            p.launch(&a, 0., 0., rod, 1.)
-                .iter()
-                .any(|e| matches!(e, Event::Hit { target: 2, .. }))
-        );
+        let hit = p.tick(&[a.clone(), player(2, 1.)], &Blocks::default());
+        assert!(hit.iter().any(
+            |e| matches!(e,Event::Hit{target:2,velocity,..} if velocity[2]>0.27 && velocity[2]<0.29)
+        ));
+        assert!(matches!(
+            p.launch(&a, 0., 0., rod, 1.).as_slice(),
+            [Event::Packet(_, (79, _))]
+        ));
         p.drop_item(&a, 0., 0., rod);
         p.remove_owner(1);
         assert_eq!(p.active.len(), 1);

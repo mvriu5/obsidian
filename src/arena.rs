@@ -820,7 +820,7 @@ fn add(
     }
     a.emit(ui::tab("Obsidian", "Java 26.4.1"));
     if rt.cfg.lobby() {
-        a.batch(ui::title("Astral Court", "Obsidian Practice"));
+        a.batch(ui::title("§d§lAstral Court", "§fObsidian §8• §bPractice"));
     }
     if rt.cfg.practice.enabled {
         a.chat("Practice · /obsidian queue classic · /obsidian duel <Name> · /obsidian kits");
@@ -832,7 +832,7 @@ fn add(
     a.emit(visuals::speed(a.id, false, false));
     practice_ui::refresh(&mut a, rt);
     arrive(&mut a, players);
-    println!("+ {}", a.name);
+    crate::console::log("JOIN", &format!("+ {}", a.name));
     players.push(a)
 }
 
@@ -878,7 +878,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
                 .map_err(|e| e.to_string())
                 .and_then(|_| backups::create(rt.ratings.as_ref()))
         ),
-        ["performance"] => println!("{}", m.report()),
+        ["performance"] => crate::console::log("PERF", &m.report()),
         ["plugins"] => println!("{:?}", rt.plugin_names()),
         ["version"] => println!("Obsidian {}", env!("CARGO_PKG_VERSION")),
         ["list"] => {
@@ -890,17 +890,20 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
                 )
             }
         }
-        ["stats"] => println!(
-            "players={} packets={} tps={:.2} mspt={:.3}",
-            players.len(),
-            PACKETS.load(Relaxed),
-            m.tps,
-            m.mspt
+        ["stats"] => crate::console::log(
+            "STATS",
+            &format!(
+                "players={} packets={} tps={:.2} mspt={:.3}",
+                players.len(),
+                PACKETS.load(Relaxed),
+                m.tps,
+                m.mspt
+            ),
         ),
         ["reload"] => {
             let result = control::reload(players, rt);
             match result {
-                Ok(()) => println!("Reloaded combat and plugins"),
+                Ok(()) => crate::console::log("READY", "Reloaded combat and plugins"),
                 Err(e) => eprintln!("Reload rejected: {e}"),
             }
         }
@@ -1011,9 +1014,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
                 a.broadcast(rest, vec![a.inventory.equipment(a.id)])
             }
         }
-        _ => println!(
-            "list | stats | reload | worlds | create NAME [void] | spawn WORLD X Y Z | save | template WORLD NAME | reset WORLD TEMPLATE | import/export WORLD RX RZ | ban/unban NAME | whitelist on/off/add/remove | version | performance | plugins | remove NAME | border WORLD RADIUS | move PLAYER WORLD | give PLAYER ITEM [COUNT] | enchant PLAYER TYPE LEVEL | sword PLAYER | kick PLAYER | stop"
-        ),
+        _ => crate::console::help(),
     }
 }
 
@@ -1163,7 +1164,7 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
             if let Err(e) = rt.save_leaving(&a) {
                 eprintln!("Player save failed for {}: {e}", a.name)
             }
-            println!("- {}", a.name);
+            crate::console::log("LEAVE", &format!("- {}", a.name));
             rt.blocks.cancel(a.id);
             rt.events.extend(rt.projectiles.remove_owner(a.id));
             let flags = rt.plugins.event(2, a.id, 0, 0);

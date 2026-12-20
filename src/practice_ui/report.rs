@@ -191,7 +191,7 @@ mod tests {
     fn report_shows_both_sides_and_preserves_mode() {
         let mut report = report();
         let s = report.overview();
-        assert_eq!(s.entries[4].0.custom_name(), Some("Dauer • 2:07"));
+        assert_eq!(s.entries[4].0.custom_name(), Some("§eDauer • 2:07"));
         assert!(s.entries[12].0.custom_name().unwrap().ends_with("75.0 %"));
         assert!(s.entries[41].0.custom_name().unwrap().ends_with("-12"));
         assert!(matches!(s.entries[2].1, Go(Page::Inspect(0))));

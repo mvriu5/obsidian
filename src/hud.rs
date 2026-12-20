@@ -190,7 +190,7 @@ fn update_board(a: &mut Player, lines: Vec<String>) {
     if lines.is_empty() {
         a.batch(ui::scoreboard("", &[]));
     } else {
-        let frames = ui::scoreboard("OBSIDIAN   •   PRACTICE", &lines);
+        let frames = ui::scoreboard("§d§lOBSIDIAN §8┃ §fPractice", &lines);
         if lines.len() == a.hud.board.len() {
             // Same objective and owners. Send only score entries that changed.
             for (index, packet) in frames.into_iter().filter(|p| p.0 == 113).enumerate() {
@@ -264,10 +264,17 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
             let elo = rt.ratings.as_ref().map_or(1000, |db| db.elo(&a.key(), kit));
             let ping = a.latency.min(i32::MAX as u64) as i32;
             let label = format!(
-                "{}  •  {}  •  {} {elo} Elo  •  {ping} ms",
+                "§f{}  §8┃  §d{}  §8•  §7{} §6{elo} Elo  §8•  {}{ping} ms",
                 a.name,
                 status(a, rt),
-                kit.name()
+                kit.name(),
+                if ping < 65 {
+                    "§a"
+                } else if ping < 125 {
+                    "§e"
+                } else {
+                    "§c"
+                }
             );
             (
                 elo,
@@ -335,8 +342,8 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         if lobby && !a.spectating {
             let games = rt.ratings.as_ref().map_or(0, |db| db.games(&a.key(), kit));
             for (index, text) in [
-                format!("{queue} warten  •  {playing} spielen"),
-                format!("Classic Top 3\n{ranking}"),
+                format!("§e{queue} §7warten  §8•  §b{playing} §7spielen"),
+                format!("§6§lClassic Top 3\n§f{ranking}"),
                 format!("{}  •  {elo} Elo\n{games} Ranked-Spiele", kit.name()),
             ]
             .into_iter()
@@ -347,7 +354,12 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
             }
             for (index, ([x, y, z], name, _)) in PORTALS.iter().copied().enumerate() {
                 if a.social.portals {
-                    label(a, index + 3, [x, y + 1.85, z], format!("◇  {name}  ◇"));
+                    label(
+                        a,
+                        index + 3,
+                        [x, y + 1.85, z],
+                        format!("§d◇  §f{name}  §d◇"),
+                    );
                     if a.social.particles && (a.pos[0] - x).hypot(a.pos[2] - z) < 24. {
                         a.emit(ui::particles([x, y + 0.65, z], ui::Effect::Portal));
                     }
@@ -366,11 +378,14 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         } else {
             "Obsidian"
         };
-        let header = format!("{caption}   •   {} sichtbar", visible.len());
+        let header = format!(
+            "\n§d§lO B S I D I A N  §8┃  §f{caption}\n§b{} §7sichtbar\n",
+            visible.len()
+        );
         if header != a.hud.header {
             a.emit(ui::tab(
                 &header,
-                "Profil   /obsidian profile   •   Freunde   /obsidian friends",
+                "\n§dProfil §f/obsidian profile  §8•  §bFreunde §f/obsidian friends\n",
             ));
             a.hud.header = header;
         }
@@ -429,7 +444,30 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         } else {
             vec![]
         };
-        update_board(a, lines);
+        let colored = lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, line)| {
+                if line.is_empty() {
+                    return line;
+                }
+                if let Some((key, value)) = line.split_once("   ") {
+                    let color = match key {
+                        "Ping" if a.latency > 120 => "§c",
+                        "Ping" => "§a",
+                        "Leben" => "§c",
+                        "Queue" => "§e",
+                        _ => "§b",
+                    };
+                    format!("§7{key}  {color}{value}")
+                } else if i == 0 {
+                    format!("§d◆ §f§l{line}")
+                } else {
+                    format!("§b{line}")
+                }
+            })
+            .collect();
+        update_board(a, colored);
     }
 }
 

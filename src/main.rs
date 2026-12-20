@@ -5,6 +5,7 @@ mod auth;
 mod blocks;
 mod chunk;
 mod commands;
+mod console;
 mod inventory;
 mod join;
 mod physics;
@@ -58,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     listener.set_nonblocking(true)?;
     let (tx, rx) = mpsc::sync_channel((n.max_players * 8).max(1024));
     ctrlc::set_handler(|| STOP.store(true, Relaxed))?;
+    let practice = cfg.practice.enabled;
     let game = thread::spawn(move || arena::run(rx, cfg, plugins));
     let console = tx.clone();
     thread::spawn(move || {
@@ -71,18 +73,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    println!(
-        "Obsidian {} | Java {VERSION} | {} | {} | help for commands",
-        env!("CARGO_PKG_VERSION"),
-        listener.local_addr()?,
-        if proxy.is_some() {
-            "Velocity modern v1"
-        } else if n.online_mode {
-            "online"
-        } else {
-            "offline"
-        }
-    );
+    if std::io::IsTerminal::is_terminal(&io::stdout()) {
+        console::banner(
+            practice,
+            n.max_players,
+            proxy.is_some(),
+            n.online_mode,
+            listener.local_addr()?,
+        );
+    } else {
+        println!(
+            "Obsidian {} | Java {VERSION} | {} | {} | help for commands",
+            env!("CARGO_PKG_VERSION"),
+            listener.local_addr()?,
+            if proxy.is_some() {
+                "Velocity modern v1"
+            } else if n.online_mode {
+                "online"
+            } else {
+                "offline"
+            }
+        );
+    }
     let active = Arc::new(());
     // The listener owns the map. Only live session guards keep entries active.
     let mut peers: Vec<(std::net::IpAddr, std::sync::Weak<()>)> = Vec::new();
@@ -142,7 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while Arc::strong_count(&active) > 1 && Instant::now() < until {
         thread::sleep(Duration::from_millis(10))
     }
-    println!("Obsidian stopped");
+    console::log("STOP", "Obsidian stopped");
     Ok(())
 }
 fn configuration_frames(threshold: Option<usize>) -> io::Result<Vec<u8>> {
@@ -154,6 +166,29 @@ fn configuration_frames(threshold: Option<usize>) -> io::Result<Vec<u8>> {
     Ok(frames)
 }
 
+fn status_response(n: &Network) -> serde_json::Value {
+    static ICON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let icon = ICON.get_or_init(|| {
+        format!(
+            "data:image/png;base64,{}",
+            data_encoding::BASE64.encode(include_bytes!("../server-icon.png"))
+        )
+    });
+    let description = match n.motd.as_str() {
+        "Obsidian Practice" | "Obsidian Practice Lab" | "Obsidian | Lokaler Kontotest" => {
+            let (mode, details) = match n.motd.as_str() {
+                "Obsidian Practice Lab" => ("LAB", "Lokale Tests  •  Matchanalyse"),
+                "Obsidian | Lokaler Kontotest" => ("ONLINE TEST", "Java-Konto  •  Lokaler Test"),
+                _ => ("PRACTICE", "14 Kits  •  Ranked  •  Duelle"),
+            };
+            serde_json::json!({"text":"◆ OBSIDIAN","bold":true,"color":"light_purple","extra":[
+{"text":format!("   ┃   {mode}"),"bold":false,"color":"white"},
+{"text":format!("\n{details}"),"bold":false,"color":"aqua"}]})
+        }
+        _ => serde_json::json!({"text":n.motd}),
+    };
+    serde_json::json!({"version":{"name":VERSION,"protocol":PROTOCOL},"players":{"max":n.max_players,"online":ONLINE.load(Relaxed)},"description":description,"favicon":icon,"enforcesSecureChat":false})
+}
 fn session(
     mut s: TcpStream,
     id: i32,
@@ -187,7 +222,7 @@ fn session(
                 return Err(invalid());
             }
             let mut b = vec![];
-            let status = serde_json::json!({"version":{"name":VERSION,"protocol":PROTOCOL},"players":{"max":n.max_players,"online":ONLINE.load(Relaxed)},"description":{"text":n.motd},"enforcesSecureChat":false});
+            let status = status_response(n);
             string(&mut b, &status.to_string());
             send(&mut s, (0, b))?;
             if let (1, p) = read(&mut s)?
@@ -375,6 +410,34 @@ fn prepare_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_has_icon_and_respects_custom_text() {
+        let mut n = Network {
+            motd: "Obsidian Practice".into(),
+            ..Default::default()
+        };
+        let status = status_response(&n);
+        assert!(
+            status["description"]["extra"][1]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with('\n')
+        );
+        let bytes = data_encoding::BASE64
+            .decode(
+                status["favicon"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("data:image/png;base64,")
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(&bytes[16..24], &[0, 0, 0, 64, 0, 0, 0, 64]);
+        assert!(status.to_string().len() < 32767);
+        n.motd = "Custom".into();
+        assert_eq!(status_response(&n)["description"]["text"], "Custom");
+    }
     #[test]
     fn shared_registry_frames_end_at_configuration_boundary() {
         for threshold in [None, Some(0), Some(256)] {

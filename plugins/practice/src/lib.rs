@@ -84,6 +84,7 @@ impl Kit {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Message(i32, String),
+    Countdown(i32, u8),
 
     Start {
         players: Vec<i32>,
@@ -323,6 +324,7 @@ impl Practice {
             ranked,
         });
         for (i, &id) in players.iter().enumerate() {
+            out.push(Action::Countdown(id, 3));
             let mode = if players.len() == 2 {
                 format!("gegen {}", self.names[&players[1 - i]])
             } else if teams {
@@ -566,6 +568,7 @@ impl Practice {
             if left < m.seconds {
                 m.seconds = left;
                 for &p in &m.alive {
+                    out.push(Action::Countdown(p, left as u8));
                     out.push(Message(
                         p,
                         if left == 0 {
@@ -669,6 +672,31 @@ mod tests {
     fn cmd(pr: &mut Practice, id: i32, line: &str) -> Vec<Action> {
         let players: Vec<_> = (1..=12).map(|p| (p, format!("P{p}"))).collect();
         pr.command(id, line, &players, 0)
+    }
+    #[test]
+    fn titles_match_the_fight_gate_once_per_second() {
+        let mut p = Practice::default();
+        cmd(&mut p, 1, "queue classic");
+        let start = cmd(&mut p, 2, "queue classic");
+        for id in [1, 2] {
+            assert!(start.contains(&Action::Countdown(id, 3)))
+        }
+        for t in 1..=61 {
+            let actions = p.tick(t);
+            for id in [1, 2] {
+                let count = actions
+                    .iter()
+                    .filter(|a| matches!(a,Action::Countdown(player,_) if *player==id))
+                    .count();
+                if t % 20 == 0 {
+                    assert_eq!(count, 1);
+                    assert!(actions.contains(&Action::Countdown(id, 3 - (t / 20) as u8)))
+                } else {
+                    assert_eq!(count, 0)
+                }
+                assert_eq!(p.fighting(id), t >= 60);
+            }
+        }
     }
     #[test]
     fn building_only_during_active_build_uhc() {

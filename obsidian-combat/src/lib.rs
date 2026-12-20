@@ -28,9 +28,9 @@ impl Default for Config {
             damage_scale: 1.0,
             critical_multiplier: 1.5,
             sharpness_per_level: 1.25,
-            horizontal: 0.4,
-            vertical: 0.4,
-            vertical_limit: 0.4,
+            horizontal: 0.34,
+            vertical: 0.34,
+            vertical_limit: 0.34,
             friction: 2.0,
             friction_horizontal: None,
             friction_vertical: None,
@@ -38,8 +38,8 @@ impl Default for Config {
             air_vertical: None,
             attacker_slowdown: 0.6,
             sprint_reset: true,
-            sprint_horizontal: 0.5,
-            sprint_vertical: 0.1,
+            sprint_horizontal: 0.20,
+            sprint_vertical: 0.02,
             hurt_resistance_ticks: 10,
         }
     }
@@ -56,7 +56,7 @@ pub fn profile(kit: &str, mut base: Config) -> Config {
         base.vertical = 0.30;
         base.vertical_limit = 0.30;
     } else if name.eq_ignore_ascii_case("nodebuff") && base.vertical == Config::default().vertical {
-        base.air_vertical.get_or_insert(0.36);
+        base.air_vertical.get_or_insert(0.30);
     }
     base
 }
@@ -237,8 +237,8 @@ mod tests {
         assert!(!tuned.sprint_reset);
         assert_eq!(tuned.air_vertical, Some(0.28));
         let pots = profile("nodebuff", Config::default());
-        assert_eq!(pots.for_target(true).vertical, 0.4);
-        assert_eq!(pots.for_target(false).vertical, 0.36);
+        assert_eq!(pots.for_target(true).vertical, 0.34);
+        assert_eq!(pots.for_target(false).vertical, 0.30);
     }
 
     #[test]
@@ -264,7 +264,7 @@ mod tests {
     fn angled_sprint_adds_facing_push() {
         let c = Config::default();
         let v = c.directed_knockback([0.; 3], [3., 4.], [0., 2.], true, 0);
-        for (got, expected) in v.into_iter().zip([0.24, 0.5, 0.82]) {
+        for (got, expected) in v.into_iter().zip([0.204, 0.36, 0.472]) {
             assert!((got - expected).abs() < 1e-9);
         }
     }
@@ -281,7 +281,7 @@ mod tests {
             .for_target(false)
             .knockback([1., 0.2, 0.], [1., 0.], false, 0);
         assert_eq!(v, [0.5, 0.25, 0.]);
-        assert_eq!(c.for_target(true).horizontal, 0.4);
+        assert_eq!(c.for_target(true).horizontal, 0.34);
     }
     #[test]
     fn tiers_and_fallback() {
@@ -309,7 +309,7 @@ mod tests {
     fn velocity_damped_then_capped() {
         let c = Config::default();
         let result = c.knockback([0.2, 0.6, -0.5], [4.0, 0.0], false, 0);
-        assert_eq!(result, [0.5, 0.4, -0.25]);
+        assert_eq!(result, [0.1 + 0.34, 0.34, -0.25]);
     }
 
     #[test]
@@ -317,7 +317,7 @@ mod tests {
         let c = Config::default();
         assert_eq!(
             c.knockback([0.0; 3], [0.0, -2.0], true, 1),
-            [0.0, 0.5, -1.4]
+            [0.0, 0.34 + 0.02, -(0.34 + 0.4)]
         );
         assert_eq!(c.knockback([0.0; 3], [0.0; 2], true, 1), [0.0; 3]);
     }
