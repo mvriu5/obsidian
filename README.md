@@ -24,11 +24,11 @@ On Windows, `Start.cmd` also works. It uses the matching prebuilt executable whe
 2. Walk around the flat starter world or connect a second player. You start empty-handed.
 3. Use `/obsidian help` in chat to see your commands. Type `obsidian stop` in the server console to save and shut down.
 
-## What's in 0.6
+## What's in 0.7
 
 - **Movement** — Ground and air acceleration, momentum when turning, collision checks and ping-aware recovery. A normal jump off a three-block ledge is safe.
 - **PvP** — Sprint resets, sword blocking, separate air knockback, directional hurt feedback and hit checks against recent target positions.
-- **Survival** — Single chests, furnaces, anvils, equipment, crafting, milk, recoverable arrows and mergeable drops.
+- **Survival** — Double chests, hopper automation, furnaces, anvils, equipment, crafting, milk, recoverable arrows and mergeable drops.
 - **Networking** — Relative movement, batched writes and parallel chunk preparation. Aiming for 20 ticks per second, the server queues player feedback before terrain each tick.
 
 ## Combat
@@ -92,7 +92,13 @@ Terrain edits and spawn points live in `worlds/obsidian.json`. Player profiles u
 
 Chest and furnace contents are stored separately in `worlds/containers.json`. Templates only capture blocks. Resetting a world or importing a region clears the affected containers. Back up the entire world directory first.
 
-Single chests support normal clicks, shift-clicks and hotbar swaps. Furnaces accept selected recipes and fuels. Anvils allow one user at a time and charge one level for a rename or supported repair. Double chests, hopper automation and the full vanilla recipe set are still open.
+Place two chests side by side to open a shared 54-slot inventory. Each half saves its own contents. A hopper moves one item per transfer direction every eight ticks and picks up loose items. Place it against the side of another container to feed it horizontally. An adjacent redstone block pauses the hopper. General redstone circuits are still outside this simulation.
+
+## Crafting and smelting
+
+Obsidian looks for a local Java 26.4.1 client JAR at startup. Set `OBSIDIAN_JAVA_JAR` to an explicit path, place your copy at `data/26.4.1.jar`, or use the standard launcher installation. The JAR stays local. The startup log shows which recipes loaded. Without it, a smaller built-in selection remains available.
+
+The 26.4.1 data provides **848 shaped recipes, 375 shapeless recipes and 73 furnace recipes**. Try mirrored layouts, different plank types or a cake recipe that returns the empty buckets. The item registry includes all 1,686 protocol IDs. Individual item effects, block placement, special crafting, other workstations and the client recipe book still have gaps. Anvils support renaming and selected repairs for one level.
 
 Anvil region import and export cover a subset of block states above the protected base layer. Work on copies. Unsupported materials can become stone. Entity data and full block properties do not round-trip.
 
@@ -120,6 +126,7 @@ node tools/check.mjs target/debug/obsidian
 node tools/persistence-test.mjs target/debug/obsidian
 node tools/terrain-test.mjs target/debug/obsidian
 node tools/container-test.mjs target/debug/obsidian
+node tools/automation-test.mjs target/debug/obsidian
 node tools/online-test.mjs target/debug/obsidian
 node tools/plugin-test.mjs target/debug/obsidian
 node tools/velocity-test.mjs target/debug/obsidian

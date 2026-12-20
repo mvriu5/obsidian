@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {createServer} from 'node:net';
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
-const exe=resolve(process.argv[2]??'obsidian-0.6.exe');
+const exe=resolve(process.argv[2]??'obsidian-0.7.exe');
 async function check(mode,compression){
  const reserve=createServer();reserve.listen(0,'127.0.0.1');await once(reserve,'listening');
  const port=reserve.address().port;reserve.close();await once(reserve,'close');

@@ -542,6 +542,32 @@ impl Projectiles {
     pub fn drop_item(&mut self, owner: &Target, yaw: f32, pitch: f32, stack: Stack) -> Vec<Event> {
         self.create(owner, stack, offset(direction(yaw, pitch, 0.3), 0.1), true)
     }
+    /// Run before player pickup offers and merges. Only dropped item entities
+    /// are candidates. A rejected or partial insert leaves the remainder live.
+    pub fn gather_drops(
+        &mut self,
+        mut accept: impl FnMut(&str, [i32; 3], Stack) -> u8,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.active.retain_mut(|body| {
+            if !body.dropped {
+                return true;
+            }
+            let count = accept(&body.world, cell(body.pos), body.stack);
+            if count == 0 || count > body.stack.count {
+                return true;
+            }
+            body.stack.count -= count;
+            if body.stack.is_empty() {
+                events.push(body.destroy());
+                false
+            } else {
+                events.push(body.packet(body.stack_packet()));
+                true
+            }
+        });
+        events
+    }
     pub fn collect(&mut self, id: i32, player: i32, accepted: u8) -> Vec<Event> {
         let Some(i) = self.active.iter().position(|e| {
             e.id == id
@@ -825,6 +851,28 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::Splash { target: 2, .. }))
         );
+    }
+
+    #[test]
+    fn hopper_collection_precedes_pickup_offers_and_ignores_projectiles() {
+        let mut p = Projectiles::default();
+        let a = player(1, 0.);
+        p.drop_item(&a, 0., 0., Stack::new(Item::Bread, 7));
+        p.launch(&a, 0., 0., Stack::new(Item::Snowball, 1), 1.);
+        let updates = p.gather_drops(|world, cell, stack| {
+            assert_eq!(world, "main");
+            assert_eq!(cell, [0, 65, 0]);
+            assert_eq!(stack.item, Item::Bread);
+            3
+        });
+        assert!(matches!(updates.as_slice(), [Event::Packet(_, (102, _))]));
+        assert_eq!(p.active[0].stack.count, 4);
+        assert!(p.gather_drops(|_, _, _| 5).is_empty());
+        assert_eq!(p.active[0].stack.count, 4);
+        let updates = p.gather_drops(|_, _, s| s.count);
+        assert!(matches!(updates.as_slice(), [Event::Packet(_, (79, _))]));
+        assert_eq!(p.active.len(), 1);
+        assert_eq!(p.active[0].stack.item, Item::Snowball);
     }
 
     #[test]

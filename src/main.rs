@@ -11,6 +11,8 @@ mod physics;
 mod players;
 mod plugins;
 mod projectiles;
+mod recipe_data;
+mod recipes;
 mod registry;
 mod settings;
 mod stack;
@@ -48,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    println!("{}", recipes::summary());
     let listener = TcpListener::bind((n.bind, cfg.port))?;
     listener.set_nonblocking(true)?;
     let (tx, rx) = mpsc::sync_channel(1024);

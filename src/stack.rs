@@ -1,26 +1,47 @@
-//! Java 26.4.1 item registry. One definition drives decoding names, IDs,
-//! stack capacities and tool durability.
+//! Java Edition 26.4.1 item registry. Every wire ID resolves to a single
+//! canonical item. Named variants retain game logic for supported items.
 use crate::wire::var;
+use std::{collections::HashMap, sync::LazyLock};
+
+#[path = "item_registry.rs"]
+mod item_registry;
+use item_registry::ITEMS;
+
+static BY_NAME: LazyLock<HashMap<&'static str, i32>> = LazyLock::new(|| {
+    ITEMS
+        .iter()
+        .enumerate()
+        .map(|(id, entry)| (entry.0, id as i32))
+        .collect()
+});
 
 macro_rules! catalog {
-    ($($kind:ident => ($id:literal, $key:literal, $limit:literal, $life:literal)),* $(,)?) => {
+    ($($kind:ident => $id:literal),* $(,)?) => {
         #[derive(Debug,Clone,Copy,PartialEq,Eq,Default,Hash)]
-        pub enum Item { #[default] Air, $($kind,)* SplashHealing, SplashPoison, SplashSpeed }
+        pub enum Item {
+            #[default] Air,
+            $( $kind, )*
+            SplashHealing, SplashPoison, SplashSpeed,
+            Registered(u16),
+        }
+
         impl Item {
-            const fn properties(self)->(i32,&'static str,u8,u16){
-                match self {
-                    Self::Air => (0,"air",0,0),
-                    $( Self::$kind => ($id, $key, $limit, $life), )*
-                    Self::SplashHealing|Self::SplashPoison|Self::SplashSpeed => (1467,"splash_potion",1,0),
+            pub const fn from_id(id: i32) -> Option<Self> {
+                match id {
+                    0 => Some(Self::Air),
+                    $( $id => Some(Self::$kind), )*
+                    n if n > 0 && (n as usize) < ITEMS.len() => Some(Self::Registered(n as u16)),
+                    _ => None,
                 }
             }
-            pub fn from_name(name:&str)->Option<Self>{
-                match name.strip_prefix("minecraft:").unwrap_or(name){
-                    $( $key => Some(Self::$kind), )*
-                    "splash_healing"|"healing" => Some(Self::SplashHealing),
-                    "splash_poison"|"poison" => Some(Self::SplashPoison),
-                    "splash_speed"|"speed" => Some(Self::SplashSpeed),
-                    _=>None,
+
+            pub const fn id(self) -> i32 {
+                match self {
+                    Self::Air => 0,
+                    $( Self::$kind => $id, )*
+                    Self::SplashHealing | Self::SplashPoison | Self::SplashSpeed => 1467,
+                    Self::Registered(n) if (n as usize) < ITEMS.len() => n as i32,
+                    Self::Registered(_) => 0,
                 }
             }
         }
@@ -28,228 +49,237 @@ macro_rules! catalog {
 }
 
 catalog! {
-    Ice => (423,"ice",64,0),
-    PackedIce => (614,"packed_ice",64,0),
-    BlueIce => (808,"blue_ice",64,0),
-    SoulSand => (450,"soul_sand",64,0),
-    OakFence => (433,"oak_fence",64,0),
-    OakDoor => (912,"oak_door",64,0),
-    OakTrapdoor => (934,"oak_trapdoor",64,0),
-    StoneSlab => (367,"stone_slab",64,0),
-    CobblestoneSlab => (372,"cobblestone_slab",64,0),
-    CobblestoneStairs => (421,"cobblestone_stairs",64,0),
-    IronBars => (480,"iron_bars",64,0),
-    GlassPane => (498,"glass_pane",64,0),
-    EnchantingTable => (524,"enchanting_table",64,0),
-    EnderChest => (530,"ender_chest",64,0),
-    RedstoneTorch => (848,"redstone_torch",64,0),
-    Hopper => (857,"hopper",64,0),
-    Lever => (862,"lever",64,0),
-    Compass => (1175,"compass",64,0),
-    Clock => (1211,"clock",64,0),
-    Gunpowder => (1087,"gunpowder",64,0),
-    Stone => (1, "stone", 64, 0),
-    Granite => (2, "granite", 64, 0),
-    PolishedGranite => (3, "polished_granite", 64, 0),
-    Diorite => (4, "diorite", 64, 0),
-    PolishedDiorite => (5, "polished_diorite", 64, 0),
-    Andesite => (6, "andesite", 64, 0),
-    PolishedAndesite => (7, "polished_andesite", 64, 0),
-    GrassBlock => (66, "grass_block", 64, 0),
-    Dirt => (67, "dirt", 64, 0),
-    Cobblestone => (74, "cobblestone", 64, 0),
-    OakPlanks => (75, "oak_planks", 64, 0),
-    Sand => (100, "sand", 64, 0),
-    Gravel => (104, "gravel", 64, 0),
-    CoalOre => (105, "coal_ore", 64, 0),
-    IronOre => (107, "iron_ore", 64, 0),
-    CopperOre => (109, "copper_ore", 64, 0),
-    GoldOre => (111, "gold_ore", 64, 0),
-    DiamondOre => (119, "diamond_ore", 64, 0),
-    CoalBlock => (124, "coal_block", 64, 0),
-    AmethystBlock => (129, "amethyst_block", 64, 0),
-    IronBlock => (131, "iron_block", 64, 0),
-    CopperBlock => (132, "copper_block", 64, 0),
-    GoldBlock => (140, "gold_block", 64, 0),
-    DiamondBlock => (141, "diamond_block", 64, 0),
-    NetheriteBlock => (142, "netherite_block", 64, 0),
-    OakLog => (175, "oak_log", 64, 0),
-    OakWood => (215, "oak_wood", 64, 0),
-    OakLeaves => (227, "oak_leaves", 64, 0),
-    Glass => (243, "glass", 64, 0),
-    LapisBlock => (245, "lapis_block", 64, 0),
-    Sandstone => (246, "sandstone", 64, 0),
-    Cobweb => (249, "cobweb", 64, 0),
-    WhiteWool => (262, "white_wool", 64, 0),
-    BrownMushroom => (329, "brown_mushroom", 64, 0),
-    RedMushroom => (330, "red_mushroom", 64, 0),
-    SugarCane => (339, "sugar_cane", 64, 0),
-    OakSlab => (353, "oak_slab", 64, 0),
-    Bricks => (388, "bricks", 64, 0),
-    MossyCobblestone => (405, "mossy_cobblestone", 64, 0),
-    Obsidian => (406, "obsidian", 64, 0),
-    Torch => (407, "torch", 64, 0),
-    Chest => (416, "chest", 64, 0),
-    CraftingTable => (417, "crafting_table", 64, 0),
-    Furnace => (419, "furnace", 64, 0),
-    Ladder => (420, "ladder", 64, 0),
-    Snow => (422, "snow", 64, 0),
-    SnowBlock => (424, "snow_block", 64, 0),
-    Cactus => (429, "cactus", 64, 0),
-    Clay => (431, "clay", 64, 0),
-    Pumpkin => (446, "pumpkin", 64, 0),
-    CarvedPumpkin => (447, "carved_pumpkin", 64, 0),
-    JackOLantern => (448, "jack_o_lantern", 64, 0),
-    Glowstone => (457, "glowstone", 64, 0),
-    StoneBricks => (465, "stone_bricks", 64, 0),
-    Melon => (499, "melon", 64, 0),
-    Vine => (500, "vine", 64, 0),
-    NetherBricks => (514, "nether_bricks", 64, 0),
-    EndStone => (526, "end_stone", 64, 0),
-    EndStoneBricks => (527, "end_stone_bricks", 64, 0),
-    EmeraldBlock => (531, "emerald_block", 64, 0),
-    OakStairs => (532, "oak_stairs", 64, 0),
-    Anvil => (570, "anvil", 64, 0),
-    QuartzBlock => (574, "quartz_block", 64, 0),
-    HayBlock => (596, "hay_block", 64, 0),
-    MagmaBlock => (672, "magma_block", 64, 0),
-    Redstone => (847, "redstone", 64, 0),
-    RedstoneBlock => (849, "redstone_block", 64, 0),
-    SlimeBlock => (854, "slime_block", 64, 0),
-    Tnt => (876, "tnt", 64, 0),
-    StoneButton => (879, "stone_button", 64, 0),
-    OakButton => (881, "oak_button", 64, 0),
-    StonePressurePlate => (894, "stone_pressure_plate", 64, 0),
-    OakPressurePlate => (898, "oak_pressure_plate", 64, 0),
-    IronTrapdoor => (933, "iron_trapdoor", 64, 0),
-    Rail => (970, "rail", 64, 0),
-    FlintAndSteel => (1028, "flint_and_steel", 1, 64),
-    Bowl => (1029, "bowl", 64, 0),
-    Apple => (1030, "apple", 64, 0),
-    Bow => (1031, "bow", 1, 384),
-    Arrow => (1032, "arrow", 64, 0),
-    Coal => (1033, "coal", 64, 0),
-    Charcoal => (1034, "charcoal", 64, 0),
-    Diamond => (1035, "diamond", 64, 0),
-    Emerald => (1036, "emerald", 64, 0),
-    LapisLazuli => (1037, "lapis_lazuli", 64, 0),
-    Quartz => (1038, "quartz", 64, 0),
-    AmethystShard => (1039, "amethyst_shard", 64, 0),
-    IronIngot => (1041, "iron_ingot", 64, 0),
-    CopperIngot => (1043, "copper_ingot", 64, 0),
-    GoldIngot => (1045, "gold_ingot", 64, 0),
-    NetheriteIngot => (1046, "netherite_ingot", 64, 0),
-    WoodenSword => (1048, "wooden_sword", 1, 59),
-    WoodenShovel => (1049, "wooden_shovel", 1, 59),
-    WoodenPickaxe => (1050, "wooden_pickaxe", 1, 59),
-    WoodenAxe => (1051, "wooden_axe", 1, 59),
-    WoodenHoe => (1052, "wooden_hoe", 1, 59),
-    CopperSword => (1053, "copper_sword", 1, 190),
-    CopperShovel => (1054, "copper_shovel", 1, 190),
-    CopperPickaxe => (1055, "copper_pickaxe", 1, 190),
-    CopperAxe => (1056, "copper_axe", 1, 190),
-    CopperHoe => (1057, "copper_hoe", 1, 190),
-    StoneSword => (1058, "stone_sword", 1, 131),
-    StoneShovel => (1059, "stone_shovel", 1, 131),
-    StonePickaxe => (1060, "stone_pickaxe", 1, 131),
-    StoneAxe => (1061, "stone_axe", 1, 131),
-    StoneHoe => (1062, "stone_hoe", 1, 131),
-    GoldenSword => (1063, "golden_sword", 1, 32),
-    GoldenShovel => (1064, "golden_shovel", 1, 32),
-    GoldenPickaxe => (1065, "golden_pickaxe", 1, 32),
-    GoldenAxe => (1066, "golden_axe", 1, 32),
-    GoldenHoe => (1067, "golden_hoe", 1, 32),
-    IronSword => (1068, "iron_sword", 1, 250),
-    IronShovel => (1069, "iron_shovel", 1, 250),
-    IronPickaxe => (1070, "iron_pickaxe", 1, 250),
-    IronAxe => (1071, "iron_axe", 1, 250),
-    IronHoe => (1072, "iron_hoe", 1, 250),
-    DiamondSword => (1073, "diamond_sword", 1, 1561),
-    DiamondShovel => (1074, "diamond_shovel", 1, 1561),
-    DiamondPickaxe => (1075, "diamond_pickaxe", 1, 1561),
-    DiamondAxe => (1076, "diamond_axe", 1, 1561),
-    DiamondHoe => (1077, "diamond_hoe", 1, 1561),
-    NetheriteSword => (1078, "netherite_sword", 1, 2031),
-    NetheriteShovel => (1079, "netherite_shovel", 1, 2031),
-    NetheritePickaxe => (1080, "netherite_pickaxe", 1, 2031),
-    NetheriteAxe => (1081, "netherite_axe", 1, 2031),
-    NetheriteHoe => (1082, "netherite_hoe", 1, 2031),
-    Stick => (1083, "stick", 64, 0),
-    MushroomStew => (1084, "mushroom_stew", 1, 0),
-    String => (1085, "string", 64, 0),
-    Feather => (1086, "feather", 64, 0),
-    WheatSeeds => (1088, "wheat_seeds", 64, 0),
-    Wheat => (1089, "wheat", 64, 0),
-    Bread => (1090, "bread", 64, 0),
-    LeatherHelmet => (1091, "leather_helmet", 1, 55),
-    LeatherChestplate => (1092, "leather_chestplate", 1, 80),
-    LeatherLeggings => (1093, "leather_leggings", 1, 75),
-    LeatherBoots => (1094, "leather_boots", 1, 65),
-    CopperHelmet => (1095, "copper_helmet", 1, 121),
-    CopperChestplate => (1096, "copper_chestplate", 1, 176),
-    CopperLeggings => (1097, "copper_leggings", 1, 165),
-    CopperBoots => (1098, "copper_boots", 1, 143),
-    ChainmailHelmet => (1099, "chainmail_helmet", 1, 165),
-    ChainmailChestplate => (1100, "chainmail_chestplate", 1, 240),
-    ChainmailLeggings => (1101, "chainmail_leggings", 1, 225),
-    ChainmailBoots => (1102, "chainmail_boots", 1, 195),
-    IronHelmet => (1103, "iron_helmet", 1, 165),
-    IronChestplate => (1104, "iron_chestplate", 1, 240),
-    IronLeggings => (1105, "iron_leggings", 1, 225),
-    IronBoots => (1106, "iron_boots", 1, 195),
-    DiamondHelmet => (1107, "diamond_helmet", 1, 363),
-    DiamondChestplate => (1108, "diamond_chestplate", 1, 528),
-    DiamondLeggings => (1109, "diamond_leggings", 1, 495),
-    DiamondBoots => (1110, "diamond_boots", 1, 429),
-    GoldenHelmet => (1111, "golden_helmet", 1, 77),
-    GoldenChestplate => (1112, "golden_chestplate", 1, 112),
-    GoldenLeggings => (1113, "golden_leggings", 1, 105),
-    GoldenBoots => (1114, "golden_boots", 1, 91),
-    NetheriteHelmet => (1115, "netherite_helmet", 1, 407),
-    NetheriteChestplate => (1116, "netherite_chestplate", 1, 592),
-    NetheriteLeggings => (1117, "netherite_leggings", 1, 555),
-    NetheriteBoots => (1118, "netherite_boots", 1, 481),
-    Flint => (1119, "flint", 64, 0),
-    CookedPorkchop => (1121, "cooked_porkchop", 64, 0),
-    GoldenApple => (1123, "golden_apple", 64, 0),
-    MilkBucket => (1158,"milk_bucket",1,0),
-    Bucket => (1151, "bucket", 16, 0),
-    WaterBucket => (1152, "water_bucket", 1, 0),
-    LavaBucket => (1153, "lava_bucket", 1, 0),
-    Snowball => (1155, "snowball", 16, 0),
-    Leather => (1157, "leather", 64, 0),
-    Brick => (1166, "brick", 64, 0),
-    ClayBall => (1167, "clay_ball", 64, 0),
-    Paper => (1169, "paper", 64, 0),
-    Book => (1170, "book", 64, 0),
-    SlimeBall => (1171, "slime_ball", 64, 0),
-    Egg => (1172, "egg", 16, 0),
-    FishingRod => (1210, "fishing_rod", 1, 64),
-    GlowstoneDust => (1213, "glowstone_dust", 64, 0),
-    BoneMeal => (1239, "bone_meal", 64, 0),
-    Bone => (1240, "bone", 64, 0),
-    Sugar => (1241, "sugar", 64, 0),
-    Shears => (1279, "shears", 1, 238),
-    MelonSlice => (1280, "melon_slice", 64, 0),
-    PumpkinSeeds => (1282, "pumpkin_seeds", 64, 0),
-    MelonSeeds => (1283, "melon_seeds", 64, 0),
-    CookedBeef => (1285, "cooked_beef", 64, 0),
-    EnderPearl => (1289, "ender_pearl", 16, 0),
-    BlazeRod => (1290, "blaze_rod", 64, 0),
-    GoldNugget => (1292, "gold_nugget", 64, 0),
-    GlassBottle => (1294, "glass_bottle", 64, 0),
-    BlazePowder => (1298, "blaze_powder", 64, 0),
-    MagmaCream => (1299, "magma_cream", 64, 0),
-    EnderEye => (1302, "ender_eye", 64, 0),
-    Carrot => (1403, "carrot", 64, 0),
-    GoldenCarrot => (1408, "golden_carrot", 64, 0),
-    NetherBrick => (1421, "nether_brick", 64, 0),
-    Shield => (1471, "shield", 1, 336),
-    IronNugget => (1481, "iron_nugget", 64, 0),
-    CopperNugget => (1482, "copper_nugget", 64, 0),
+    Stone => 1,
+    Granite => 2,
+    PolishedGranite => 3,
+    Diorite => 4,
+    PolishedDiorite => 5,
+    Andesite => 6,
+    PolishedAndesite => 7,
+    GrassBlock => 66,
+    Dirt => 67,
+    Cobblestone => 74,
+    OakPlanks => 75,
+    Sand => 100,
+    Gravel => 104,
+    CoalOre => 105,
+    IronOre => 107,
+    CopperOre => 109,
+    GoldOre => 111,
+    DiamondOre => 119,
+    CoalBlock => 124,
+    AmethystBlock => 129,
+    IronBlock => 131,
+    CopperBlock => 132,
+    GoldBlock => 140,
+    DiamondBlock => 141,
+    NetheriteBlock => 142,
+    OakLog => 175,
+    OakWood => 215,
+    OakLeaves => 227,
+    Glass => 243,
+    LapisBlock => 245,
+    Sandstone => 246,
+    Cobweb => 249,
+    WhiteWool => 262,
+    BrownMushroom => 329,
+    RedMushroom => 330,
+    SugarCane => 339,
+    OakSlab => 353,
+    StoneSlab => 367,
+    CobblestoneSlab => 372,
+    Bricks => 388,
+    MossyCobblestone => 405,
+    Obsidian => 406,
+    Torch => 407,
+    Chest => 416,
+    CraftingTable => 417,
+    Furnace => 419,
+    Ladder => 420,
+    CobblestoneStairs => 421,
+    Snow => 422,
+    Ice => 423,
+    SnowBlock => 424,
+    Cactus => 429,
+    Clay => 431,
+    OakFence => 433,
+    Pumpkin => 446,
+    CarvedPumpkin => 447,
+    JackOLantern => 448,
+    SoulSand => 450,
+    Glowstone => 457,
+    StoneBricks => 465,
+    IronBars => 480,
+    GlassPane => 498,
+    Melon => 499,
+    Vine => 500,
+    NetherBricks => 514,
+    EnchantingTable => 524,
+    EndStone => 526,
+    EndStoneBricks => 527,
+    EnderChest => 530,
+    EmeraldBlock => 531,
+    OakStairs => 532,
+    Anvil => 570,
+    QuartzBlock => 574,
+    HayBlock => 596,
+    PackedIce => 614,
+    MagmaBlock => 672,
+    BlueIce => 808,
+    Redstone => 847,
+    RedstoneTorch => 848,
+    RedstoneBlock => 849,
+    SlimeBlock => 854,
+    Hopper => 857,
+    Lever => 862,
+    Tnt => 876,
+    StoneButton => 879,
+    OakButton => 881,
+    StonePressurePlate => 894,
+    OakPressurePlate => 898,
+    OakDoor => 912,
+    IronTrapdoor => 933,
+    OakTrapdoor => 934,
+    Rail => 970,
+    FlintAndSteel => 1028,
+    Bowl => 1029,
+    Apple => 1030,
+    Bow => 1031,
+    Arrow => 1032,
+    Coal => 1033,
+    Charcoal => 1034,
+    Diamond => 1035,
+    Emerald => 1036,
+    LapisLazuli => 1037,
+    Quartz => 1038,
+    AmethystShard => 1039,
+    IronIngot => 1041,
+    CopperIngot => 1043,
+    GoldIngot => 1045,
+    NetheriteIngot => 1046,
+    WoodenSword => 1048,
+    WoodenShovel => 1049,
+    WoodenPickaxe => 1050,
+    WoodenAxe => 1051,
+    WoodenHoe => 1052,
+    CopperSword => 1053,
+    CopperShovel => 1054,
+    CopperPickaxe => 1055,
+    CopperAxe => 1056,
+    CopperHoe => 1057,
+    StoneSword => 1058,
+    StoneShovel => 1059,
+    StonePickaxe => 1060,
+    StoneAxe => 1061,
+    StoneHoe => 1062,
+    GoldenSword => 1063,
+    GoldenShovel => 1064,
+    GoldenPickaxe => 1065,
+    GoldenAxe => 1066,
+    GoldenHoe => 1067,
+    IronSword => 1068,
+    IronShovel => 1069,
+    IronPickaxe => 1070,
+    IronAxe => 1071,
+    IronHoe => 1072,
+    DiamondSword => 1073,
+    DiamondShovel => 1074,
+    DiamondPickaxe => 1075,
+    DiamondAxe => 1076,
+    DiamondHoe => 1077,
+    NetheriteSword => 1078,
+    NetheriteShovel => 1079,
+    NetheritePickaxe => 1080,
+    NetheriteAxe => 1081,
+    NetheriteHoe => 1082,
+    Stick => 1083,
+    MushroomStew => 1084,
+    String => 1085,
+    Feather => 1086,
+    Gunpowder => 1087,
+    WheatSeeds => 1088,
+    Wheat => 1089,
+    Bread => 1090,
+    LeatherHelmet => 1091,
+    LeatherChestplate => 1092,
+    LeatherLeggings => 1093,
+    LeatherBoots => 1094,
+    CopperHelmet => 1095,
+    CopperChestplate => 1096,
+    CopperLeggings => 1097,
+    CopperBoots => 1098,
+    ChainmailHelmet => 1099,
+    ChainmailChestplate => 1100,
+    ChainmailLeggings => 1101,
+    ChainmailBoots => 1102,
+    IronHelmet => 1103,
+    IronChestplate => 1104,
+    IronLeggings => 1105,
+    IronBoots => 1106,
+    DiamondHelmet => 1107,
+    DiamondChestplate => 1108,
+    DiamondLeggings => 1109,
+    DiamondBoots => 1110,
+    GoldenHelmet => 1111,
+    GoldenChestplate => 1112,
+    GoldenLeggings => 1113,
+    GoldenBoots => 1114,
+    NetheriteHelmet => 1115,
+    NetheriteChestplate => 1116,
+    NetheriteLeggings => 1117,
+    NetheriteBoots => 1118,
+    Flint => 1119,
+    CookedPorkchop => 1121,
+    GoldenApple => 1123,
+    Bucket => 1151,
+    WaterBucket => 1152,
+    LavaBucket => 1153,
+    Snowball => 1155,
+    Leather => 1157,
+    MilkBucket => 1158,
+    Brick => 1166,
+    ClayBall => 1167,
+    Paper => 1169,
+    Book => 1170,
+    SlimeBall => 1171,
+    Egg => 1172,
+    Compass => 1175,
+    FishingRod => 1210,
+    Clock => 1211,
+    GlowstoneDust => 1213,
+    BoneMeal => 1239,
+    Bone => 1240,
+    Sugar => 1241,
+    Shears => 1279,
+    MelonSlice => 1280,
+    PumpkinSeeds => 1282,
+    MelonSeeds => 1283,
+    CookedBeef => 1285,
+    EnderPearl => 1289,
+    BlazeRod => 1290,
+    GoldNugget => 1292,
+    GlassBottle => 1294,
+    BlazePowder => 1298,
+    MagmaCream => 1299,
+    EnderEye => 1302,
+    Carrot => 1403,
+    GoldenCarrot => 1408,
+    NetherBrick => 1421,
+    Shield => 1471,
+    IronNugget => 1481,
+    CopperNugget => 1482,
 }
 
 impl Item {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "splash_healing" | "healing" => Some(Self::SplashHealing),
+            "splash_poison" | "poison" => Some(Self::SplashPoison),
+            "splash_speed" | "speed" => Some(Self::SplashSpeed),
+            key => Self::from_id(*BY_NAME.get(key)?),
+        }
+    }
+
     pub fn is_sword(self) -> bool {
         self.name().ends_with("_sword")
     }
@@ -257,7 +287,7 @@ impl Item {
         self.name().ends_with("_pickaxe")
     }
     pub fn is_placeable(self) -> bool {
-        matches!(self.id(), 1..=999)
+        ITEMS[self.id() as usize].3
             || matches!(
                 self,
                 Self::WaterBucket | Self::LavaBucket | Self::FlintAndSteel
@@ -304,17 +334,19 @@ impl Item {
             _ => [3, 8, 6, 3],
         })[slot - 5]
     }
-    pub const fn id(self) -> i32 {
-        self.properties().0
-    }
     pub const fn name(self) -> &'static str {
-        self.properties().1
+        ITEMS[self.id() as usize].0
     }
     pub const fn max_stack(self) -> u8 {
-        self.properties().2
+        // Air is an empty slot, never a storable stack.
+        if self.id() == 0 {
+            0
+        } else {
+            ITEMS[self.id() as usize].1
+        }
     }
     pub const fn durability(self) -> u16 {
-        self.properties().3
+        ITEMS[self.id() as usize].2
     }
 
     const fn potion(self) -> Option<u8> {
@@ -341,6 +373,7 @@ pub struct Stack {
     pub power: u8,
     pub punch: u8,
     pub unbreaking: u8,
+    pub(crate) stew: Option<(u8, u16)>,
     pub(crate) label: Option<[u8; 48]>,
 }
 
@@ -367,6 +400,8 @@ pub(crate) struct SavedStack {
     punch: u8,
     #[serde(default)]
     unbreaking: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stew: Option<(String, u16)>,
     name: Option<String>,
 }
 
@@ -396,6 +431,12 @@ impl SavedStack {
             power: stack.power,
             punch: stack.punch,
             unbreaking: stack.unbreaking,
+            stew: stack.stew.and_then(|(id, duration)| {
+                STEW_EFFECTS
+                    .iter()
+                    .find(|(_, value)| *value == id)
+                    .map(|(name, _)| ((*name).into(), duration))
+            }),
             name: stack.custom_name().map(str::to_owned),
         };
         // Avoid silently discarding unusual in-memory component data.
@@ -430,6 +471,11 @@ impl SavedStack {
             protection: self.protection,
             ..Stack::new(item, self.count)
         };
+        if let Some((effect, duration)) = &self.stew
+            && !stack.set_stew(effect, *duration)
+        {
+            return Err("invalid stew effect".into());
+        }
         for (kind, level) in [
             ("efficiency", self.efficiency),
             ("feather_falling", self.feather_falling),
@@ -452,8 +498,40 @@ impl SavedStack {
     }
 }
 
+const STEW_EFFECTS: &[(&str, u8)] = &[
+    ("jump_boost", 7),
+    ("nausea", 8),
+    ("regeneration", 9),
+    ("fire_resistance", 11),
+    ("blindness", 14),
+    ("night_vision", 15),
+    ("weakness", 17),
+    ("poison", 18),
+    ("wither", 19),
+    ("saturation", 22),
+];
+
 impl Stack {
+    pub fn set_stew(&mut self, effect: &str, duration: u16) -> bool {
+        if self.item.id() != 1518 || duration == 0 {
+            return false;
+        }
+        let key = effect.strip_prefix("minecraft:").unwrap_or(effect);
+        let Some(&(_, id)) = STEW_EFFECTS.iter().find(|(name, _)| *name == key) else {
+            return false;
+        };
+        self.stew = Some((id, duration));
+        true
+    }
+
     pub const fn new(item: Item, count: u8) -> Self {
+        let item = match item {
+            Item::Registered(id) => match Item::from_id(id as i32) {
+                Some(canonical) => canonical,
+                None => Item::Air,
+            },
+            other => other,
+        };
         let limit = item.max_stack();
         let count = if count > limit { limit } else { count };
         Self {
@@ -469,6 +547,7 @@ impl Stack {
             power: 0,
             punch: 0,
             unbreaking: 0,
+            stew: None,
             label: None,
         }
     }
@@ -490,7 +569,7 @@ impl Stack {
             .ok()
     }
     pub const fn is_empty(self) -> bool {
-        self.count == 0 || matches!(self.item, Item::Air)
+        self.count == 0 || self.item.id() == 0
     }
 
     pub fn enchant(&mut self, kind: &str, level: u8) -> bool {
@@ -604,6 +683,7 @@ impl Stack {
             levels != 0,
             block,
             potion.is_some(),
+            self.stew.is_some(),
             self.label.is_some(),
         ];
         out.extend([additions.into_iter().filter(|b| *b).count() as u8, 0]);
@@ -656,12 +736,76 @@ impl Stack {
             // Present potion holder, no custom color, effects or name.
             out.extend([54, 1, id, 0, 0, 0]);
         }
+        if let Some((id, duration)) = self.stew {
+            out.extend([56, 1, id]);
+            var(out, i32::from(duration));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_protocol_item_has_one_canonical_name_and_round_trips() {
+        assert_eq!(ITEMS.len(), 1686);
+        assert_eq!(BY_NAME.len(), ITEMS.len());
+        for (index, &(name, limit, durability, _)) in ITEMS.iter().enumerate() {
+            let id = index as i32;
+            let item = Item::from_id(id).unwrap();
+            assert_eq!(item.id(), id);
+            assert_eq!(item.name(), name);
+            assert_eq!(Item::from_name(name), Some(item));
+            assert_eq!(Item::from_name(&format!("minecraft:{name}")), Some(item));
+            assert_eq!(item.durability(), durability);
+            let mut stack = Stack::new(item, u8::MAX);
+            if id == 0 {
+                assert!(stack.is_empty());
+                assert_eq!(encoded(stack), [0]);
+                continue;
+            }
+            assert_eq!(stack.count, limit);
+            stack.damage = durability.saturating_sub(1);
+            let data = encoded(stack);
+            let mut wire = data.as_slice();
+            assert_eq!(crate::wire::int(&mut wire).unwrap(), i32::from(limit));
+            assert_eq!(crate::wire::int(&mut wire).unwrap(), id);
+            let snapshot = SavedStack::snapshot(stack).unwrap();
+            let json = serde_json::to_string(&snapshot).unwrap();
+            let restored: SavedStack = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.restore().unwrap(), stack);
+        }
+    }
+
+    #[test]
+    fn registry_boundaries_canonicalize_explicit_registered_values() {
+        assert_eq!(Item::from_id(-1), None);
+        assert_eq!(Item::from_id(1686), None);
+        assert_eq!(Item::from_name("custom:stone"), None);
+        assert!(Stack::new(Item::Registered(u16::MAX), 1).is_empty());
+        assert_eq!(
+            Stack::new(Item::Registered(1073), 1).item,
+            Item::DiamondSword
+        );
+        assert_eq!(Item::from_name("honey_bottle").unwrap().max_stack(), 16);
+        assert_eq!(Item::from_name("elytra").unwrap().durability(), 432);
+        assert!(!Item::from_name("elytra").unwrap().is_placeable());
+        assert!(Item::from_name("white_banner").unwrap().is_placeable());
+    }
+
+    #[test]
+    fn stew_effect_uses_holder_id_and_varint_duration() {
+        let mut stew = Stack::new(Item::from_name("suspicious_stew").unwrap(), 1);
+        assert!(!stew.set_stew("poison", 0));
+        assert!(!stew.set_stew("unknown", 200));
+        assert!(stew.set_stew("minecraft:poison", 220));
+        assert!(encoded(stew).ends_with(&[56, 1, 18, 220, 1]));
+        let mut saved = SavedStack::snapshot(stew).unwrap();
+        assert_eq!(saved.restore().unwrap(), stew);
+        saved.item = "stone".into();
+        assert!(saved.restore().is_err());
+    }
 
     #[test]
     fn invalid_components_fail_instead_of_truncating_or_clamping() {
@@ -710,6 +854,7 @@ mod tests {
             },
             SavedStack {
                 item: "splash_potion".into(),
+                count: 2,
                 ..valid.clone()
             },
         ] {
@@ -759,11 +904,18 @@ mod tests {
             (Item::SplashPoison, 28),
             (Item::SplashSpeed, 13),
         ] {
+            let stack = Stack::new(item, 1);
+            assert_eq!(
+                SavedStack::snapshot(stack).unwrap().restore().unwrap(),
+                stack
+            );
             assert_eq!(
                 encoded(Stack::new(item, 1)),
                 [1, 187, 11, 1, 0, 54, 1, potion, 0, 0, 0]
             );
         }
+        let plain = Stack::new(Item::from_name("splash_potion").unwrap(), 1);
+        assert_eq!(encoded(plain), [1, 187, 11, 0, 0]);
     }
 
     #[test]

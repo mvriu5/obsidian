@@ -1,6 +1,8 @@
 //! Immutable flat or void terrain with sparse edits grouped by chunk.
 #[path = "dynamics.rs"]
 mod dynamics;
+#[path = "mechanisms.rs"]
+mod mechanisms;
 use crate::stack::{Item, Stack};
 use crate::wire::{Packet, bytes, int, invalid, var};
 use std::{
@@ -25,6 +27,7 @@ type Column = [i32; 2];
 type Snapshot = Vec<(Cell, i32)>;
 #[derive(Default)]
 struct Edits {
+    hoppers: BTreeSet<Cell>,
     active: BTreeSet<(u64, Cell)>,
     columns: BTreeMap<Column, BTreeMap<Cell, i32>>,
     count: usize,
@@ -76,6 +79,7 @@ macro_rules! states {
         pub fn state_name(id:i32)->Option<&'static str>{
             match id{
                 90..=104=>Some("minecraft:water"),106..=120=>Some("minecraft:lava"),
+                5543|5545..=5566=>Some("minecraft:chest"),13494..=13502=>Some("minecraft:hopper"),
                 7310|7312|7314=>Some("minecraft:ladder"),
                 $($id=>Some(concat!("minecraft:",$name)),)*
                 _=>None,
@@ -216,7 +220,7 @@ fn boxes(state: i32) -> &'static [[u8; 6]] {
         16005 | 16077 | 16101 => &[[0, 0, 0, 16, 8, 16]], // bottom slab
         5474 | 7346 => &[[0, 0, 0, 16, 8, 16], [0, 8, 0, 16, 16, 8]],
         9212 | 14842 => &[[0, 0, 0, 16, 3, 16]], // closed trapdoor
-        5544 | 11731 => &[[1, 0, 1, 15, 14, 15]],
+        5543..=5566 | 11731 => &[[1, 0, 1, 15, 14, 15]],
         11598 => &[[0, 0, 0, 16, 12, 16]],
         10136 | 10478 => &[[7, 0, 7, 9, 16, 9]],
         9079 => &[[6, 0, 6, 10, 24, 10]],
@@ -619,6 +623,9 @@ impl Blocks {
             {
                 return Err("duplicate block edit".into());
             }
+            if (13493..=13502).contains(&state) {
+                edits.hoppers.insert(p);
+            }
             edits.count += 1;
         }
         // A template replaces edits only. The instance owns the terrain type.
@@ -635,6 +642,7 @@ impl Blocks {
         if !(64..320).contains(&p[1]) {
             return false;
         }
+        let old = self.state(world, p);
         let map = self.maps.entry(world.to_owned()).or_default();
         let k = column(p);
         if state == 0 {
@@ -662,6 +670,12 @@ impl Blocks {
         self.digging.retain(|_, m| m.cell != p || m.world != world);
         self.revision += 1;
         map.revision = self.revision;
+        if (13493..=13502).contains(&state) {
+            map.hoppers.insert(p);
+        } else {
+            map.hoppers.remove(&p);
+        }
+        self.refresh_mechanisms(world, p, old, state);
         self.wake(world, p);
         true
     }
@@ -788,12 +802,17 @@ impl Blocks {
             && range <= 5.
             && state != 0
             && self.trace(world, eye, point, Some(clicked));
+        let adjacent = FACES.map(|dir| {
+            let p = std::array::from_fn(|i| dest[i] + dir[i]);
+            (p, self.state(world, p))
+        });
         let mut placed = false;
         let mut broken = false;
         let mut drop_item = None;
         if placing {
             self.cancel(actor);
             let block = match held {
+                Item::Hopper => Some([13493, 13493, 13495, 13494, 13497, 13496][face]),
                 Item::Ladder if face >= 2 => Some(7308 + 2 * (face as i32 - 2)),
                 Item::Ladder | Item::WaterBucket | Item::LavaBucket | Item::Air => None,
                 Item::FlintAndSteel if face == 1 => Some(4962),
@@ -860,7 +879,14 @@ impl Blocks {
         if range <= 8. && (-64..320).contains(&dest[1]) {
             let change = update(dest, self.state(world, dest));
             if placed || broken {
-                broadcast.push(change.clone())
+                broadcast.push(change.clone());
+                for (p, old) in adjacent {
+                    let now = self.state(world, p);
+                    if old != now {
+                        reply.push(update(p, now));
+                        broadcast.push(update(p, now));
+                    }
+                }
             }
             reply.push(change);
         }

@@ -7,7 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 const env={...process.env};
 delete env.OBSIDIAN_VELOCITY_SECRET;
-const c=spawn(resolve(process.argv[2]??'obsidian-0.6.exe'),[],{cwd:resolve('online-test'),env,windowsHide:true});
+const c=spawn(resolve(process.argv[2]??'obsidian-0.7.exe'),[],{cwd:resolve('online-test'),env,windowsHide:true});
 const closed=once(c,'close');
 let log='',s;
 c.stdout.on('data',data=>log+=data);

@@ -1,5 +1,7 @@
 //! Block inventories. The server owns the slots, cursor and furnace clocks.
 //! Client predictions never become authoritative item data.
+#[path = "hoppers.rs"]
+mod hoppers;
 use super::*;
 use crate::{
     inventory::{same, split, transfer, validate_predictions},
@@ -15,6 +17,7 @@ type Key = (String, Cell);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Kind {
     Chest,
+    Hopper,
     Furnace,
     Anvil,
 }
@@ -22,17 +25,24 @@ impl Kind {
     fn of(item: Item) -> Option<Self> {
         match item {
             Item::Chest => Some(Self::Chest),
+            Item::Hopper => Some(Self::Hopper),
             Item::Furnace => Some(Self::Furnace),
             Item::Anvil => Some(Self::Anvil),
             _ => None,
         }
     }
     fn slots(self) -> usize {
-        if self == Self::Chest { 27 } else { 3 }
+        match self {
+            Self::Chest => 27,
+            Self::Hopper => 5,
+            Self::Anvil | Self::Furnace => 3,
+        }
     }
-    fn screen(self) -> Packet {
+    fn screen(self, paired: bool) -> Packet {
         let (id, title) = match self {
+            Self::Chest if paired => (5, "Large Chest"),
             Self::Chest => (2, "Chest"),
+            Self::Hopper => (17, "Item Hopper"),
             Self::Furnace => (15, "Furnace"),
             Self::Anvil => (9, "Repair & Name"),
         };
@@ -53,6 +63,9 @@ struct Contents {
     slots: Vec<Stack>,
     heat: Heat,
     revision: u64,
+    cooldown: u8,
+    // Not persisted. A replacement at the same coordinate invalidates old viewers.
+    generation: u64,
 }
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -61,6 +74,8 @@ struct Record {
     kind: Kind,
     slots: Vec<Option<SavedStack>>,
     heat: Heat,
+    #[serde(default)]
+    cooldown: u8,
 }
 #[derive(Clone, Default)]
 pub(super) struct Store(BTreeMap<Key, Contents>);
@@ -97,6 +112,7 @@ impl Store {
                 return Err(invalid());
             }
             let mut c = Contents::new(r.kind);
+            c.cooldown = r.cooldown;
             c.heat = r.heat;
             for (dst, saved) in c.slots.iter_mut().zip(r.slots) {
                 if let Some(s) = saved {
@@ -115,7 +131,7 @@ impl Store {
     fn encode(&self) -> io::Result<Vec<u8>> {
         let mut records = Vec::new();
         for ((world, cell), c) in &self.0 {
-            if c.heat.burn == 0 && c.slots.iter().all(|s| s.is_empty()) {
+            if c.heat.burn == 0 && c.cooldown == 0 && c.slots.iter().all(|s| s.is_empty()) {
                 continue;
             }
             let slots = c
@@ -130,6 +146,7 @@ impl Store {
                 kind: c.kind,
                 slots,
                 heat: c.heat,
+                cooldown: c.cooldown,
             });
         }
         Ok(serde_json::to_vec(&records)?)
@@ -150,7 +167,7 @@ fn smelt(item: Item) -> Option<Item> {
         DiamondOre => Diamond,
         CoalOre => Coal,
         _ if item.name().ends_with("_log") => Charcoal,
-        _ => return None,
+        _ => return crate::recipes::smelt(item),
     })
 }
 fn fuel(item: Item) -> u16 {
@@ -173,7 +190,10 @@ fn property(index: u16, value: u16) -> Packet {
 }
 impl Contents {
     fn new(kind: Kind) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            generation: NEXT.fetch_add(1, Relaxed),
+            cooldown: 0,
             kind,
             slots: vec![Stack::default(); kind.slots()],
             heat: Heat::default(),
@@ -181,7 +201,7 @@ impl Contents {
         }
     }
     fn accepts(&self, slot: usize, item: Item) -> bool {
-        if slot >= self.slots.len() || self.kind == Kind::Chest {
+        if slot >= self.slots.len() || matches!(self.kind, Kind::Chest | Kind::Hopper) {
             return true;
         }
         if slot == 2 {
@@ -279,6 +299,9 @@ impl Contents {
 }
 
 pub(super) struct Window {
+    partner: Option<Key>,
+    partner_seen: u64,
+    generations: [u64; 2],
     heat: Heat,
     key: Key,
     kind: Kind,
@@ -289,6 +312,9 @@ pub(super) struct Window {
 impl Window {
     fn new(key: Key, kind: Kind) -> Self {
         Self {
+            partner: None,
+            partner_seen: 0,
+            generations: [0; 2],
             heat: Heat::default(),
             key,
             kind,
@@ -297,6 +323,98 @@ impl Window {
             name: None,
         }
     }
+    fn bind(&mut self, store: &mut Store) -> bool {
+        for (i, key) in std::iter::once(&self.key)
+            .chain(self.partner.iter())
+            .enumerate()
+        {
+            let c = store
+                .0
+                .entry(key.clone())
+                .or_insert_with(|| Contents::new(self.kind));
+            if c.kind != self.kind {
+                return false;
+            }
+            self.generations[i] = c.generation;
+        }
+        true
+    }
+
+    fn same_blocks(&self, store: &Store) -> bool {
+        std::iter::once(&self.key)
+            .chain(self.partner.iter())
+            .enumerate()
+            .all(|(i, key)| {
+                store
+                    .0
+                    .get(key)
+                    .is_some_and(|c| c.kind == self.kind && self.generations[i] == c.generation)
+            })
+    }
+
+    fn stale(&self, store: &Store) -> bool {
+        store
+            .0
+            .get(&self.key)
+            .is_none_or(|c| c.revision != self.seen)
+            || self.partner.as_ref().is_some_and(|key| {
+                store
+                    .0
+                    .get(key)
+                    .is_none_or(|c| c.revision != self.partner_seen)
+            })
+    }
+
+    // Both halves stay in the store, including while a viewer is online. The
+    // contiguous menu is a temporary projection, never a third inventory.
+    fn joined(&self, store: &Store) -> Contents {
+        let mut c = store.0[&self.key].clone();
+        if let Some(key) = &self.partner {
+            c.slots.extend_from_slice(&store.0[key].slots);
+        }
+        c
+    }
+
+    fn sync_store(&mut self, store: &Store, inv: &Inventory) -> Vec<Packet> {
+        if let Some(key) = &self.partner {
+            self.partner_seen = store.0[key].revision;
+            let c = self.joined(store);
+            self.sync(&c, inv)
+        } else {
+            self.sync(&store.0[&self.key], inv)
+        }
+    }
+
+    fn apply(&mut self, store: &mut Store, inv: &mut Inventory, request: Click, xp: i32) -> i32 {
+        if !self.same_blocks(store) || self.stale(store) {
+            // Advance the viewer's state before resync. Queued packets for the
+            // previous contents must also fail once the first one was rejected.
+            inv.changed();
+            return 0;
+        }
+        if self.partner.is_none() {
+            return store
+                .0
+                .get_mut(&self.key)
+                .map_or(0, |c| click(c, self, inv, request, xp));
+        }
+        let mut projected = self.joined(store);
+        let cost = click(&mut projected, self, inv, request, xp);
+        for (key, half) in std::iter::once(&self.key)
+            .chain(self.partner.iter())
+            .zip(projected.slots.as_chunks::<27>().0.iter())
+        {
+            // The simulation thread is the sole writer until this click completes.
+            if let Some(c) = store.0.get_mut(key)
+                && c.slots.as_slice() != half
+            {
+                c.slots.copy_from_slice(half);
+                c.revision += 1;
+            }
+        }
+        cost
+    }
+
     fn valid(&self, p: &Player, rt: &Runtime) -> bool {
         let (world, cell) = &self.key;
         !p.dead
@@ -310,11 +428,10 @@ impl Window {
                 .sum::<f64>()
                 <= 64.
             && rt.blocks.material(world, *cell).and_then(Kind::of) == Some(self.kind)
-            && rt
-                .containers
-                .0
-                .get(&self.key)
-                .is_some_and(|c| c.kind == self.kind)
+            && self.same_blocks(&rt.containers)
+            && (self.kind != Kind::Chest
+                || rt.blocks.chest_pair(world, *cell)
+                    == self.partner.as_ref().map(|(_, other)| [*cell, *other]))
     }
     fn sync(&mut self, c: &Contents, inv: &Inventory) -> Vec<Packet> {
         self.heat = c.heat;
@@ -340,7 +457,7 @@ impl Window {
         match self.kind {
             Kind::Furnace => out.extend(c.properties()),
             Kind::Anvil => out.push(property(0, u16::from(!preview.is_empty()))),
-            Kind::Chest => (),
+            Kind::Chest | Kind::Hopper => (),
         }
         out
     }
@@ -413,7 +530,9 @@ fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, 
         return 0;
     }
     if request.mode == 2 {
-        if !matches!(request.button, 0..=8 | 40) || (slot == 2 && c.kind != Kind::Chest) {
+        if !matches!(request.button, 0..=8 | 40)
+            || (slot == 2 && matches!(c.kind, Kind::Anvil | Kind::Furnace))
+        {
             return 0;
         }
         let offhand = request.button == 40;
@@ -427,6 +546,9 @@ fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, 
             return 0;
         }
         if slot < n {
+            if c.slots[slot] == other {
+                return 0;
+            }
             std::mem::swap(&mut other, &mut c.slots[slot]);
             if slot == 0 {
                 w.name = None;
@@ -448,6 +570,7 @@ fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, 
         return 0;
     }
     let shift = request.mode == 1;
+    let before = c.slots.clone();
     let first = c.slots[0];
     let mut cost = 0;
     if slot == 2 && c.kind == Kind::Anvil {
@@ -501,7 +624,9 @@ fn click(c: &mut Contents, w: &mut Window, inv: &mut Inventory, request: Click, 
             c.heat.cook = 0;
         }
     }
-    c.revision += 1;
+    if c.slots != before {
+        c.revision += 1;
+    }
     inv.changed();
     cost
 }
@@ -520,6 +645,7 @@ impl Player {
             return;
         };
         if w.kind == Kind::Anvil
+            && w.same_blocks(&rt.containers)
             && let Some(c) = rt.containers.0.remove(&w.key)
         {
             for s in c.slots {
@@ -589,17 +715,21 @@ impl Player {
         self.cancel_use();
         self.close_workbench(rt);
         self.inventory.changed();
-        let c = rt
-            .containers
-            .0
-            .entry(key.clone())
-            .or_insert_with(|| Contents::new(kind));
-        if c.kind != kind {
+        let mut w = Window::new(key, kind);
+        if kind == Kind::Chest
+            && let Some([first, second]) = rt.blocks.chest_pair(&self.world, cell)
+        {
+            if first == second || ![first, second].contains(&cell) {
+                return Ok(true);
+            }
+            w.key.1 = first;
+            w.partner = Some((self.world.clone(), second));
+        }
+        if !w.bind(&mut rt.containers) {
             return Ok(true);
         }
-        let mut w = Window::new(key, kind);
-        self.emit(kind.screen());
-        self.batch(w.sync(c, &self.inventory));
+        self.emit(kind.screen(w.partner.is_some()));
+        self.batch(w.sync_store(&rt.containers, &self.inventory));
         self.container = Some(w);
         Ok(true)
     }
@@ -640,14 +770,11 @@ impl Player {
         let Some(w) = &mut self.container else {
             return Ok(true);
         };
-        let Some(c) = rt.containers.0.get_mut(&w.key) else {
-            return Ok(true);
-        };
         let mut cost = 0;
         let mut packets = Vec::new();
         if cancel {
             if kind == 19 {
-                packets.push(w.kind.screen());
+                packets.push(w.kind.screen(w.partner.is_some()));
             }
         } else if kind == 49 {
             if w.kind != Kind::Anvil {
@@ -660,10 +787,18 @@ impl Player {
             w.name = Some(name.trim().to_owned());
             self.inventory.changed();
         } else {
-            let request = Click::parse(r, c.slots.len() + 36)?;
-            cost = click(c, w, &mut self.inventory, request, self.xp);
+            let count = if w.partner.is_some() {
+                54
+            } else {
+                w.kind.slots()
+            };
+            let request = Click::parse(r, count + 36)?;
+            cost = w.apply(&mut rt.containers, &mut self.inventory, request, self.xp);
         }
-        packets.extend(w.sync(c, &self.inventory));
+        if w.stale(&rt.containers) && w.state == self.inventory.state_id() {
+            self.inventory.changed();
+        }
+        packets.extend(w.sync_store(&rt.containers, &self.inventory));
         if cost > 0 {
             self.gain(-cost);
         }
@@ -673,6 +808,7 @@ impl Player {
     }
 }
 pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
+    hoppers::tick(players, rt);
     for c in rt.containers.0.values_mut() {
         c.furnace();
     }
@@ -690,9 +826,9 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         let Some(c) = rt.containers.0.get(&w.key) else {
             continue;
         };
-        if c.revision != w.seen || p.inventory.state_id() != w.state {
+        if w.stale(&rt.containers) || p.inventory.state_id() != w.state {
             p.inventory.changed();
-            let frames = w.sync(c, &p.inventory);
+            let frames = w.sync_store(&rt.containers, &p.inventory);
             p.batch(frames);
         } else if c.kind == Kind::Furnace && w.heat != c.heat {
             w.heat = c.heat;
@@ -706,6 +842,104 @@ mod tests {
     use super::*;
     fn key() -> Key {
         ("world".into(), [1, 64, -2])
+    }
+    fn partner() -> Key {
+        ("world".into(), [2, 64, -2])
+    }
+    fn paired(store: &mut Store, inv: &Inventory) -> Window {
+        let mut w = Window::new(key(), Kind::Chest);
+        w.partner = Some(partner());
+        assert!(w.bind(store));
+        let frame = &w.sync_store(store, inv)[0];
+        assert_eq!(frame.0, 19);
+        let mut body = frame.1.as_slice();
+        assert_eq!(int(&mut body).unwrap(), 73);
+        assert_eq!(int(&mut body).unwrap(), inv.state_id());
+        assert_eq!(int(&mut body).unwrap(), 90);
+        w
+    }
+
+    #[test]
+    fn two_viewers_cannot_take_the_same_stack_or_replay_a_stale_click() {
+        let mut store = Store::default();
+        let mut a = Inventory::default();
+        let mut b = Inventory::default();
+        let mut wa = paired(&mut store, &a);
+        store.0.get_mut(&partner()).unwrap().slots[26] = Stack::new(Item::Diamond, 7);
+        let mut wb = paired(&mut store, &b);
+        let req = Click {
+            state: wa.state,
+            slot: 53,
+            button: 0,
+            mode: 0,
+        };
+        wa.apply(&mut store, &mut a, req, 0);
+        assert_eq!(a.cursor(), Stack::new(Item::Diamond, 7));
+        assert!(store.0[&partner()].slots[26].is_empty());
+        assert!(wb.stale(&store));
+        wb.apply(&mut store, &mut b, req, 0);
+        assert!(b.cursor().is_empty());
+        wb.sync_store(&store, &b);
+        assert_ne!(wb.state, req.state);
+        let other = store.0.get_mut(&partner()).unwrap();
+        other.slots[26] = Stack::new(Item::Coal, 1);
+        other.revision += 1;
+        wb.sync_store(&store, &b);
+        wb.apply(&mut store, &mut b, req, 0);
+        assert_eq!(store.0[&partner()].slots[26], Stack::new(Item::Coal, 1));
+        assert!(b.cursor().is_empty());
+    }
+
+    #[test]
+    fn shift_transfer_spans_halves_and_each_half_survives_separately() {
+        let mut store = Store::default();
+        let mut inv = Inventory::default();
+        let mut w = paired(&mut store, &inv);
+        let first = store.0.get_mut(&key()).unwrap();
+        first.slots.fill(Stack::new(Item::Stone, 64));
+        first.slots[26].count = 62;
+        inv.player_slots_mut()[35] = Stack::new(Item::Stone, 5);
+        let req = Click {
+            state: w.state,
+            slot: 89,
+            button: 0,
+            mode: 1,
+        };
+        w.apply(&mut store, &mut inv, req, 0);
+        assert!(inv.player_slots()[35].is_empty());
+        assert_eq!(store.0[&key()].slots[26].count, 64);
+        assert_eq!(store.0[&partner()].slots[0].count, 3);
+        let mut loaded = Store::decode(&store.encode().unwrap()).unwrap();
+        assert_eq!(loaded.0.len(), 2);
+        let removed = loaded.0.remove(&key()).unwrap();
+        assert_eq!(removed.slots.len(), 27);
+        assert_eq!(loaded.0[&partner()].slots[0], Stack::new(Item::Stone, 3));
+        store.0.insert(key(), Contents::new(Kind::Chest));
+        assert!(!w.same_blocks(&store));
+    }
+
+    #[test]
+    fn hopper_slot_two_is_storage_and_cooldown_persists() {
+        let mut store = Store::default();
+        let mut inv = Inventory::default();
+        let mut w = Window::new(key(), Kind::Hopper);
+        assert!(w.bind(&mut store));
+        w.sync_store(&store, &inv);
+        inv.player_slots_mut()[27] = Stack::new(Item::IronIngot, 3);
+        let req = Click {
+            state: w.state,
+            slot: 2,
+            button: 0,
+            mode: 2,
+        };
+        w.apply(&mut store, &mut inv, req, 0);
+        store.0.get_mut(&key()).unwrap().cooldown = 5;
+        let restored = Store::decode(&store.encode().unwrap()).unwrap();
+        assert_eq!(restored.0[&key()].slots.len(), 5);
+        assert_eq!(restored.0[&key()].slots[2], Stack::new(Item::IronIngot, 3));
+        assert_eq!(restored.0[&key()].cooldown, 5);
+        assert_eq!(&Kind::Hopper.screen(false).1[..2], &[73, 17]);
+        assert_eq!(&Kind::Chest.screen(true).1[..2], &[73, 5]);
     }
     #[test]
     fn furnace_output_rejects_hotbar_swaps() {

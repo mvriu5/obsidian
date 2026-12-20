@@ -1,6 +1,7 @@
 //! Modern Anvil terrain interchange, deliberately separate from live world storage.
-//! Only the editable volume is imported. Block properties, entities, lighting,
-//! ticks and non-terrain tags do not survive conversion.
+//! Only the editable volume is imported. Preserve fluid levels and chest and
+//! hopper states. Other properties, block entities (including inventory
+//! contents), lighting, scheduled ticks and non-terrain tags are omitted.
 use crate::blocks::{state_id, state_name};
 use flate2::{
     Compression,
@@ -138,6 +139,31 @@ impl<'a> Parser<'a> {
     }
 }
 
+// Property order within each Java 779 state range. The default chest is
+// north/single/dry and the default hopper is enabled and faces down.
+const HORIZONTAL: [&str; 4] = ["north", "south", "west", "east"];
+const HOPPER_DIRECTIONS: [&str; 5] = ["down", "north", "south", "west", "east"];
+const CHEST_TYPES: [&str; 3] = ["single", "left", "right"];
+const BOOL: [&str; 2] = ["true", "false"];
+
+fn property_index(entry: &Tag<'_>, name: &str, values: &[&str], default: i32) -> io::Result<i32> {
+    let Some(properties) = entry.get("properties").or_else(|| entry.get("Properties")) else {
+        return Ok(default);
+    };
+    if !matches!(properties, Tag::Compound(_)) {
+        return Err(bad());
+    }
+    match properties.get(name) {
+        None => Ok(default),
+        Some(Tag::Text(value)) => values
+            .iter()
+            .position(|v| v.as_bytes() == *value)
+            .map(|i| i as i32)
+            .ok_or_else(bad),
+        _ => Err(bad()),
+    }
+}
+
 fn palette_id(entry: &Tag<'_>) -> io::Result<i32> {
     let tag = entry
         .get("id")
@@ -153,6 +179,17 @@ fn palette_id(entry: &Tag<'_>) -> io::Result<i32> {
     Ok(match name.strip_prefix("minecraft:").unwrap_or(name) {
         "air" | "void_air" | "cave_air" | "short_grass" | "tall_grass" | "fern" | "vine"
         | "light" => 0,
+        "hopper" => {
+            let enabled = property_index(entry, "enabled", &BOOL, 0)?;
+            let facing = property_index(entry, "facing", &HOPPER_DIRECTIONS, 0)?;
+            13493 + enabled * 5 + facing
+        }
+        "chest" => {
+            let facing = property_index(entry, "facing", &HORIZONTAL, 0)?;
+            let side = property_index(entry, "type", &CHEST_TYPES, 0)?;
+            let wet = property_index(entry, "waterlogged", &BOOL, 1)?;
+            5543 + facing * 6 + side * 2 + wet
+        }
         "water" | "lava" => {
             let base = state_id(name).ok_or_else(bad)?;
             let prop = entry
@@ -343,6 +380,14 @@ fn list(b: &mut Vec<u8>, name: &str, element: u8, count: usize) {
     b.push(element);
     b.extend((count as i32).to_be_bytes());
 }
+fn properties(b: &mut Vec<u8>, entries: &[(&str, &str)]) {
+    tag(b, 10, "properties");
+    for (name, value) in entries {
+        tag(b, 8, name);
+        text(b, value);
+    }
+    b.push(0);
+}
 fn section(b: &mut Vec<u8>, y: i32, states: &[i32]) -> io::Result<()> {
     tag(b, 1, "Y");
     b.push(y as u8);
@@ -367,11 +412,30 @@ fn section(b: &mut Vec<u8>, y: i32, states: &[i32]) -> io::Result<()> {
                 _ => state_name(state).ok_or_else(bad)?,
             },
         );
-        if (89..=120).contains(&state) {
-            tag(b, 10, "properties");
-            tag(b, 8, "level");
-            text(b, &((state - 89) % 16).to_string());
-            b.push(0);
+        match state {
+            89..=120 => properties(b, &[("level", &((state - 89) % 16).to_string())]),
+            13493..=13502 => {
+                let i = (state - 13493) as usize;
+                properties(
+                    b,
+                    &[
+                        ("enabled", BOOL[i / 5]),
+                        ("facing", HOPPER_DIRECTIONS[i % 5]),
+                    ],
+                );
+            }
+            5543..=5566 => {
+                let i = (state - 5543) as usize;
+                properties(
+                    b,
+                    &[
+                        ("facing", HORIZONTAL[i / 6]),
+                        ("type", CHEST_TYPES[i / 2 % 3]),
+                        ("waterlogged", BOOL[i % 2]),
+                    ],
+                );
+            }
+            _ => {}
         }
         b.push(0);
     }
@@ -473,6 +537,46 @@ pub fn write_region(path: &Path, rx: i32, rz: i32, cells: &[Block]) -> io::Resul
 mod tests {
     use super::*;
     use std::io::Cursor;
+    #[test]
+    fn round_trip_every_chest_and_hopper_state() {
+        let expected: Vec<Block> = (5543..=5566)
+            .chain(13493..=13502)
+            .enumerate()
+            .map(|(i, state)| ([(i % 16) as i32, 65, (i / 16) as i32], state))
+            .collect();
+        let actual = load(Cursor::new(region_bytes(0, 0, &expected).unwrap())).unwrap();
+        assert_eq!(actual, expected);
+    }
+    #[test]
+    fn classic_and_current_palette_properties() {
+        for (name, props) in [("Name", "Properties"), ("id", "properties")] {
+            let entry = |id: &'static [u8], facing: &'static [u8]| {
+                Tag::Compound(BTreeMap::from([
+                    (name.as_bytes(), Tag::Text(id)),
+                    (
+                        props.as_bytes(),
+                        Tag::Compound(BTreeMap::from([
+                            ("facing".as_bytes(), Tag::Text(facing)),
+                            ("enabled".as_bytes(), Tag::Text(b"false")),
+                            ("type".as_bytes(), Tag::Text(b"left")),
+                        ])),
+                    ),
+                ]))
+            };
+            assert_eq!(
+                palette_id(&entry(b"minecraft:hopper", b"west")).unwrap(),
+                13501
+            );
+            assert_eq!(
+                palette_id(&entry(b"minecraft:chest", b"south")).unwrap(),
+                5552
+            );
+            assert!(palette_id(&entry(b"minecraft:hopper", b"up")).is_err());
+            assert!(palette_id(&entry(b"minecraft:chest", b"down")).is_err());
+        }
+        assert_eq!(palette_id(&Tag::Text(b"minecraft:hopper")).unwrap(), 13493);
+        assert_eq!(palette_id(&Tag::Text(b"minecraft:chest")).unwrap(), 5544);
+    }
     #[test]
     fn region_round_trip_negative_coords_and_section_edges() {
         let mut blocks = vec![

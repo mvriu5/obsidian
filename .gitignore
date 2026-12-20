@@ -11,3 +11,5 @@
 /online-test/worlds/
 /online-test/access.toml
 /online-test/crash-reports/
+
+*.jar

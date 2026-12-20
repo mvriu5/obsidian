@@ -1,10 +1,10 @@
-# Obsidian 0.6.0
+# Obsidian 0.7.0
 
 Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Die Standardwelt ist flach. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.6.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.7.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
@@ -60,11 +60,30 @@ Direkte Offline-Verbindungen nutzen die vom Client gelieferte UUID und den klein
 
 Der Grundrückstoß wirkt entlang der Verbindung zwischen den Spielern. Sprint- und Verzauberungsbonus folgen der Blickrichtung. `/obsidian combat debug` zeigt die Entfernung bis zum Schnittpunkt mit der Trefferbox, die berücksichtigte Latenz in ms, HP-Verlust und Impuls. Gleich starke Treffer innerhalb des Schutzfensters erzeugen keinen zusätzlichen Impuls. Für einen Spieltest erst mit und dann ohne Sprint schlagen, danach seitlich ausweichen und die Trefferboxen mit `/obsidian hitbox debug` vergleichen.
 
-## Neu in 0.6
+### PvP mit zwei Spielern abstimmen
+
+Beide Spieler beginnen auf ebener Fläche mit gleicher Ausrüstung. Aktiviert die beiden Debug-Anzeigen und wiederholt jeden Versuch fünfmal pro Spieler. Tauscht danach die Rollen.
+
+| Versuch | Worauf achten? |
+| --- | --- |
+| Ein Schlag aus dem Stand, dann einer im Sprint | Abstand, HP-Verlust und Impuls vor und nach dem Sprint vergleichen |
+| Nach dem ersten Treffer W kurz loslassen, anschließend mit kurzem S-Tap wiederholen | Prüfen, wann der Sprintbonus zurückkehrt |
+| Seitlich am Ziel vorbeilaufen und an der Trefferboxkante schlagen | Bei auffälligen Treffern Entfernung und Latenz notieren |
+| Gleichzeitig schlagen, danach mit geblocktem Schwert wiederholen | Für beide Spieler Schaden und Rückstoß vergleichen |
+
+Ändert zwischen den Durchgängen nur einen Kampfwert. Haltet fest, bei welchem Ping ein Treffer zu spät oder zu stark wirkte. Mit `/obsidian reload` stellt ihr die gespeicherten Werte wieder her.
+
+## Spielmechanik
 
 Für die Luftwerte gibt es `air_vertical` und `air_horizontal`. Beide übernehmen ohne Angabe den Bodenwert. Die Reibung lässt sich über `friction_horizontal` und `friction_vertical` getrennt einstellen. `attacker_slowdown` bestimmt die verbleibende horizontale Geschwindigkeit beim Bonustreffer. `sprint_reset` steuert den Sprint-Reset. Das [Beispiel für eine einzelne Welt](../README.md#tune-one-world) zeigt die Konfiguration. Die bisherige flache Schreibweise bleibt gültig.
 
-Truhen und Öfen speichern ihre Inhalte unter `worlds/containers.json`. Vor dem Zurücksetzen oder Importieren den gesamten Weltordner sichern. Vorlagen enthalten nur Blöcke. Der Amboss unterstützt Umbenennen und ausgewählte Reparaturen für eine Erfahrungsstufe. Es gibt noch keine Doppeltruhen oder automatischen Trichter. Öfen und Werkbänke unterstützen eine Auswahl an Rezepten.
+Truhen, Trichter und Öfen speichern ihre Inhalte unter `worlds/containers.json`. Vor dem Zurücksetzen oder Importieren den gesamten Weltordner sichern. Vorlagen enthalten nur Blöcke. Der Amboss unterstützt Umbenennen und ausgewählte Reparaturen für eine Erfahrungsstufe. Zwei nebeneinander platzierte Truhen teilen sich 54 Plätze. Jede Hälfte speichert ihren Inhalt separat. Trichter ziehen und schieben alle acht Ticks je ein Item, sammeln Drops ein und lassen sich mit einem direkt angrenzenden Redstoneblock sperren. Komplette Redstoneschaltungen fehlen noch.
+
+### Rezepte
+
+Obsidian liest beim Start die lokale Client-JAR von Java 26.4.1. Die Suche beginnt mit `OBSIDIAN_JAVA_JAR`, danach folgen `data/26.4.1.jar` und der Standardordner des Launchers. Die Konsole zeigt die geladenen Rezepte an. Ohne JAR bleibt die kleinere eingebaute Auswahl verfügbar.
+
+Die lokale Datei liefert 848 Rezepte mit festem Muster, 375 ohne feste Anordnung und 73 Ofenrezepte. Zutaten-Tags, gespiegelte Muster und zurückgegebene Eimer oder Flaschen werden berücksichtigt. Alle 1.686 Item-IDs sind bekannt. Spezialrezepte, weitere Arbeitsstationen, das Rezeptbuch im Client und einzelne Itemfunktionen sind noch unvollständig.
 
 ## Welten und Daten
 
@@ -98,6 +117,7 @@ node tools/check.mjs target/debug/obsidian.exe
 node tools/plugin-test.mjs target/debug/obsidian.exe
 node tools/terrain-test.mjs target/debug/obsidian.exe
 node tools/container-test.mjs target/debug/obsidian.exe
+node tools/automation-test.mjs target/debug/obsidian.exe
 node tools/verify-server.mjs target/debug/obsidian.exe 10 45
 node tools/persistence-test.mjs target/debug/obsidian.exe
 node tools/velocity-test.mjs target/debug/obsidian.exe

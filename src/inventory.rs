@@ -236,8 +236,7 @@ pub(crate) fn transfer(from: &mut Stack, to: &mut Stack, limit: u8) {
         to.count += split(from, n).count;
     }
 }
-// Each matching recipe consumes exactly one item from every occupied cell.
-// This excludes recipes with reusable containers and special component copying.
+// Vanilla tool repair is dynamic; never count a repair preview as an item.
 fn repair_recipe(grid: &[Stack]) -> Option<Stack> {
     let mut inputs = grid.iter().filter(|s| !s.is_empty());
     let a = inputs.next()?;
@@ -741,11 +740,43 @@ fn fits(dst: Stack, result: Stack) -> bool {
 }
 impl Inventory {
     fn preview(&mut self) {
-        self.slots[0] = if self.is_open() {
-            workbench_recipe(&self.slots[GRID])
+        let grid = if self.is_open() {
+            &self.slots[GRID]
         } else {
-            recipe(&self.slots[1..=4])
+            &self.slots[1..=4]
         };
+        self.slots[0] = repair_recipe(grid)
+            .or_else(|| crate::recipes::craft(grid))
+            .unwrap_or_else(|| {
+                if grid.len() == 9 {
+                    workbench_recipe(grid)
+                } else {
+                    recipe(grid)
+                }
+            });
+    }
+
+    /// Only run after an output has been committed. A remaining container
+    /// first goes back to its input cell. If that still contains ingredients,
+    /// offer it to storage and finally return any overflow as a world drop.
+    fn consume_recipe(&mut self, drops: &mut Vec<Stack>) {
+        let grid = if self.is_open() { GRID } else { 1..5 };
+        for i in grid {
+            let used = split(&mut self.slots[i], 1);
+            if used.is_empty() {
+                continue;
+            }
+            let mut remainder = crate::recipes::remainder(used.item);
+            if remainder.is_empty() {
+                continue;
+            }
+            transfer(&mut remainder, &mut self.slots[i], u8::MAX);
+            self.fill(&mut remainder, (MAIN..OFF).chain(9..MAIN));
+            if !remainder.is_empty() {
+                drops.push(remainder)
+            }
+        }
+        self.preview();
     }
 
     fn craft(&mut self, mode: i32, button: u8) -> Vec<Stack> {
@@ -793,11 +824,7 @@ impl Inventory {
                 4 if self.cursor.is_empty() && button <= 1 => drops.push(product),
                 _ => break,
             }
-            let grid = if self.is_open() { GRID } else { 1..5 };
-            for s in &mut self.slots[grid] {
-                split(s, 1);
-            }
-            self.preview();
+            self.consume_recipe(&mut drops);
 
             if self.slots[0].item != original || mode != 1 && !(mode == 4 && button == 1) {
                 break;
@@ -1652,6 +1679,44 @@ mod tests {
             workbench_recipe(&recipe.map(|i| Stack::new(i, 1))).item,
             Anvil
         );
+    }
+
+    #[test]
+    fn containers_are_returned_once_only_after_crafting_succeeds() {
+        let mut inv = Inventory::default();
+        inv.slots[1] = Stack::new(Item::WaterBucket, 1);
+        inv.slots[0] = Stack::new(Item::Stone, 1);
+        inv.cursor = Stack::new(Item::Stick, 1);
+        let before = inv.slots;
+        assert!(inv.craft(0, 0).is_empty());
+        assert_eq!(inv.slots, before);
+        inv.cursor = Stack::default();
+        assert!(inv.craft(0, 0).is_empty());
+        assert_eq!(inv.slots[1], Stack::new(Item::Bucket, 1));
+        assert_eq!(inv.cursor, Stack::new(Item::Stone, 1));
+        assert!(inv.craft(0, 0).is_empty());
+        assert_eq!(inv.slots[1], Stack::new(Item::Bucket, 1));
+        assert_eq!(inv.cursor, Stack::new(Item::Stone, 1));
+    }
+
+    #[test]
+    fn stacked_honey_bottles_return_glass_to_inventory_or_drop() {
+        let Some(honey) = Item::from_name("honey_bottle") else {
+            return;
+        };
+        let mut inv = Inventory::default();
+        inv.slots[1] = Stack::new(honey, 3);
+        let mut drops = vec![];
+        inv.consume_recipe(&mut drops);
+        assert_eq!(inv.slots[1], Stack::new(honey, 2));
+        assert_eq!(inv.slots[MAIN], Stack::new(Item::GlassBottle, 1));
+        assert!(drops.is_empty());
+        inv.slots[9..OFF].fill(Stack::new(Item::Stone, 64));
+        inv.consume_recipe(&mut drops);
+        assert_eq!(drops, [Stack::new(Item::GlassBottle, 1)]);
+        inv.consume_recipe(&mut drops);
+        assert_eq!(inv.slots[1], Stack::new(Item::GlassBottle, 1));
+        assert_eq!(drops.len(), 1);
     }
 
     #[test]
