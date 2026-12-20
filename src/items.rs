@@ -269,6 +269,21 @@ impl Player {
             self.emit((80, b));
         }
     }
+    pub(super) fn sync_status(&mut self, now: u64) {
+        self.send_air();
+        self.send_hearts();
+        for (id, amp, end) in [
+            (0, 1, self.items.swift),
+            (9, 1, self.items.regen),
+            (18, 0, self.items.poison),
+            (21, 0, self.items.golden),
+        ] {
+            let ticks = end.saturating_sub(now).div_ceil(50);
+            if ticks > 0 {
+                self.effect(id, amp, ticks.min(i32::MAX as u64) as i32)
+            }
+        }
+    }
     pub(super) fn clear_items(&mut self) {
         let reset_air = self.items.air != 300;
         let burning = self.items.flame_flags != 0;
@@ -591,7 +606,8 @@ impl Player {
                         && !self.sneak
                         && rt.blocks.material(&self.world, clicked) == Some(Item::CraftingTable)
                         && rt.blocks.reachable(&self.world, self.pos, clicked);
-                    let allowed = self.world != "spawn"
+                    let allowed = self.before_match.is_none()
+                        && self.world != "spawn"
                         && free
                         && if kind == 66 {
                             interact
@@ -710,6 +726,9 @@ impl Player {
                 let item = self.inventory.held(h).item;
                 rt.blocks.cancel(self.id);
                 if self.inventory.is_open()
+                    || (self.before_match.is_some()
+                        && (!rt.practice.fighting(self.id)
+                            || matches!(item, Item::Bucket | Item::WaterBucket | Item::LavaBucket)))
                     || rt.plugins.event(8, self.id, item.id(), kind) & 1 != 0
                 {
                     self.emit(self.use_flags());

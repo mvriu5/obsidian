@@ -867,6 +867,23 @@ impl Inventory {
     pub fn weapon(&self) -> &'static str {
         self.held(0).item.name()
     }
+    /// A match gets an independent player menu, including fresh cursor and armor slots.
+    pub fn practice_kit(kit: obsidian_practice::Kit) -> Self {
+        let mut inv = Self::default();
+        let gear = kit.loadout();
+        for (slot, name, count) in gear.slots {
+            let item = Item::from_name(name).expect("registered practice item");
+            let mut stack = Stack::new(item, count);
+            match slot {
+                5..=8 => stack.protection = gear.protection,
+                MAIN => stack.sharpness = gear.sharpness,
+                _ => (),
+            }
+            inv.slots[slot] = stack;
+        }
+        inv.changed();
+        inv
+    }
     pub fn sword(&mut self) {
         if self.slots[MAIN].item != Item::DiamondSword {
             self.slots[MAIN] = Stack::new(Item::DiamondSword, 1);
@@ -1294,6 +1311,38 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn practice_loadouts_are_valid_fresh_inventories() {
+        use Item::*;
+        use obsidian_practice::Kit;
+        for kit in [Kit::Classic, Kit::NoDebuff, Kit::Combo] {
+            let inv = round_trip(&Inventory::practice_kit(kit));
+            assert_eq!(inv.selected_slot(), 0);
+            assert!(inv.held(1).is_empty() && inv.cursor.is_empty());
+            assert!(inv.slots[..5].iter().all(|s| s.is_empty()));
+            match kit {
+                Kit::Classic => {
+                    assert_eq!(inv.held(0).item, IronSword);
+                    assert_eq!(inv.armor(), 15);
+                    assert_eq!(inv.slots[9], Stack::new(Arrow, 16));
+                }
+                Kit::NoDebuff => {
+                    assert_eq!(inv.held(0).sharpness, 3);
+                    assert_eq!(inv.armor(), 20);
+                    assert_eq!(
+                        inv.slots.iter().filter(|s| s.item == SplashHealing).count(),
+                        31
+                    );
+                }
+                Kit::Combo => {
+                    assert_eq!(inv.held(0).sharpness, 5);
+                    assert_eq!(inv.slots[MAIN + 1], Stack::new(GoldenApple, 32));
+                    assert!(inv.slots[5..9].iter().all(|s| s.protection == 4));
+                }
+            }
+        }
+    }
 
     fn round_trip(inv: &Inventory) -> Inventory {
         let saved = inv.snapshot().unwrap();

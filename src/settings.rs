@@ -3,6 +3,14 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+pub const PRACTICE_WORLDS: [&str; 3] = ["practice0", "practice1", "practice2"];
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PracticeSettings {
+    pub enabled: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
@@ -48,6 +56,8 @@ pub struct Settings {
     pub port: u16,
     #[serde(default)]
     pub network: Network,
+    #[serde(default)]
+    pub practice: PracticeSettings,
     pub combat: Config,
     #[serde(default = "reach")]
     pub reach: f64,
@@ -137,7 +147,7 @@ impl Settings {
                 }
             }
         }
-        let cfg: Self = toml::Value::Table(table)
+        let mut cfg: Self = toml::Value::Table(table)
             .try_into()
             .map_err(|e: toml::de::Error| e.to_string())?;
         let n = &cfg.network;
@@ -152,6 +162,25 @@ impl Settings {
             || cfg.port == 0
         {
             return Err("Invalid network limits".into());
+        }
+        if cfg.practice.enabled {
+            for name in PRACTICE_WORLDS {
+                if cfg.instances.contains_key(name) {
+                    return Err(format!(
+                        "World {name} is reserved while Practice is enabled"
+                    ));
+                }
+                cfg.instances.insert(
+                    name.into(),
+                    Instance {
+                        void: false,
+                        radius: 48.,
+                        pvp: Some(true),
+                        reach: None,
+                        combat: None,
+                    },
+                );
+            }
         }
         cfg.populate(&mut crate::world::Worlds::default())?;
         Self::validate(cfg.combat, cfg.reach)?;
@@ -215,8 +244,35 @@ mod tests {
     #[test]
     fn safe_defaults() {
         let cfg = Settings::parse("port=25565\n[combat]").unwrap();
+        assert!(!cfg.practice.enabled);
+        assert!(cfg.instances.is_empty());
         assert!(cfg.network.bind.is_loopback());
         assert_eq!(cfg.network.max_players, 16);
+    }
+    #[test]
+    fn practice_worlds_follow_config_and_repeated_population() {
+        let cfg = Settings::parse("port=25565\n[combat]\n[practice]\nenabled=true").unwrap();
+        assert!(cfg.practice.enabled);
+        let mut worlds = crate::world::Worlds::default();
+        cfg.populate(&mut worlds).unwrap();
+        cfg.populate(&mut worlds).unwrap();
+        for name in PRACTICE_WORLDS {
+            assert!(worlds.inside(name, [0.5, 65., 0.5]));
+            assert!(!worlds.is_void(name));
+            assert_eq!(worlds.radius(name), 48.);
+            assert!(cfg.rules(name).0);
+            assert!(cfg.instances[name].combat.is_none());
+        }
+    }
+    #[test]
+    fn practice_reserves_names_only_when_enabled() {
+        let config =
+            "port=25565\n[combat]\n[instances.practice1]\nradius=32\n[practice]\nenabled=true";
+        assert!(Settings::parse(config).is_err());
+        let cfg = Settings::parse(&config.replace("true", "false")).unwrap();
+        assert_eq!(cfg.instances.len(), 1);
+        assert_eq!(cfg.instances["practice1"].radius, 32.);
+        assert!(Settings::parse("port=25565\n[combat]\n[practice]\nenable=true").is_err());
     }
     #[test]
     fn validation() {

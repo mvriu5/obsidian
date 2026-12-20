@@ -3,6 +3,12 @@ use crate::stack::{Item, Stack};
 
 pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), String> {
     let cfg = Settings::load()?;
+    if cfg.practice.enabled != rt.cfg.practice.enabled {
+        return Err("Practice enable/disable requires restart".into());
+    }
+    if players.iter().any(|a| a.before_match.is_some()) {
+        return Err("Finish active duels before reload".into());
+    }
     if cfg.view_distance != rt.cfg.view_distance
         || cfg.network != rt.cfg.network
         || cfg.port != rt.cfg.port
@@ -45,6 +51,8 @@ pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), Str
     rt.worlds = worlds;
     rt.cfg = cfg;
     rt.plugins = plugins;
+    let actions = rt.practice.reset();
+    practice::apply(players, rt, actions);
     rt.overrides.clear();
     for a in players.iter_mut() {
         a.admin = admin(&rt.cfg, &a.name, a.local_owner);
@@ -57,10 +65,7 @@ pub(super) fn reload(players: &mut [Player], rt: &mut Runtime) -> Result<(), Str
         a.diagnostics = Default::default();
         a.debug = false;
         a.hitboxes = false;
-        a.emit(crate::commands::tree(
-            a.admin,
-            &rt.plugins.commands(a.admin),
-        ));
+        a.emit(crate::commands::tree(a.admin, &rt.commands(a.admin)));
     }
     Ok(())
 }
@@ -219,6 +224,18 @@ pub(super) fn handle(
         return;
     }
     let parts = parts.collect::<Vec<_>>();
+    if rt.cfg.practice.enabled {
+        if parts
+            .first()
+            .is_some_and(|cmd| practice::COMMANDS.contains(cmd))
+        {
+            practice::command(players, rt, actor, &parts.join(" "));
+            return;
+        }
+        if parts.is_empty() || parts == ["help"] {
+            players[i].chat("/obsidian practice | kits | queue | duel | accept | deny | leave");
+        }
+    }
     let admin = players[i].admin;
     let world = players[i].world.clone();
     if let Some(first) = parts.first()
@@ -274,8 +291,8 @@ pub(super) fn handle(
         ),
         ["plugins"] => format!(
             "Plugins ({}): {}",
-            rt.plugins.names().len(),
-            rt.plugins.names().join(", ")
+            rt.plugin_names().len(),
+            rt.plugin_names().join(", ")
         ),
         ["debug", key] => players[i].diagnostics.toggle(key),
         ["reload"] => match reload(players, rt) {

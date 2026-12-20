@@ -153,6 +153,9 @@ impl Player {
         self.hp = 0.;
         self.dead = true;
         self.diagnostics.death_sent = false;
+        if self.before_match.is_some() {
+            return;
+        }
         self.emit(self.vitals());
         self.emit(ui::death(self.id, reason));
     }
@@ -177,6 +180,9 @@ impl Player {
         now: u64,
         rt: &mut Runtime,
     ) -> io::Result<bool> {
+        if self.dead && self.before_match.is_some() && kind == 12 {
+            return Ok(true);
+        }
         if self.dead && kind == 12 && int(&mut r)? == 0 && r.is_empty() {
             if !self.diagnostics.death_sent {
                 self.cancel_use();

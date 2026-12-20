@@ -4,6 +4,8 @@ mod containers;
 mod control;
 #[path = "features.rs"]
 mod features;
+#[path = "practice.rs"]
+mod practice;
 #[path = "storage.rs"]
 mod storage;
 use crate::ui;
@@ -42,6 +44,7 @@ pub enum Event {
     Command(String),
 }
 struct Player {
+    before_match: Option<Box<Player>>,
     admin: bool,
     local_owner: bool,
     debug: bool,
@@ -100,6 +103,7 @@ fn message(kind: i32, s: &str) -> Packet {
 impl Player {
     fn new(id: i32, uuid: [u8; 16], name: String, out: SyncSender<Packet>, home: [f64; 3]) -> Self {
         Self {
+            before_match: None,
             admin: false,
             local_owner: false,
             debug: false,
@@ -177,6 +181,9 @@ impl Player {
         p::movement(self.id, self.pos, self.yaw, self.pitch, self.ground)
     }
     fn teleport(&mut self, pos: [f64; 3]) {
+        self.teleport_facing(pos, 0., 0.)
+    }
+    fn teleport_facing(&mut self, pos: [f64; 3], yaw: f32, pitch: f32) {
         self.cancel_use();
         self.forward = false;
         self.step_distance = 0.;
@@ -188,10 +195,9 @@ impl Player {
         self.velocity = [0.; 3];
         self.sprint = false;
         self.ground = world::ground(pos);
-        self.yaw = 0.;
-        self.pitch = 0.;
-
-        self.emit(join::teleport(self.pos, self.ticket));
+        self.yaw = yaw;
+        self.pitch = pitch;
+        self.emit(join::correction(self.pos, self.ticket, yaw, pitch));
     }
     fn reset(&mut self) {
         self.dead = false;
@@ -208,7 +214,8 @@ impl Player {
     }
     fn attack(&mut self, others: &mut [Player], target: i32, now: u64, rt: &mut Runtime) {
         let (pvp, reach, c) = rt.rules(&self.world);
-        if !pvp
+        if (self.before_match.is_some() && !rt.practice.fighting(self.id))
+            || !pvp
             || !self.ready
             || self.pending
             || self.container.is_some()
@@ -499,7 +506,10 @@ impl Player {
                         self.die("Fell into the void");
                         return Ok(());
                     }
-                    if !rt.worlds.inside(&self.world, next)
+                    if (self.before_match.is_some()
+                        && !rt.practice.fighting(self.id)
+                        && next != self.pos)
+                        || !rt.worlds.inside(&self.world, next)
                         || rt.plugins.event(12, self.id, 0, (next[1] * 100.) as i32) & 1 != 0
                     {
                         self.correct();
@@ -575,6 +585,8 @@ impl Runtime {
     }
 }
 struct Runtime {
+    practice: obsidian_practice::Practice,
+    practice_time: u64,
     containers: containers::Store,
     access: storage::Access,
     spawns: std::collections::BTreeMap<String, [f64; 3]>,
@@ -675,13 +687,13 @@ fn add(
         a.batch(a.inventory.sync());
     }
     a.emit(ui::tab("Obsidian", "Java 26.4.1"));
+    if rt.cfg.practice.enabled {
+        a.chat("Practice · /obsidian queue classic · /obsidian duel <Name> · /obsidian kits");
+    }
     a.emit(ui::border(rt.worlds.radius(&a.world)));
 
     a.batch(rt.projectiles.visible(&a.world));
-    a.emit(crate::commands::tree(
-        a.admin,
-        &rt.plugins.commands(a.admin),
-    ));
+    a.emit(crate::commands::tree(a.admin, &rt.commands(a.admin)));
     a.emit(visuals::speed(a.id, false, false));
     arrive(&mut a, players);
     println!("+ {}", a.name);
@@ -713,7 +725,7 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
             Err(e) => eprintln!("Rejected: {e}"),
         },
         ["performance"] => println!("{}", m.report()),
-        ["plugins"] => println!("{:?}", rt.plugins.names()),
+        ["plugins"] => println!("{:?}", rt.plugin_names()),
         ["version"] => println!("Obsidian {}", env!("CARGO_PKG_VERSION")),
         ["list"] => {
             println!("players={}", players.len());
@@ -748,6 +760,22 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
             println!("created={ok}")
         }
         ["create", name] => println!("created={}", rt.worlds.create(name)),
+        ["remove" | "border", name, ..]
+            if storage::reserved(&rt.cfg, name)
+                || players
+                    .iter()
+                    .any(|a| a.before_match.as_ref().is_some_and(|p| p.world == *name)) =>
+        {
+            println!("World reserved by Practice")
+        }
+        ["move", name, dest]
+            if storage::reserved(&rt.cfg, dest)
+                || players
+                    .iter()
+                    .any(|a| a.name.eq_ignore_ascii_case(name) && a.before_match.is_some()) =>
+        {
+            println!("Practice arena is private")
+        }
         ["remove", name] => println!(
             "removed={}",
             !rt.cfg.instances.contains_key(*name)
@@ -832,6 +860,8 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
 pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     world::set_view(cfg.view_distance);
     let mut rt = Runtime {
+        practice: Default::default(),
+        practice_time: 0,
         containers: Default::default(),
         access: match storage::Access::load() {
             Ok(a) => a,
@@ -859,6 +889,10 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     }
     if let Err(e) = rt.restore() {
         eprintln!("World load failed: {e}");
+        return;
+    }
+    if let Err(e) = practice::setup(&mut rt) {
+        eprintln!("Practice: {e}");
         return;
     }
     let start = Instant::now();
@@ -928,6 +962,10 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
         }
         while let Some(i) = players.iter().position(|a| a.closed) {
             let mut a = players.swap_remove(i);
+            if rt.cfg.practice.enabled {
+                let actions = rt.practice.disconnect(a.id);
+                practice::apply(&mut players, &mut rt, actions);
+            }
             a.close_container(&mut rt);
             if let Err(e) = rt.save_leaving(&a) {
                 eprintln!("Player save failed for {}: {e}", a.name)
@@ -952,6 +990,7 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
             m.tick_late_ms = m.tick_late_ms.max((time - next).as_secs_f64() * 1000.);
             m.ticks += 1;
             simulation::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);
+            practice::tick(&mut players, &mut rt);
             rt.plugins
                 .event(5, 0, 0, (start.elapsed().as_millis() / 50) as i32);
             features::tick(&mut players, &mut rt, start.elapsed().as_millis() as u64);

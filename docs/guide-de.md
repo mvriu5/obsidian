@@ -1,14 +1,26 @@
-# Obsidian 0.7.0
+# Obsidian 0.8.0
 
 Eigenständiger Rust-Server für Minecraft Java 26.4.1 (Protokoll 779). Ziel ist klassisches PvP mit einem modernen Client. Spielmodi bleiben Plugins. Die Standardwelt ist flach. Spieler starten ohne Kit. Zum Spielen braucht man keine Befehle.
 
 ## Lokal starten
 
-1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.7.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
+1. Einen laufenden Vorgänger in seiner Konsole mit `stop` beenden. `Start.cmd` öffnet `obsidian-0.8.exe` aus dem Projektordner. Fehlt die Datei, nutzt das Skript Cargo.
 2. In Java 26.4.1 direkt mit `127.0.0.1:25565` verbinden. Standardmäßig gibt es 16 Plätze.
 3. Mit `/obsidian help` oder Tab die verfügbaren Befehle anzeigen. Die Konsole mit `obsidian stop` sauber schließen.
 
 `obsidian.toml` steuert den Server. Oberhalb von `[network]` sind `view_distance = 3` (2 bis 12), `operators = ["Spielername"]`, `pvp` und `reach` möglich. Bei leerer Operatorliste und `local_admin = true` erhält im lokalen Offline-Test der erste Spieler einer leeren Sitzung Adminrechte. Namen sind dort ungeprüft. Keine Tunnel oder Portfreigaben verwenden. Änderungen am Netzwerk und an der Sichtweite benötigen einen Neustart.
+
+## Practice
+
+![Citadel, Oasis und Glacier](images/practice.svg)
+
+Für ein schnelles 1v1 geben beide Spieler `/obsidian queue classic` ein. Die Warteschlangen sind pro Kit getrennt. Zur Auswahl stehen `classic` mit Eisenausrüstung, Angel und Bogen, `nodebuff` mit Heiltränken und Enderperlen sowie `combo` mit kürzerer Trefferimmunität.
+
+Mit `/obsidian duel Alex nodebuff` forderst du Alex direkt heraus. Alex hat 30 Sekunden für `/obsidian accept` oder `/obsidian deny`. Bei mehreren Anfragen den Namen anhängen. `/obsidian leave` verlässt die Warteschlange oder gibt das laufende Duell auf. `/obsidian practice` zeigt die Hilfe und `/obsidian kits` die verfügbaren Kits.
+
+Drei Paare können gleichzeitig spielen. Die Arenen wechseln bei jedem Start. Nach drei Sekunden Countdown beginnt das Duell. Nach zehn Minuten endet es automatisch. Ein Disconnect zählt als Aufgabe. Vor dem Duell vorhandene Gegenstände, Position, Leben und XP werden wiederhergestellt. Die temporären Kits bleiben in der Arena.
+
+Das native Rust-Plugin ist in der mitgelieferten Konfiguration aktiviert. Ohne `[practice]` mit `enabled = true` bleibt es deaktiviert. Zum Umschalten neu starten. Die Namen `practice0` bis `practice2` sind bei aktivem Plugin reserviert. Laufende Duelle vor einem Reload abschließen. Das ältere Wasm-Beispiel `duel.wat.example` bitte deaktiviert lassen.
 
 ## Im Spiel
 
@@ -118,6 +130,7 @@ node tools/plugin-test.mjs target/debug/obsidian.exe
 node tools/terrain-test.mjs target/debug/obsidian.exe
 node tools/container-test.mjs target/debug/obsidian.exe
 node tools/automation-test.mjs target/debug/obsidian.exe
+node tools/practice-test.mjs target/debug/obsidian.exe
 node tools/verify-server.mjs target/debug/obsidian.exe 10 45
 node tools/persistence-test.mjs target/debug/obsidian.exe
 node tools/velocity-test.mjs target/debug/obsidian.exe

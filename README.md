@@ -2,7 +2,7 @@
 
 # Obsidian
 
-Obsidian is a Minecraft Java Edition server written in Rust. Connect with a **Java 26.4.1** client to play with **1.7.10-inspired melee combat**. The server handles the protocol, physics, inventory and world simulation. WebAssembly plugins add game modes.
+Obsidian is a Minecraft Java Edition server written in Rust. Connect with a **Java 26.4.1** client to play with **1.7.10-inspired melee combat**. The server handles the protocol, physics, inventory and world simulation. The native Practice plugin runs 1v1 matches. WebAssembly modules can extend the server at runtime.
 
 [Quick start](#quick-start) · [Combat](#combat) · [Worlds and player data](#worlds-and-player-data) · [Plugins](#plugins) · [Testing](#testing) · [German guide](docs/guide-de.md)
 
@@ -24,7 +24,28 @@ On Windows, `Start.cmd` also works. It uses the matching prebuilt executable whe
 2. Walk around the flat starter world or connect a second player. You start empty-handed.
 3. Use `/obsidian help` in chat to see your commands. Type `obsidian stop` in the server console to save and shut down.
 
-## What's in 0.7
+## Practice 1v1
+
+![Citadel, Oasis and Glacier rendered from their block layouts](docs/images/practice.svg)
+
+Join with two Java clients. Both players can type `/obsidian queue classic` to play their first match. For a private duel, challenge a player by name.
+
+| Command | What it does |
+| --- | --- |
+| `/obsidian practice` | Show help |
+| `/obsidian kits` | List the kit names |
+| `/obsidian queue [kit]` | Wait for the next player in the same kit queue |
+| `/obsidian duel Alex nodebuff` | Send Alex a challenge valid for 30 seconds |
+| `/obsidian accept [name]` or `/obsidian deny [name]` | Respond to a challenge |
+| `/obsidian leave` | Leave the queue, cancel a challenge or forfeit a match |
+
+**Classic** gives both players iron gear, a rod, a bow and three golden apples. **NoDebuff** uses enchanted diamond gear, healing and speed potions and pearls. **Combo** shortens the damage immunity window to five ticks and includes 32 golden apples.
+
+Three arenas rotate between matches. Up to three pairs can play concurrently. Each match has a three-second countdown and a ten-minute time limit. Players return to their previous location with their original inventory, health and XP. Disconnecting forfeits a match. Persistent saves always use the pre-match profile.
+
+The [Practice crate](plugins/practice) is compiled with the server. The shipped configuration enables it. Existing installations can add `[practice]` with `enabled = true` and restart. The world names `practice0`, `practice1` and `practice2` are reserved while enabled. Finish duels before reloading. The separate Wasm duel example changes server-wide join and combat rules and should stay inactive when using Practice.
+
+## What's in 0.8
 
 - **Movement** — Ground and air acceleration, momentum when turning, collision checks and ping-aware recovery. A normal jump off a three-block ledge is safe.
 - **PvP** — Sprint resets, sword blocking, separate air knockback, directional hurt feedback and hit checks against recent target positions.
@@ -49,17 +70,17 @@ These controls require operator access. The first player joining an empty local 
 
 ### Tune one world
 
-The example below adds a world named `practice`. Put it at the end of `obsidian.toml`, reload, then run `obsidian move Alex practice` in the console. A world with its own combat table uses built-in defaults for unspecified combat values. The numbers below are starting points for playtesting.
+The example below adds a world named `training`. Put it at the end of `obsidian.toml`, reload, then run `obsidian move Alex training` in the console. A world with its own combat table uses built-in defaults for unspecified combat values. The numbers below are starting points for playtesting.
 
 ```toml
-[instances.practice]
+[instances.training]
 radius = 128
 reach = 3.0
 
-[instances.practice.combat]
+[instances.training.combat]
 hurt_resistance_ticks = 10
 
-[instances.practice.combat.knockback]
+[instances.training.combat.knockback]
 horizontal = 0.40
 vertical = 0.40
 vertical_limit = 0.40
@@ -127,6 +148,7 @@ node tools/persistence-test.mjs target/debug/obsidian
 node tools/terrain-test.mjs target/debug/obsidian
 node tools/container-test.mjs target/debug/obsidian
 node tools/automation-test.mjs target/debug/obsidian
+node tools/practice-test.mjs target/debug/obsidian
 node tools/online-test.mjs target/debug/obsidian
 node tools/plugin-test.mjs target/debug/obsidian
 node tools/velocity-test.mjs target/debug/obsidian

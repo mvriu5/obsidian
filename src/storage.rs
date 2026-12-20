@@ -197,6 +197,9 @@ fn player_path(uuid: [u8; 16], name: &str, verified: bool) -> PathBuf {
 fn verified(cfg: &Settings) -> bool {
     cfg.network.online_mode || std::env::var_os("OBSIDIAN_VELOCITY_SECRET").is_some()
 }
+pub(super) fn reserved(cfg: &Settings, world: &str) -> bool {
+    cfg.practice.enabled && crate::settings::PRACTICE_WORLDS.contains(&world)
+}
 pub(super) fn load_player(a: &mut Player, rt: &Runtime) -> Result<bool, String> {
     // Validate the default destination too, including old and deceased profiles.
     // A configured spawn may now hang over a void or intersect a changed block.
@@ -244,6 +247,7 @@ pub(super) fn load_player(a: &mut Player, rt: &Runtime) -> Result<bool, String> 
     a.items.exhaustion = s.exhaustion;
     if s.version == 2
         && let Some(location) = s.location
+        && !reserved(&rt.cfg, &location.world)
     {
         let home = rt.spawn_point(&location.world, a.original_home);
         location.restore(a, &rt.worlds, &rt.blocks, home);
@@ -255,6 +259,11 @@ fn profiles(players: &[Player], cfg: &Settings) -> Result<Profiles, String> {
     players
         .iter()
         .map(|a| {
+            // Disconnect, shutdown and periodic saves all use the same pre-match profile.
+            let a = a.before_match.as_deref().unwrap_or(a);
+            if reserved(cfg, &a.world) {
+                return Err("Missing original player state during Practice".into());
+            }
             let dead = a.dead || a.hp <= 0.;
             let s = Profile {
                 version: 2,
@@ -347,6 +356,19 @@ impl Runtime {
             return Ok(());
         }
         let saved: Save = read(path)?;
+        // Never overwrite an existing operator-created world with a generated arena.
+        if let Some(name) = saved
+            .blocks
+            .keys()
+            .chain(saved.borders.keys())
+            .chain(saved.spawns.keys())
+            .chain(saved.void.iter())
+            .find(|name| reserved(&self.cfg, name))
+        {
+            return Err(format!(
+                "Saved world {name} conflicts with Practice. Disable Practice before moving this world."
+            ));
+        }
         for (name, radius) in saved.borders {
             if !self.worlds.contains(&name) && !self.worlds.create(&name) {
                 return Err("Invalid saved world".into());
@@ -374,10 +396,18 @@ impl Runtime {
     }
     fn snapshot(&self) -> Save {
         let mut save = Save {
-            spawns: self.spawns.clone(),
+            spawns: self
+                .spawns
+                .iter()
+                .filter(|(w, _)| !reserved(&self.cfg, w))
+                .map(|(w, p)| (w.clone(), *p))
+                .collect(),
             ..Default::default()
         };
         for w in self.worlds.names() {
+            if reserved(&self.cfg, w) {
+                continue;
+            }
             save.blocks.insert(w.into(), self.blocks.snapshot(w));
             if !self.cfg.instances.contains_key(w) {
                 save.borders.insert(w.into(), self.worlds.radius(w));
@@ -388,6 +418,15 @@ impl Runtime {
         }
         save
     }
+    fn persistent_containers(&self) -> containers::Store {
+        let mut store = self.containers.clone();
+        if self.cfg.practice.enabled {
+            for name in crate::settings::PRACTICE_WORLDS {
+                store.remove(name);
+            }
+        }
+        store
+    }
     pub(super) fn persist(&mut self, players: &[Player]) -> Result<(), String> {
         let plugins = self.plugins.flush().map_err(|e| e.to_string());
         if let Err(e) = self.writer.wait() {
@@ -395,7 +434,9 @@ impl Runtime {
         };
         let accounts = profiles(players, &self.cfg).and_then(store_profiles);
         store(&self.snapshot())?;
-        self.containers.save().map_err(|e| e.to_string())?;
+        self.persistent_containers()
+            .save()
+            .map_err(|e| e.to_string())?;
         accounts.and(plugins)
     }
     pub(super) fn autosave(&mut self, players: &[Player]) {
@@ -406,7 +447,7 @@ impl Runtime {
             eprintln!("Autosave: {e}")
         }
         let save = self.snapshot();
-        let containers = self.containers.clone();
+        let containers = self.persistent_containers();
         let accounts = profiles(players, &self.cfg);
         self.writer.0 = Some(std::thread::spawn(move || {
             store(&save)?;
@@ -470,6 +511,16 @@ pub(super) fn manage(
                 p.closed = true
             }
             return Ok("Access updated".into());
+        }
+        [_, world, ..] if reserved(&rt.cfg, world) => {
+            return Err("Practice arenas are managed by the plugin".into());
+        }
+        ["spawn" | "reset" | "import", world, ..]
+            if players
+                .iter()
+                .any(|a| a.before_match.as_deref().is_some_and(|p| p.world == *world)) =>
+        {
+            return Err("A Practice player will return to this world".into());
         }
         ["spawn", world, x, y, z] if rt.worlds.contains(world) => {
             let parse = |v: &str| {
@@ -554,6 +605,26 @@ mod tests {
     fn player() -> Player {
         let (out, _) = std::sync::mpsc::sync_channel(5);
         Player::new(1, [2; 16], "Alex".into(), out, [1., 64., 1.])
+    }
+    #[test]
+    fn practice_preserves_original_profile_even_on_death() {
+        let mut cfg: Settings =
+            toml::from_str("port=25565\n[combat]\n[practice]\nenabled=true").unwrap();
+        let mut original = player();
+        original.hp = 16.;
+        original.xp = 12;
+        original.items.food = 13;
+        original.pos = [7., 64., 4.];
+        let expected = profiles(std::slice::from_ref(&original), &cfg).unwrap();
+        let mut active = player();
+        active.world = "practice1".into();
+        active.dead = true;
+        active.inventory.sword();
+        assert!(profiles(std::slice::from_ref(&active), &cfg).is_err());
+        active.before_match = Some(Box::new(original));
+        assert_eq!(profiles(&[active], &cfg).unwrap(), expected);
+        cfg.practice.enabled = false;
+        assert!(!reserved(&cfg, "practice1"));
     }
     #[test]
     fn legacy_profile_still_deserializes() {

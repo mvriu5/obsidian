@@ -6,6 +6,10 @@ operators = []
 pvp = true
 reach = 3.0
 
+# Reserve practice0, practice1 and practice2 for managed 1v1 arenas.
+[practice]
+enabled = true
+
 [network]
 bind = "127.0.0.1"
 online_mode = false

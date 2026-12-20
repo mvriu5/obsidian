@@ -1,14 +1,15 @@
 [package]
 name = "obsidian"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 publish = false
 
 [workspace]
-members = ["obsidian-combat"]
+members = ["obsidian-combat","plugins/practice"]
 resolver = "3"
 
 [dependencies]
+obsidian-practice = { path = "plugins/practice" }
 obsidian-combat = { path = "obsidian-combat" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
