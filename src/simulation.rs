@@ -126,6 +126,12 @@ impl Player {
         }
         self.physics.record(now, self.pos, self.sneak);
         self.check_workbench(rt);
+        let lobby = rt.cfg.lobby() && self.world == "lobby";
+        if lobby && self.pos[1] < 80. {
+            self.teleport(self.home);
+            self.broadcast(others, self.movement());
+            return;
+        }
         if self.pos[1] < -120. && rt.worlds.is_void(&self.world) {
             self.die("Fell into the void");
             return;
@@ -138,7 +144,9 @@ impl Player {
                 vec![self.use_flags(), self.inventory.full_equipment(self.id)],
             )
         }
-        self.environment(damage, others);
+        if !lobby {
+            self.environment(damage, others);
+        }
         if self.dead {
             return;
         }
@@ -177,7 +185,9 @@ impl Player {
                 }
                 self.broadcast(others, self.movement());
             }
-            self.land(s.damage, others);
+            if !lobby {
+                self.land(s.damage, others);
+            }
             if self.dead {
                 return;
             }
@@ -185,7 +195,8 @@ impl Player {
 
         let mut drawn = 0;
         let mut separation = [0_f64; 3];
-        let resolve = !self.pending
+        let resolve = !lobby
+            && !self.pending
             && self.ground
             && (now / 50).is_multiple_of(4)
             && !self.physics.recent_impulse(now);
