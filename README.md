@@ -24,6 +24,10 @@ On Windows, `Start.cmd` also works. It uses the matching prebuilt executable whe
 2. Explore Astral Court or connect a second player to start a duel. New profiles start empty-handed.
 3. Use `/obsidian help` in chat to see your commands. Type `obsidian stop` in the server console to save and shut down.
 
+## Practice Lab
+
+Use [Practice Lab](tools/lab/README.md) to play against a local test client or schedule a finite series of duels. On Windows, run **Start-Lab.cmd** with Node.js 22+ and the local obsidian-0.16.exe build. The dashboard opens on 127.0.0.1:8765 and a separate empty test server on 127.0.0.1:25566. Players and matches require explicit actions. The normal server and its data stay separate.
+
 ## Practice
 
 ![Citadel, Oasis and Glacier rendered from their block layouts](docs/images/practice.svg)

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Practice Lab · Obsidian</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <svg viewBox="0 0 32 36" width="28" height="32" aria-hidden="true">
+      <path d="M16 0 31 10 29 26 16 36 2 26 1 10Z" fill="#7444cc"/>
+      <path d="M16 0 1 10 14 15 31 10Z" fill="#c6a9ff"/>
+      <path d="M14 15 16 36 2 26 1 10Z" fill="#9460f2"/>
+      <path d="M16 0 14 15 16 36 22 13Z" fill="#e1ceff"/>
+    </svg>
+    <strong>OBSIDIAN</strong><span class="slash">/</span><span>Practice Lab</span>
+    <span id="connection" role="status">Verbinde …</span>
+  </div>
+</header>
+<main class="wrap">
+  <section class="hero">
+    <svg viewBox="0 0 510 185" aria-hidden="true" preserveAspectRatio="xMaxYMid slice">
+      <defs>
+        <pattern id="grid" width="62" height="32" patternUnits="userSpaceOnUse">
+          <path d="M0 0 62 32 M0 32 62 0" fill="none" stroke="#b09bfc" stroke-opacity=".16"/>
+        </pattern>
+        <g id="crystal">
+          <path fill="#8454f0" d="M0 0 -18 -33 -14 -83 0 -107 18 -77 14 -33Z"/>
+          <path fill="#3f258d" d="M0 0 14 -33 18 -77 1 -68Z"/>
+          <path fill="#d0a6ff" d="M0 -107 -14 -83 1 -68Z"/>
+          <path fill="#ac76ff" d="M-14 -83 1 -68 0 0 -10 -38Z"/>
+        </g>
+        <g id="block">
+          <path fill="#20153d" d="M0 0 46 -23 92 0 92 24 46 47 0 24Z"/>
+          <path fill="#453172" d="M0 0 46 -23 92 0 46 23Z"/>
+          <path fill="#322259" d="M0 0 46 23 46 47 0 24Z"/>
+          <path d="M0 0 46 23 92 0" fill="none" stroke="#9e70ff"/>
+        </g>
+      </defs>
+      <rect width="510" height="185" fill="url(#grid)"/>
+      <path d="M130 182 211 81 246 119 292 57 321 102 371 25 422 110 477 51 510 92V185Z" fill="#35235d"/>
+      <circle cx="330" cy="106" r="95" fill="#9952ff" fill-opacity=".08" stroke="#b187ff" stroke-opacity=".32"/>
+      <g transform="translate(192 144)">
+        <use href="#block" x="92" y="-25"/><use href="#block" x="46"/><use href="#block" x="138"/>
+        <use href="#block" x="92" y="24"/><use href="#block" x="184" y="24"/><use href="#block" y="24"/>
+      </g>
+      <use href="#crystal" transform="translate(330 136) rotate(9) scale(1.13)"/>
+      <use href="#crystal" transform="translate(310 140) rotate(-23) scale(.66)"/>
+      <use href="#crystal" transform="translate(357 148) rotate(35) scale(.58)"/>
+      <use href="#crystal" transform="translate(257 75) rotate(-10) scale(.21)"/>
+      <use href="#crystal" transform="translate(425 87) rotate(25) scale(.3)"/>
+      <path fill="#eee7ff" d="m287 20 2 8 7 2-7 2-2 8-2-8-7-2 7-2Zm107 54 1 5 5 1-5 1-1 5-1-5-5-1 5-1ZM225 101l2 5 5 2-5 1-2 5-1-5-5-1 5-2Z"/>
+    </svg>
+    <div>
+      <span class="eyebrow">Lokale Testumgebung</span>
+      <h1>Practice Lab</h1>
+      <p>Eigene Testinstanz mit separater Elo. Kopiere die Adresse für die Java-Direktverbindung.</p>
+      <button id="copy" title="Serveradresse kopieren"><code id="address">127.0.0.1:25566</code><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M4 13H3V3h10v1"/></svg></button>
+    </div>
+  </section>
+  <noscript>Bitte JavaScript aktivieren.</noscript>
+  <div class="layout">
+    <div>
+      <section>
+        <div class="head"><h2>Testspieler</h2><span id="total" class="badge">0 verbunden</span><button class="plain push" id="clear" disabled>Alle trennen</button></div>
+        <form id="add">
+          <div class="row">
+            <label>Spielername<input name="username" value="LabNova" pattern="[A-Za-z0-9_]{3,16}" maxlength="16" autocomplete="off" required></label>
+            <label>Verhalten<select name="mode"></select></label>
+            <button class="primary" disabled>＋ Verbinden</button>
+          </div>
+          <label class="check"><input type="checkbox" name="autoAccept" checked> Duelle und Party-Einladungen automatisch annehmen</label>
+        </form>
+        <div id="empty">
+          <svg width="50" height="50" viewBox="0 0 50 50" fill="none" stroke="#9b7de4" stroke-width="2" aria-hidden="true">
+            <path d="M8 14 25 5 42 14 42 34 25 44 8 34ZM8 14 25 23 42 14M25 23V44"/>
+            <path d="m12 23 4 2m4 2 3 2" stroke-width="4"/>
+          </svg>
+          <h3>Noch kein Testspieler verbunden</h3>
+          <p>Verbinde deinen Java-Client mit dem Testserver. Füge hier einen Gegner hinzu und fordere ihn im Spiel heraus.</p>
+          <code id="hint">/obsidian duel LabNova classic</code>
+        </div>
+        <div id="players" aria-label="Spielerauswahl"></div>
+        <div id="control" hidden>
+          <div class="head"><h3 id="selected"></h3><button class="plain push danger" id="remove">Trennen</button></div>
+          <form id="configure">
+            <div class="row">
+              <label>Verhalten<select name="mode"></select></label>
+              <label>Zielspieler<input name="target" placeholder="Automatisch" autocomplete="off" pattern="[A-Za-z0-9_]{3,16}" maxlength="16"></label>
+              <button>Speichern</button>
+            </div>
+            <label class="check"><input type="checkbox" name="autoAccept"> Duelle und Party-Einladungen automatisch annehmen</label>
+          </form>
+          <h3>Aktionen</h3>
+          <div class="row">
+            <label>Kit<select id="kit" name="kit"></select></label>
+            <button data-cmd="queue $kit">Unranked</button>
+            <button data-cmd="ranked $kit">Ranked</button>
+          </div>
+          <div class="row">
+            <label>Spieler im Spiel<input id="other" placeholder="Dein Name" pattern="[A-Za-z0-9_]{3,16}" maxlength="16" required></label>
+            <button data-cmd="duel $other $kit">Duell</button>
+            <button data-cmd="party invite $other">Party einladen</button>
+            <button data-cmd="spectate $other">Zuschauen</button>
+          </div>
+          <div class="row actions">
+            <button data-cmd="accept">Annehmen</button>
+            <button data-cmd="deny">Ablehnen</button>
+            <button data-cmd="rematch">Revanche</button>
+            <button data-cmd="party accept">Party beitreten</button>
+            <button data-cmd="leave">Verlassen / Aufgeben</button>
+          </div>
+          <form id="command" class="row">
+            <label>Practice-Befehl<input name="line" placeholder="party split classic" maxlength="80" required></label>
+            <button>Senden</button>
+          </form>
+          <small>Das Tool ergänzt <code>/obsidian</code> vor dem Befehl.</small>
+        </div>
+      </section>
+    </div>
+    <div>
+      <section>
+        <div class="head"><h2>Testserie</h2><span id="runState" class="badge push">Inaktiv</span></div>
+        <form id="run">
+          <fieldset id="options">
+            <label>Szenario<select name="scenario">
+              <option value="rotation">Kit-Rotation</option><option value="ranked">Ranked</option>
+              <option value="disconnect">Verbindungsabbruch</option><option value="party">Party · 2v2</option><option value="builduhc">BuildUHC</option>
+            </select></label>
+            <div class="row">
+              <label>Spieler<input name="count" type="number" min="2" max="32" value="2" step="2" required></label>
+              <label>Runden<input name="limit" type="number" min="1" max="100" value="3" required></label>
+              <label>Kit<select name="kit"></select></label>
+            </div>
+          </fieldset>
+          <p id="scenarioHint"></p>
+          <button class="primary wide" id="start" disabled>▷ &nbsp; Testserie starten</button>
+          <button type="button" class="danger wide" id="stop" hidden>■ &nbsp; Testserie stoppen</button>
+        </form>
+        <div id="results" hidden>
+          <strong id="summary"></strong>
+          <div class="metrics"></div>
+          <p id="detail"></p>
+        </div>
+      </section>
+      <section>
+        <div class="head"><h2>Ereignisse</h2><button class="plain push" id="pause">Pausieren</button></div>
+        <ol id="events"></ol>
+      </section>
+    </div>
+  </div>
+</main>
+<div role="status" id="toast" hidden></div>
+</body>
+</html>

@@ -1,0 +1,94 @@
+// Static fixtures only. No listener, game process, timers or test player.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {plan,command,config,update} from './rules.mjs';
+import {verifyGroup,verifyScore} from './scenarios.mjs';
+import {settings} from './sandbox.mjs';
+import {handler} from './main.mjs';
+import {Lab} from './lab.mjs';
+
+test('practice-only command grammar and name limits',()=>{
+  assert.equal(command('/obsidian duel Marius classic'),'duel Marius classic');
+  for(const s of ['party 2v2 nodebuff','accept Steve','party accept Alex','ranked combo','vote Ember','rematch'])
+    assert.equal(command(s),s);
+  for(const s of ['stop','give Alex stone','queue classic\nstop','queue bot','party invite a','duel','whitelist on'])
+    assert.throws(()=>command(s));
+  assert.throws(()=>config({name:'invalid space'}));
+});
+test('limits and room size',()=>{
+  const base={scenario:'party',count:4,limit:10,kit:'combo'};
+  assert.deepEqual(plan(base),base);
+  for(const opts of [{count:2},{count:36},{limit:0},{limit:101},{limit:1.5},{kit:'other'}])
+    assert.throws(()=>plan({...base,...opts}));
+  assert.equal(plan({...base,scenario:'builduhc'}).kit,'builduhc');
+});
+test('only system invitations can trigger auto accept',()=>{
+  const p={autoAccept:true,status:'Lobby'};
+  const msg=text=>update(p,{type:'chat',text});
+  assert.equal(msg('<Alex> Steve fordert dich heraus (classic).'),undefined);
+  assert.equal(msg('Steve fordert dich heraus (classic). /obsidian accept Steve'),'accept Steve');
+  assert.equal(msg('Alex lädt dich in die Party ein. /obsidian party accept (30s)'),'party accept Alex');
+  msg('classic gegen Alex auf Oasis. Start in 3...');
+  assert.equal(p.status,'Countdown');
+  assert.equal(p.opponent,'Alex');
+  assert.equal(msg('Steve fordert dich heraus (classic).'),undefined);
+  msg('Los!');
+  assert.equal(p.status,'Kampf');
+  msg('3 Treffer | 12.5 Schaden | +16 Elo');
+  update(p,{type:'teleport',pos:[0.5,92,-17.5]});
+  msg('Du hast gewonnen!');
+  assert.deepEqual([p.status,p.delta,p.result],['Lobby',16,'win']);
+});
+test('isolation, team and Elo checks reject inconsistent observations',()=>{
+  const rows=[1,2,3,4].map(id=>({name:'Lab'+id,kit:'classic',team:id<3?1:2,map:'Oasis',
+    result:id<3?'win':'loss',client:{id,slots:{36:{item:1068}},peers:new Set([1,2,3,4].filter(i=>i!==id))}}));
+  verifyGroup(rows,'classic');
+  verifyScore(rows,false);
+  rows[0].client.peers.add(9);
+  assert.throws(()=>verifyGroup(rows,'classic'));
+  const score=[{result:'win',delta:16},{result:'loss',delta:-16}];
+  verifyScore(score,true);
+  assert.throws(()=>verifyScore(score,false));
+  score[0].delta=17;
+  assert.throws(()=>verifyScore(score,true));
+});
+test('isolated config and empty dashboard on import',()=>{
+  const cfg=settings(25566);
+  assert.match(cfg,/bind="127.0.0.1"/);
+  assert.match(cfg,/local_admin=false/);
+  const state=new Lab({ready:false,port:25566}).state();
+  assert.equal(state.connected,0);
+  assert.equal(state.run,null);
+});
+test('dashboard rejects foreign origins and hosts without using any sockets',async()=>{
+  const handle=handler({state:()=>({ready:true})});
+  const headers={host:'127.0.0.1:8765','x-lab':'1'};
+  for(const [extra,status] of [[{},200],[{origin:'https://example.org'},403],[{host:'example.org'},403],[{'x-lab':'0'},403]]) {
+    let code;
+    await handle({headers:{...headers,...extra},url:'/api/state',method:'GET'},
+      {writeHead:s=>{code=s;},end(){}});
+    assert.equal(code,status);
+  }
+});
+test('dashboard controls have matching IDs and supported commands',async()=>{
+  const read=f=>readFile(new URL('./public/'+f,import.meta.url),'utf8');
+  const html=await read('index.html'),js=await read('app.js');
+  const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
+  assert.equal(ids.length,new Set(ids).size);
+  for(const [,id] of js.matchAll(/\$\('([^']+)'\)/g)) assert.ok(ids.includes(id),id);
+  for(const [,cmd] of html.matchAll(/data-cmd="([^"]+)"/g))
+    command(cmd.replace('$other','Alex').replace('$kit','classic'));
+});
+
+
+test('occupied instance blocks automation before any connection',async()=>{
+  const lab=new Lab({ready:true,population:async()=>1});
+  let attempts=0;
+  lab.add=async()=>{attempts++;throw Error('Network disabled in fixtures');};
+  await lab.action({action:'start',scenario:'ranked',count:2,limit:1,kit:'classic'});
+  await lab.task;
+  assert.equal(attempts,0);
+  assert.equal(lab.run.running,false);
+  assert.match(lab.run.detail,/trennen/);
+});
