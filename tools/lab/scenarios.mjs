@@ -3,6 +3,13 @@ import {check, kits, resolvePing} from './rules.mjs';
 import {vi, floats} from './client.mjs';
 
 const primary={classic:1068,bridge:1068,bedfight:1058,fireballfight:1058,archer:1031,stickfight:1083};
+// Wait for the projected queue controls, independent of translations and colors.
+// The first inventory snapshot can still be empty while joining the lobby.
+export function lobbyReady(p) {
+  const hotbar=p.client.slots.slice(36,45);
+  return p.status==='Lobby' && [1068,1073].every(item=>
+    hotbar.some(slot=>slot.item===item && slot.count===1));
+}
 export const inventory = p => JSON.stringify(p.client.slots);
 export function verifyGroup(group,kit) {
   const size=group.length;
@@ -57,7 +64,7 @@ export async function automate(lab,run,signal) {
   const roster=[];
   const join=async (name,ping=resolvePing(run.ping,roster.length))=>{
     const p=await lab.add({name,mode:'passive',ping},signal);
-    await wait(()=>p.status==='Lobby' && p.client.slots[40]?.name?.includes('Practice'),name+' Lobby');
+    await wait(()=>lobbyReady(p),name+' Lobby');
     p.original=inventory(p);
     return p;
   };

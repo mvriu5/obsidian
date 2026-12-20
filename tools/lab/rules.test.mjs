@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {plan,command,config,update,resolvePing} from './rules.mjs';
-import {verifyGroup,verifyScore} from './scenarios.mjs';
+import {lobbyReady,verifyGroup,verifyScore} from './scenarios.mjs';
 import {settings} from './sandbox.mjs';
 import {handler} from './main.mjs';
 import {Lab} from './lab.mjs';
@@ -124,4 +124,33 @@ test('diagnostic snapshots are detached and limited to ten',()=>{
   assert.equal(lab.reports.length,10);
   assert.equal(lab.reports[0].reason,'Timeout 11');
   assert.equal(lab.reports.at(-1).metrics.tps,20);
+});
+
+test('Lab waits for lobby controls even after the Practice compass was renamed',()=>{
+  const slots=Array.from({length:46},()=>({item:0,count:0}));
+  const p={status:'Lobby',client:{slots}};
+  assert.equal(lobbyReady(p),false);
+  slots[40]={name:'§bZuschauen',count:1,item:1};
+  slots[36]={name:'§bUnranked',count:1,item:1068};
+  assert.equal(lobbyReady(p),false);
+  slots[37]={name:'§6Ranked',count:1,item:1073};
+  assert.equal(lobbyReady(p),true);
+  p.status='Kampf';
+  assert.equal(lobbyReady(p),false);
+  p.status='Lobby';
+  slots[43]={...slots[37],name:'Andere Sprache'};
+  slots[37]={item:0,count:0};
+  assert.equal(lobbyReady(p),true);
+});
+
+test('a quick restart waits for the previous sockets to leave before joining',async()=>{
+  const counts=[2,0];
+  const lab=new Lab({ready:true,population:async()=>counts.shift()});
+  let attempts=0;
+  lab.add=async()=>{attempts++;throw Error('Fixture reached join');};
+  await lab.action({action:'start',scenario:'rotation',count:2,limit:1,kit:'classic'});
+  await lab.task;
+  assert.equal(attempts,1);
+  assert.equal(counts.length,0);
+  assert.match(lab.run.detail,/Fixture reached join/);
 });

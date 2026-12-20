@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import {snapshot,observeAction,blockChange} from './monitor.mjs';
 import {connect} from './client.mjs';
 import {createFighter} from './fight.mjs';
@@ -140,7 +141,14 @@ export class Lab {
     signal.addEventListener('abort',captureFailure,{once:true});
     this.log('Start · '+run.scenario+' · '+run.count+' Testspieler');
     try {
-      check(await this.server.population()===0,'Für automatische Tests bitte Minecraft vom Testserver trennen.');
+      // A completed run closes the sockets before the next game tick
+      // removes their players. Never join until the server confirms zero.
+      let occupied=await this.server.population();
+      for(let attempt=0;occupied>0 && attempt<4;attempt++){
+        await delay(125,undefined,{signal});
+        occupied=await this.server.population();
+      }
+      check(occupied===0,'Für automatische Tests bitte Minecraft vom Testserver trennen.');
       signal.throwIfAborted();
       await automate(this,run,signal);
       run.detail='Abgeschlossen · '+run.rounds+' Matches · '+run.forfeits+' Aufgaben nach Zeitlimit';
