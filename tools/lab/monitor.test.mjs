@@ -47,7 +47,7 @@ test('item use, attack attempts and expiry are separate from hp',()=>{
 test('all calibrated map images available from strict static routes',async()=>{
   const file=await readFile(new URL('./public/atlas.js',import.meta.url),'utf8');
   const models=JSON.parse(file.match(/\[[\s\S]*\]/)[0]);
-  assert.equal(models.length,8);
+  assert.equal(models.length,11);
   assert.equal(models[7].name,'Dohyo');
   const geometry=await readFile(new URL('./public/geometry.js',import.meta.url),'utf8');
   const {arenas}=JSON.parse(geometry.match(/\{.*\}/)[0]);
@@ -98,4 +98,16 @@ test('attack estimates use eye height and target bounds; old velocity decays',()
   assert.equal(a.players[0].reach,3.702);
   assert.equal(a.players[0].attackTarget,'P2');
   assert.deepEqual(snapshot([p],1500).players[0].velocity,[0,0,0]);
+});
+
+test('victory stays in the camera until return',()=>{
+  const p=record(1,2);
+  const old=snapshot([p]).players[0].arena;
+  Object.assign(p,{status:'Rundenende',result:'win'});
+  const row=snapshot([p]).players[0];
+  assert.equal(row.map,'Oasis');
+  assert.equal(row.arena,old);
+  assert.equal(row.activity,'Sieg');
+  p.status='Lobby';
+  assert.equal(snapshot([p]).players[0].arena,null);
 });

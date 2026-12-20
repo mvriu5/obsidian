@@ -82,7 +82,11 @@ export class Session {
       case 46: this.send(28,data); break;
       case 33: throw Error(r.component());
       case 90: case 115: case 117: case 125:
-        this.emit({type:'chat',text:r.component()}); break;
+        {
+const raw=r.component();
+const text=id===125 && raw.startsWith('§d§l◆ §8┃ ')?raw.slice('§d§l◆ §8┃ '.length).replaceAll(' §8┃ §f',' | ').replaceAll(' §8• §b',' · ').replace(/§[0-9a-fklmnor]/gi,''):raw;
+this.emit({type:'chat',text}); break;
+}
       case 74: {
         const ticket=r.int(), start=r.i;
         if(data.length!==start+60 || data.readInt32BE(start+56)) throw Error('Unsupported teleport');

@@ -44,7 +44,7 @@ export function command(raw) {
       arg==='invite' && validName(kit) || arg==='accept' && (!kit || validName(kit)) ||
       arg==='leave' && !kit || ['split','ffa','2v2'].includes(arg) && (!kit || kits.includes(kit))
     ) ||
-    cmd==='vote' && /^(citadel|oasis|glacier|highlands|zenith|ember|dohyo)$/i.test(arg) && !kit ||
+    cmd==='vote' && /^(citadel|oasis|glacier|highlands|zenith|ember|dohyo|sakura|reef|eclipse)$/i.test(arg) && !kit ||
     ['leave','rematch','profile','history','kits','practice'].includes(cmd) && !arg
   ),'Nur Practice-Befehle sind verfügbar.');
   return line;
@@ -70,6 +70,7 @@ export function update(p,e) {
     p.status='Lobby'; p.kit='';
   } else if ((m=/^Du hast (gewonnen!|verloren\.)$/.exec(s))) {
     p.result=m[1]==='gewonnen!'?'win':'loss';
+    if(p.status==='Kampf') p.status='Rundenende';
   } else if ((m=/^\d+ Treffer \| [\d.]+ Schaden \| ([+-]\d+) Elo$/.exec(s))) p.delta=Number(m[1]);
   else if (s==='Zeitlimit erreicht. Unentschieden.') p.result='draw';
   else if (p.autoAccept && p.status==='Lobby') {

@@ -458,6 +458,9 @@ fn page(players: &[Player], i: usize, rt: &Runtime, which: Page) -> Option<Scree
                     "magma_block",
                     "moss_block",
                     "oak_planks",
+                    "cherry_leaves",
+                    "dark_prismarine",
+                    "amethyst_block",
                 ][index];
                 s.button(grid_slot(index), item, name, Run(format!("vote {name}")));
             }

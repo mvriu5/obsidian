@@ -125,7 +125,7 @@ impl Player {
         ))
     }
     fn step(&mut self, others: &mut [Player], rt: &mut Runtime, now: u64) {
-        if self.closed || !self.ready || self.dead || self.spectating {
+        if self.closed || !self.ready || self.dead || self.spectating || self.celebrating {
             return;
         }
         self.physics.record(now, self.pos, self.sneak);
@@ -339,7 +339,9 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime, now: u64) {
     }
     let targets: Vec<_> = players
         .iter()
-        .filter(|a| a.ready && !a.spectating && !a.dead && !a.closed && !a.pending)
+        .filter(|a| {
+            a.ready && !a.celebrating && !a.spectating && !a.dead && !a.closed && !a.pending
+        })
         .map(Player::target)
         .collect();
     rt.events.extend(rt.projectiles.tick(&targets, &rt.blocks));

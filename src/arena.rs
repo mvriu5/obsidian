@@ -65,6 +65,7 @@ struct Player {
     hidden: bool,
     verified: bool,
     before_match: Option<Box<Player>>,
+    celebrating: bool,
     admin: bool,
     local_owner: bool,
     debug: bool,
@@ -135,6 +136,7 @@ impl Player {
     fn new(id: i32, uuid: [u8; 16], name: String, out: SyncSender<Packet>, home: [f64; 3]) -> Self {
         Self {
             before_match: None,
+            celebrating: false,
             report: None,
             social: Default::default(),
             watch: Default::default(),
@@ -192,7 +194,7 @@ impl Player {
     }
 
     fn chat(&mut self, txt: &str) {
-        self.emit(ui::chat(txt))
+        self.emit(ui::notice(txt))
     }
     fn impulse(&mut self, v: [f64; 3], now: u64) {
         self.watch.impulse(v, now);
@@ -698,6 +700,7 @@ impl Runtime {
 }
 struct Runtime {
     ratings: Option<ratings::Ratings>,
+    finishes: std::collections::BTreeMap<usize, practice::Finale>,
     matches: std::collections::BTreeMap<usize, practice::Round>,
     chunk_cache: world::ColumnCache,
     practice: obsidian_practice::Practice,
@@ -818,7 +821,7 @@ fn add(
             a.emit(a.vitals());
         }
     }
-    a.emit(ui::tab("Obsidian", "Java 26.4.1"));
+    a.emit(ui::tab("§d§lOBSIDIAN", "§7Java §f26.4.1"));
     if rt.cfg.lobby() {
         a.batch(ui::title("§d§lAstral Court", "§fObsidian §8• §bPractice"));
     }
@@ -861,7 +864,10 @@ fn command(cmd: &str, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
             Err(e) => eprintln!("Rejected: {e}"),
         },
         ["season", "next"] if rt.cfg.practice.enabled => {
-            if rt.matches.is_empty() && !players.iter().any(|a| rt.practice.queued(a.id)) {
+            if rt.matches.is_empty()
+                && rt.finishes.is_empty()
+                && !players.iter().any(|a| rt.practice.queued(a.id))
+            {
                 if let Some(db) = rt.ratings.as_mut() {
                     match db.rotate() {
                         Ok(msg) => println!("{msg}"),
@@ -1022,6 +1028,7 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
     world::set_view(cfg.view_distance);
     let mut rt = Runtime {
         ratings: None,
+        finishes: Default::default(),
         matches: Default::default(),
         chunk_cache: Default::default(),
         practice: Default::default(),
@@ -1126,7 +1133,9 @@ pub fn run(rx: Receiver<Event>, cfg: Settings, plugins: Plugins) {
                                 _ => (),
                             }
                         }
-                        if players[i].spectating && !matches!(packet.0, 0 | 9 | 28 | 44) {
+                        if (players[i].spectating || players[i].celebrating)
+                            && !matches!(packet.0, 0 | 9 | 28 | 44)
+                        {
                             continue;
                         }
                         players.swap(0, i);

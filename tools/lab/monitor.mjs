@@ -53,7 +53,7 @@ export function blockChange(p,e){
   else if((e.state===14||e.state===15||(e.state>=89&&e.state<=120)) && (p.edits.has(key)||p.edits.size<512))
     p.edits.set(key,[x,y-65,z,e.state]);
 }
-const active=p=>['Kampf','Countdown'].includes(p.status);
+const active=p=>['Kampf','Countdown','Rundenende'].includes(p.status);
 const coords=pos=>pos?.map(n=>Math.round(n*100)/100);
 export function snapshot(players,now=Date.now()){
   const all=[...players], byId=new Map(all.filter(p=>p.client).map(p=>[p.client.id,p]));
@@ -87,7 +87,8 @@ export function snapshot(players,now=Date.now()){
     let activity=p.status;
     if(p.status==='Kampf') {
       activity=p.until>now?p.action:p.mode==='passive'?'Passiv':p.mode==='approach'?'Annäherung':'Verfolgt Gegner';
-    } else if(p.status==='Lobby' && p.result) activity='Lobby · '+({win:'Sieg',loss:'Niederlage',draw:'Remis'})[p.result];
+    } else if(p.status==='Rundenende') activity=p.result==='win'?'Sieg':'Niederlage';
+    else if(p.status==='Lobby' && p.result) activity='Lobby · '+({win:'Sieg',loss:'Niederlage',draw:'Remis'})[p.result];
     let blocks;
     if(battle&&p.edits?.size&&!included.has(p.arena)){
       blocks=Array.from(p.edits.values());

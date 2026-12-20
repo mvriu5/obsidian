@@ -14,7 +14,7 @@ if (!args.includes('--run')) {
   process.exit(0);
 }
 const fullBoxing = args.includes('--boxing');
-const exe = await realpath(resolve(args.find(a => !a.startsWith('--')) ?? 'obsidian-0.27.exe'));
+const exe = await realpath(resolve(args.find(a => !a.startsWith('--')) ?? 'obsidian-0.28.exe'));
 const listener = createServer();
 listener.listen(0, '127.0.0.1');
 await once(listener, 'listening');
@@ -33,7 +33,7 @@ function login(name) {
     c.messages = [];
     c.onPacket = (id, data) => {
       inventory(id,data);
-      if ([90,117,125].includes(id)) c.messages.push(data.toString('utf8'));
+      if ([90,117,125].includes(id)) c.messages.push(data.toString('utf8').replaceAll(' §8┃ §f',' | ').replaceAll(' §8• §b',' · ').replace(/§[0-9a-fklmnor]/gi,''));
       if (id === 74) {
         let start = 0;
         while (data[start++] & 128) {}

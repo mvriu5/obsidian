@@ -40,6 +40,14 @@ test('only system invitations can trigger auto accept',()=>{
   msg('Du hast gewonnen!');
   assert.deepEqual([p.status,p.delta,p.result],['Lobby',16,'win']);
 });
+test('finish holds the arena until the lobby transfer',()=>{
+  const p={status:'Kampf',kit:'classic'};
+  update(p,{type:'chat',text:'Du hast gewonnen!'});
+  assert.equal(p.status,'Rundenende');
+  update(p,{type:'teleport',pos:[0.5,92,-17.5]});
+  assert.equal(p.status,'Lobby');
+  for(const map of ['Sakura','Reef','Eclipse']) assert.equal(command('vote '+map),'vote '+map);
+});
 test('isolation, team and Elo checks reject inconsistent observations',()=>{
   const rows=[1,2,3,4].map(id=>({name:'Lab'+id,kit:'classic',team:id<3?1:2,map:'Oasis',
     result:id<3?'win':'loss',client:{id,slots:{36:{item:1068}},peers:new Set([1,2,3,4].filter(i=>i!==id))}}));

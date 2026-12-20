@@ -1066,7 +1066,7 @@ mod tests {
     #[test]
     fn practice_reset_discards_structures_liquids_and_pending_flow() {
         let mut b = Blocks::default();
-        for index in 0..6 {
+        for index in (0..obsidian_practice::MAPS.len()).filter(|&i| i != 6) {
             let base = obsidian_practice::maps::build(index)
                 .into_iter()
                 .map(|(p, name)| (p, state_id(name).unwrap()))

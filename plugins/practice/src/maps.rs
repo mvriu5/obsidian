@@ -1,4 +1,4 @@
-//! Coordinates are relative to the centre block. The six walled playing surfaces
+//! Coordinates are relative to the centre block. The walled playing surfaces
 //! have normal friction, clear lines of sight and identical opposing halves.
 use std::collections::BTreeMap;
 
@@ -14,6 +14,9 @@ fn margin(index: usize, x: i32, z: i32) -> i32 {
         2 => (23, 14, 32),
         3 => (28, 21, 41),
         4 => (31, 23, 43),
+        7 => (23, 16, 34),
+        8 => (25, 17, 33),
+        9 => (30, 22, 44),
         _ => (30, 24, 48),
     };
     (length - x).min(width - z).min(diagonal - x - z)
@@ -24,7 +27,7 @@ pub fn interior(index: usize, x: i32, z: i32) -> bool {
     if index == 6 {
         return x.unsigned_abs() <= 16 && z.unsigned_abs() <= 16;
     }
-    index < 6
+    index < crate::MAPS.len()
         && x.unsigned_abs() < 32
         && z.unsigned_abs() < 32
         && margin(index, x.abs(), z.abs()) > 0
@@ -61,6 +64,19 @@ fn paving(index: usize, x: i32, z: i32, edge: i32) -> Material {
             "diamond_block",
             "gold_block",
         ),
+        7 => ("oak_planks", "dark_oak_log", "pink_wool", "smooth_quartz"),
+        8 => (
+            "smooth_quartz",
+            "dark_prismarine",
+            "oxidized_copper",
+            "sea_lantern",
+        ),
+        9 => (
+            "deepslate_tiles",
+            "polished_blackstone_bricks",
+            "amethyst_block",
+            "pearlescent_froglight",
+        ),
         5 => ("stone_bricks", "nether_bricks", "copper_block", "glowstone"),
         _ => (
             "snow_block",
@@ -88,10 +104,169 @@ fn paving(index: usize, x: i32, z: i32, edge: i32) -> Material {
         _ if index == 5 && x + z == 18 => accent,
         _ if index == 5 && z == 6 && (5..=11).contains(&x) => accent,
         _ if index == 5 && (x + 2 * z) % 13 == 0 => "andesite",
+        _ if index == 7 && (x + 2 * z) % 19 == 0 => "pink_wool",
+        _ if index == 7 && (x == 7 || z == 6) => "oak_wood",
+        _ if index == 8 && (x * x + z * z + 4) % 80 < 9 => accent,
+        _ if index == 9 && (108..=128).contains(&(x * x + z * z)) => light,
+        _ if index == 9 && (x == z || x + z == 18) => accent,
         _ => tile,
     }
 }
 
+// Lantern galleries, curved roof lines and layered cherry crowns.
+fn sakura(p: &mut Plan, x: i32, z: i32, d: i32) {
+    if d == 0 {
+        let u = if x == 23 { z } else { x };
+        for y in 1..=6 {
+            p.insert(
+                [x, 64 + y, z],
+                match (u % 6, y) {
+                    (0, _) | (_, 1 | 5) => "dark_oak_log",
+                    (3, 4) => "ochre_froglight",
+                    (_, 6) => "nether_bricks",
+                    _ => "smooth_quartz",
+                },
+            );
+        }
+    }
+    if x <= 7 && (16..=18).contains(&z) {
+        for y in [72, 75] {
+            let h = y + (x / 6) * 2;
+            p.insert([x, h, z], "nether_bricks");
+            p.insert([x, h - 1, z], "polished_granite");
+        }
+        if x == 5 && z == 16 {
+            for y in 65..=74 {
+                p.insert([x, y, z], "polished_granite");
+            }
+        }
+    }
+    for (cx, cz, h) in [(15, 20, 78), (27, 6, 75), (5, 23, 76)] {
+        let dx = x - cx;
+        let r = dx * dx + (z - cz).pow(2);
+        if r <= 1 {
+            for y in 64..h {
+                p.insert([x, y, z], "dark_oak_log");
+            }
+        }
+        for dy in -3i32..=4 {
+            if r + dy * dy * 2 <= 28 + (x * z + dy).rem_euclid(5) {
+                p.insert(
+                    [x, h + dy, z],
+                    match (x + z * 2 + dy).rem_euclid(13) {
+                        0 => "pearlescent_froglight",
+                        1..=3 => "pink_wool",
+                        _ => "cherry_leaves",
+                    },
+                );
+            }
+        }
+    }
+}
+// Concentric sea-glass arches with gold finials above a prismarine sea wall.
+fn reef(p: &mut Plan, x: i32, z: i32, d: i32) {
+    if d == 0 {
+        let t = (x + z * 2) % 7;
+        for y in 1..=6 {
+            p.insert(
+                [x, 64 + y, z],
+                match (t, y) {
+                    (_, 1 | 6) => "dark_prismarine",
+                    (0, _) => "quartz_pillar",
+                    (3, 3) => "sea_lantern",
+                    _ => "cyan_stained_glass",
+                },
+            );
+        }
+    }
+    if (17..=19).contains(&z) && x <= 17 || (25..=27).contains(&x) && z <= 9 {
+        let u = if x >= 25 { z } else { x };
+        let offset = (u % 8 - 4).abs();
+        let h = 76 - offset * offset / 4;
+        for y in 65..=h {
+            let mat = if y == h {
+                "oxidized_copper"
+            } else if y == h - 1 {
+                "sea_lantern"
+            } else if offset == 4 {
+                "quartz_pillar"
+            } else if offset == 3 || y == h - 2 {
+                "dark_prismarine"
+            } else {
+                "light_blue_stained_glass"
+            };
+            p.insert([x, y, z], mat);
+        }
+        if offset == 0 {
+            p.insert([x, h + 1, z], "gold_block");
+        }
+    }
+    let r = (x - 21).pow(2) + (z - 15).pow(2);
+    if (1..=12).contains(&r) && d < 0 {
+        for y in 65..=84 - r / 2 {
+            p.insert(
+                [x, y, z],
+                if y == 84 - r / 2 {
+                    "sea_lantern"
+                } else if r < 6 {
+                    "warped_planks"
+                } else {
+                    "dark_prismarine"
+                },
+            );
+        }
+    }
+}
+// Obsidian observatory. A stepped eclipse hangs above each end gate.
+fn eclipse(p: &mut Plan, x: i32, z: i32, d: i32) {
+    if d == 0 {
+        let u = if z == 22 { x } else { z };
+        for y in 1..=6 + i32::from(u % 5 == 0) * 3 {
+            p.insert(
+                [x, 64 + y, z],
+                match (u % 5, y) {
+                    (0, 9) => "pearlescent_froglight",
+                    (_, 6) => "amethyst_block",
+                    (0, _) => "obsidian",
+                    (_, 3) => "purple_stained_glass",
+                    _ => "polished_blackstone_bricks",
+                },
+            );
+        }
+    }
+    if (30..=31).contains(&x) && z <= 9 {
+        for y in 70i32..=88 {
+            let r = z * z + (y - 79).pow(2);
+            if r <= 78 {
+                p.insert(
+                    [x, y, z],
+                    match r {
+                        0..=35 => "obsidian",
+                        36..=42 => "gold_block",
+                        43..=54 => "ochre_froglight",
+                        55..=64 => "amethyst_block",
+                        _ => "purpur_block",
+                    },
+                );
+            }
+        }
+    }
+    if (22..=25).contains(&z) && x % 8 <= 2 {
+        let h = 84 - (x % 8 - 1).abs() * 3 - (z - 23).abs() * 2;
+        for y in 65..=h {
+            p.insert(
+                [x, y, z],
+                if y == h {
+                    "pearlescent_froglight"
+                } else if y >= h - 4 {
+                    "amethyst_block"
+                } else {
+                    "obsidian"
+                },
+            );
+        }
+    }
+}
 fn citadel(plan: &mut Plan, x: i32, z: i32, d: i32) {
     if d == 0 {
         let u = if x == 21 { z } else { x };
@@ -579,6 +754,9 @@ pub fn build(index: usize) -> Vec<(Cell, Material)> {
         4 => zenith,
         5 => ember,
         6 => dohyo,
+        7 => sakura,
+        8 => reef,
+        9 => eclipse,
         _ => return Vec::new(),
     };
     let mut quadrant = Plan::new();
@@ -661,7 +839,7 @@ mod tests {
     }
     #[test]
     fn symmetric_open_floor_with_complete_walls() {
-        for index in 0..6 {
+        for index in (0..crate::MAPS.len()).filter(|&i| i != 6) {
             let blocks = build(index);
             let plan: Plan = blocks.iter().copied().collect();
             assert_eq!(plan.len(), blocks.len());

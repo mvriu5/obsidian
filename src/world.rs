@@ -362,9 +362,12 @@ impl Stream {
         if self.missing.is_empty() && self.relight.is_empty() {
             return out;
         }
-        let mut requests = Vec::with_capacity(12);
+        // Lobby columns have dense decorative block overlays. Spread the
+        // transfer over more ticks to reduce the peak of incoming client work.
+        let budget = if world == "lobby" { 4 } else { 12 };
+        let mut requests = Vec::with_capacity(budget);
         let mut scanned = 0;
-        while requests.len() < 12 && scanned < 64 {
+        while requests.len() < budget && scanned < 64 {
             scanned += 1;
             let (at, terrain) = if let Some(at) = self.missing.pop_front() {
                 if self.loaded.contains(&at) {
@@ -553,6 +556,26 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(seen.len(), (2 * view() + 1).pow(2) as usize);
+    }
+    #[test]
+    fn lobby_transfer_limits_columns_each_tick() {
+        let mut s = Stream::default();
+        let blocks = Blocks::default();
+        let mut cache = ColumnCache::default();
+        let start = std::time::Instant::now();
+        let mut total = 0;
+        loop {
+            let frames = s.poll(&blocks, "lobby", [0., 92., 0.], &mut cache);
+            let count = frames.iter().filter(|(id, _)| *id == 47).count();
+            assert!(count <= 4);
+            total += count;
+            if s.missing.is_empty() && s.in_flight.is_none() {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(total, (2 * view() + 1).pow(2) as usize);
     }
     #[test]
     fn worlds_have_separate_bounds() {

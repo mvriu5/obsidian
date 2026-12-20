@@ -28,7 +28,7 @@ On Windows, `Start.cmd` also works. It uses the matching prebuilt executable whe
 
 [Practice Lab](tools/lab/README.md) lets you follow local test clients on the map, inspect a fight in 3D and schedule a finite series of duels. The camera reconstructs movement from network data. Use a Java client to check actual animations and input timing.
 
-On Windows, install Node.js 22+ and place `obsidian-0.27.exe` in the project root. For a source checkout, build with `cargo build --release --locked` and copy `target/release/obsidian.exe` there under that name.
+On Windows, install Node.js 22+ and place `obsidian-0.28.exe` in the project root. For a source checkout, build with `cargo build --release --locked` and copy `target/release/obsidian.exe` there under that name.
 
 1. Run **Start-Lab.cmd** to start the dashboard at `http://127.0.0.1:8765` and an empty test server in a separate temporary directory.
 2. Add clients and start matches from the dashboard. To participate directly, connect to `127.0.0.1:25566`. The online authentication test uses the same port, so run these tools separately.
@@ -51,7 +51,9 @@ Join with two Java clients. Both players can type `/obsidian queue classic` to p
 | `/obsidian accept [name]` or `/obsidian deny [name]` | Respond to a challenge |
 | `/obsidian leave` | Leave the queue, cancel a challenge or forfeit a match |
 
-Fishing rods push away on impact only. Reeling in removes the hook without moving the opponent. The 0.27 default sprint impulse from rest is 0.54 horizontal and 0.36 vertical.
+Sakura, Reef and Eclipse are available through the map ballot. A win holds the arena for 50 ticks with three cosmetic rocket bursts around the winner. Use `/obsidian leave` to skip the celebration.
+
+Fishing rods push away on impact only (0.37 horizontal, 0.29 vertical). Reeling in removes the hook without moving the opponent. The 0.28 default sprint impulse from rest is 0.54 horizontal and 0.36 vertical.
 
 **Classic** gives both players iron gear, a rod, a bow and three golden apples. **NoDebuff** uses enchanted diamond gear, healing and speed potions and pearls. **Combo** shortens the damage immunity window to five ticks and includes 32 golden apples.
 
@@ -72,6 +74,10 @@ Use the lowercase kit name in a queue or challenge. For example, `/obsidian duel
 
 ![Highlands, Zenith and Ember](docs/images/extra-maps.svg)
 
+| Sakura | Reef | Eclipse |
+| --- | --- | --- |
+| ![Sakura](tools/lab/public/map-8.png) | ![Reef](tools/lab/public/map-9.png) | ![Eclipse](tools/lab/public/map-10.png) |
+
 Up to 32 independent matches can run at once, subject to the configured player limit and available resources. Vote before pairing to influence the map. Ties are random. Sumo and StickFight always use Dohyo. BedFight, FireballFight and Bridge always use their Highlands layouts and require two sides. Each match has a three-second countdown and a ten-minute time limit. Players return to their previous location with their original inventory, health and XP. Disconnecting forfeits a match. Persistent saves use the pre-match profile.
 
 The [Practice crate](plugins/practice) is compiled with the server. The shipped configuration enables it. Existing installations can add `[practice]` with `enabled = true` and restart. The world names `practice0` through `practice31` are reserved while enabled. Finish duels before reloading. The separate Wasm duel example changes server-wide join and combat rules and should stay inactive when using Practice.
@@ -82,7 +88,7 @@ The shipped configuration sets `lobby = true` in `[practice]`. Players join on t
 
 The lobby uses the reserved name `lobby` and leaves the original `world` terrain intact. Set `lobby = false` and restart to resume regular world and position loading.
 
-## Practice commands in 0.27
+## Practice commands in 0.28
 
 In Astral Court, right-click a hotbar item or a lobby guide. The menu uses empty slots only. Your own items stay in place.
 

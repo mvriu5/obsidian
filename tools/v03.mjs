@@ -13,7 +13,7 @@ function observe(client) {
       assert.equal(data[0], 8, 'Expected anonymous NBT string');
       const end = 3 + data.readUInt16BE(1);
       assert.equal(data.length, end + 1, 'Expected one overlay flag');
-      const text = data.toString('utf8', 3, end);
+      const text = data.toString('utf8', 3, end).replace(/^§d§l◆ §8┃ /,'').replaceAll(' §8┃ §f',' | ').replace(/§[0-9a-fklmnor]/gi,'');
       messages.push(text);
       console.log(text);
     } else if (id === 44) {
@@ -78,5 +78,3 @@ try {
 } finally {
   for (const client of clients) client.socket.destroy();
 }
-
-

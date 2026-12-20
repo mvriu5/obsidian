@@ -73,6 +73,27 @@ pub fn chat(text: &str) -> Packet {
     packet
 }
 
+/// Keep untrusted player chat separate from the server notice prefix.
+pub fn notice(text: &str) -> Packet {
+    let color = if text.starts_with("Du hast gewonnen") || text == "Los!" {
+        "§a§l"
+    } else if text.starts_with("Du hast verloren")
+        || text.starts_with("Kein")
+        || text.starts_with("Du wartest bereits")
+    {
+        "§c"
+    } else if text.starts_with("Warteschlange") || text.starts_with("Start in") {
+        "§e"
+    } else if text.starts_with("/obsidian") || text.contains("fordert dich heraus") {
+        "§b"
+    } else if text.contains(" Treffer | ") {
+        "§f"
+    } else {
+        "§7"
+    };
+    let body = text.replace(" | ", " §8┃ §f").replace(" · ", " §8• §b");
+    chat(&format!("§d§l◆ §8┃ {color}{body}"))
+}
 pub fn actionbar(text: &str) -> Packet {
     label(90, text)
 }
@@ -435,6 +456,16 @@ mod tests {
         assert_eq!(&menu[0].1[..2], &[2, 5]);
         assert_eq!(&menu[54].1[..4], &[2, 0, 0, 53]);
         assert_eq!(close(2), (18, vec![2]));
+    }
+    #[test]
+    fn formatted_notice_keeps_overlay_off() {
+        let (id, data) = notice("Du hast gewonnen!");
+        assert_eq!(id, 125);
+        assert_eq!(data.last(), Some(&0));
+        assert_eq!(
+            std::str::from_utf8(&data[3..data.len() - 1]).unwrap(),
+            "§d§l◆ §8┃ §a§lDu hast gewonnen!"
+        );
     }
     #[test]
     fn countdown_fades_before_the_next_title() {

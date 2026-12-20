@@ -159,7 +159,7 @@ function world(){
         box.append(card);
       }
       const elapsed=Math.max(0,Math.floor((LabReplay.now()-p.started)/1000));
-      card.children[1].replaceChildren(node('strong',p.map+' · '+id),node('small',p.status==='Countdown'?'Start …':(kits[p.kit]||'')+' '+elapsed+'s'));
+      card.children[1].replaceChildren(node('strong',p.map+' · '+id),node('small',p.status==='Countdown'?'Start …':p.status==='Rundenende'?'Rundenende':(kits[p.kit]||'')+' '+elapsed+'s'));
       const sides=card.children[2];
       sides.replaceChildren();
       for(const q of team){

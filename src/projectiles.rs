@@ -95,8 +95,8 @@ fn cell(p: Point) -> [i32; 3] {
 fn rod_push(owner: Point, target: Point) -> Point {
     let x = target[0] - owner[0];
     let z = target[2] - owner[2];
-    let scale = 0.28 / x.hypot(z).max(1e-6);
-    [x * scale, 0.22, z * scale]
+    let scale = 0.37 / x.hypot(z).max(1e-6);
+    [x * scale, 0.29, z * scale]
 }
 fn direction(yaw: f32, pitch: f32, speed: f64) -> Point {
     let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
@@ -329,7 +329,7 @@ impl Body {
                         };
                         match (position(owner), position(target)) {
                             (Some(a), Some(b)) => rod_push(a, b),
-                            _ => [0., 0.22, 0.],
+                            _ => [0., 0.29, 0.],
                         }
                     } else {
                         [self.v[0] * strength / h, 0.35, self.v[2] * strength / h]
@@ -1187,7 +1187,7 @@ mod tests {
             for z in [-2., 0., 2.] {
                 let v = rod_push([x, 65., z], [0., 65., 0.]);
                 assert!(v[0] * x + v[2] * z <= 0.);
-                assert!(v[0].hypot(v[2]) <= 0.281);
+                assert!(v[0].hypot(v[2]) <= 0.371);
             }
         }
     }
@@ -1199,7 +1199,7 @@ mod tests {
         p.launch(&a, 0., 0., rod, 1.);
         let hit = p.tick(&[a.clone(), player(2, 1.)], &Blocks::default());
         assert!(hit.iter().any(
-            |e| matches!(e,Event::Hit{target:2,velocity,..} if velocity[2]>0.27 && velocity[2]<0.29)
+            |e| matches!(e,Event::Hit{target:2,velocity,..} if velocity[2]>0.36 && velocity[2]<0.38 && velocity[1]==0.29)
         ));
         assert!(matches!(
             p.launch(&a, 0., 0., rod, 1.).as_slice(),

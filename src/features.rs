@@ -268,7 +268,7 @@ impl Player {
             if self.last_chat.is_none_or(|t| now.saturating_sub(t) >= 300) {
                 self.last_chat = Some(now);
                 if !rt.plugins.chat(self.id, &line) {
-                    let packet = ui::chat(&format!("<{}> {}", self.name, line));
+                    let packet = ui::chat(&format!("§b<{}> §f{}", self.name, line));
                     self.emit(packet.clone());
                     self.broadcast(others, vec![packet]);
                 }

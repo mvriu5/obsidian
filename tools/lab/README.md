@@ -1,10 +1,10 @@
 # Obsidian Practice Lab
 
-Ein separates lokales Werkzeug für Obsidian 0.27 und Java 26.4.1 (Protokoll 779). Es verwendet die normalen Netzwerkpakete und Practice-Befehle. Du brauchst keinen zweiten Account. Das Lab startet eine eigene Testinstanz und verbindet erst auf deine Anweisung virtuelle Spieler.
+Ein separates lokales Werkzeug für Obsidian 0.28 und Java 26.4.1 (Protokoll 779). Es verwendet die normalen Netzwerkpakete und Practice-Befehle. Du brauchst keinen zweiten Account. Das Lab startet eine eigene Testinstanz und verbindet erst auf deine Anweisung virtuelle Spieler.
 
 ## Live-Übersicht
 
-Unter **Karte** zeigen die Miniaturen die Lobby und alle sieben Arenen einschließlich Dohyo. Jede Karte lässt sich vergrößern, verschieben und von oben betrachten. Die Zahl auf der Miniatur steht für parallele Matches. Über die Matchauswahl unten links lässt sich bei gleicher Karte zwischen den Instanzen wechseln. **Matches** zeigt die laufenden Partien in einem Raster. Ein Klick öffnet die 3D-Kamera der gewünschten Arena.
+Unter **Karte** zeigen die Miniaturen die Lobby und alle zehn Arenen einschließlich Dohyo, Sakura, Reef und Eclipse. Jede Karte lässt sich vergrößern, verschieben und von oben betrachten. Die Zahl auf der Miniatur steht für parallele Matches. Über die Matchauswahl unten links lässt sich bei gleicher Karte zwischen den Instanzen wechseln. **Matches** zeigt die laufenden Partien in einem Raster. Ein Klick öffnet die 3D-Kamera der gewünschten Arena.
 
 ### Kampf aus der Nähe
 
@@ -33,7 +33,7 @@ Wähle einen Kopf oder eine Zeile in der Spielerliste. Die Detailansicht folgt d
 
 ## Einen Gegner hinzufügen
 
-1. Im Projektordner **Start-Lab.cmd** öffnen. Dafür brauchst du Node.js 22 oder neuer und die mitgelieferte `obsidian-0.27.exe`. Der Starter öffnet das [Dashboard](http://127.0.0.1:8765) und eine leere lokale Testinstanz. Falls sich der Browser nicht öffnet, die Adresse manuell aufrufen.
+1. Im Projektordner **Start-Lab.cmd** öffnen. Dafür brauchst du Node.js 22 oder neuer und die mitgelieferte `obsidian-0.28.exe`. Der Starter öffnet das [Dashboard](http://127.0.0.1:8765) und eine leere lokale Testinstanz. Falls sich der Browser nicht öffnet, die Adresse manuell aufrufen.
 2. In Minecraft Java über **Direktverbindung** mit `127.0.0.1:25566` verbinden. Der normale Server auf Port 25565 wird nicht verwendet.
 3. Im Dashboard **LabNova** hinzufügen, **Kämpfen** und die automatische Annahme auswählen.
 4. Im Spiel `/obsidian duel LabNova classic` eingeben. Alternativ im Dashboard **Unranked beitreten** auswählen und selbst mit `/obsidian queue classic` derselben Warteschlange beitreten.

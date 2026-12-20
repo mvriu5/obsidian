@@ -12,7 +12,7 @@ const files=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text
 files.set('/atlas.js',['atlas.js','text/javascript']);
 for(const file of ['geometry.js','camera.js','replay.js']) files.set('/'+file,[file,'text/javascript']);
 files.set('/art.js',['art.js','text/javascript']);
-for(let i=0;i<8;i++) for(const suffix of ['','-top']) {
+for(let i=0;i<11;i++) for(const suffix of ['','-top']) {
   const file='map-'+i+suffix+'.png';
   files.set('/'+file,[file,'image/png']);
 }

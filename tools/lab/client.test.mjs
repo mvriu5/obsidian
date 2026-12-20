@@ -78,6 +78,15 @@ test('inventory revisions, item components and Java modified UTF-8',()=>{
   assert.equal(c.state,10);
   c.receive(125,Buffer.from('080006eda0bdedb88000','hex'));
   assert.equal(events.at(-1).text,'😀');
+  for(const [input,expected] of [
+    ['§d§l◆ §8┃ §a§lDu hast gewonnen!','Du hast gewonnen!'],
+    ['§d§l◆ §8┃ §f11 Treffer §8┃ §f28.0 Schaden §8┃ §f+0 Elo','11 Treffer | 28.0 Schaden | +0 Elo'],
+    ['§b<Alex> §fDu hast gewonnen!','§b<Alex> §fDu hast gewonnen!']
+  ]){
+    const data=Buffer.from(input);
+    c.receive(125,join(Buffer.from([8,0,data.length]),data,Buffer.from([0])));
+    assert.equal(events.at(-1).text,expected);
+  }
   assert.throws(()=>new Reader(Buffer.from([8,0,9])).component());
 });
 

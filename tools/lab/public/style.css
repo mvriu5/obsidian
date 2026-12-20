@@ -135,7 +135,7 @@ form input,form select{width:100%;min-width:0;background:#10111a;color:white;fon
 #scene.cinema .label h2{font-size:16px}
 #scene.cinema #view{touch-action:none}
 @media(max-width:580px){#watch{font-size:12px;padding:4px}#angle{font-size:11px;padding:3px}nav button{font-size:12px;padding:0 2px}.top .line{gap:2px}.world .top{gap:3px;padding:0 6px}#tracking{max-width:135px}}
-#maps{grid-template-columns:repeat(8,minmax(78px,1fr))}
+#maps{grid-template-columns:repeat(auto-fit,minmax(78px,1fr))}
 #transport{border-block:1px solid var(--edge);background:#12141f;flex-wrap:wrap;padding:9px 13px;gap:7px}
 #transport button,#transport select{min-height:31px;padding:5px 9px;font-size:12px}
 #record:not(.danger){color:#fba6b7}

@@ -407,6 +407,8 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         }
         let lines = if !a.social.scoreboard {
             vec![]
+        } else if a.celebrating {
+            vec!["Rundenende".into(), "Zurück zur Lobby …".into()]
         } else if a.spectating {
             vec!["Zuschauermodus".into(), format!("Ping   {} ms", a.latency)]
         } else if lobby {

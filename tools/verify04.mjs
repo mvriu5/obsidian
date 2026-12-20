@@ -9,7 +9,7 @@ function watch(c) {
     assert.equal(data[0], 8);
     const end = 3 + data.readUInt16BE(1);
     assert.equal(end + 1, data.length);
-    lines.push(data.toString('utf8', 3, end));
+    lines.push(data.toString('utf8', 3, end).replace(/^§d§l◆ §8┃ /,'').replaceAll(' §8┃ §f',' | ').replace(/§[0-9a-fklmnor]/gi,''));
   };
   return {
     lines,

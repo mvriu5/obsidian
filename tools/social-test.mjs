@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.27.exe'));
+const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.28.exe'));
 const listener = createServer();
 listener.listen(0, '127.0.0.1');
 await once(listener, 'listening');
@@ -37,7 +37,7 @@ function login(name, identity) {
     let sequence = 0;
     c.onPacket = (id, data) => {
       inventory(id,data);
-      if ([90, 117, 125].includes(id)) c.messages.push(data.toString('utf8'));
+      if ([90, 117, 125].includes(id)) c.messages.push(data.toString('utf8').replaceAll(' §8┃ §f',' | ').replaceAll(' §8• §b',' · ').replace(/§[0-9a-fklmnor]/gi,''));
       if (id === 74) {
         const [,start] = readInt(data);
         c.at = [0,8,16].map(i => data.readDoubleBE(start+i));

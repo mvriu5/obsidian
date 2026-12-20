@@ -13,7 +13,7 @@ const INVITE: u64 = 30 * SECOND;
 const COUNTDOWN: u64 = 3 * SECOND;
 const LIMIT: u64 = 10 * 60 * SECOND;
 const KITS: &str = "classic | nodebuff | combo | builduhc | boxing | sumo | soup | gapple | bedfight | fireballfight | pearlfight | archer | bridge | stickfight";
-pub const MAPS: [&str; 7] = [
+pub const MAPS: [&str; 10] = [
     "Citadel",
     "Oasis",
     "Glacier",
@@ -21,6 +21,9 @@ pub const MAPS: [&str; 7] = [
     "Zenith",
     "Ember",
     "Dohyo",
+    "Sakura",
+    "Reef",
+    "Eclipse",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +157,7 @@ pub struct Practice {
     waiting: VecDeque<Entry>,
     invites: Vec<Challenge>,
     arenas: Vec<Option<Duel>>,
+    podiums: std::collections::BTreeSet<usize>,
     votes: BTreeMap<i32, usize>,
     last: BTreeMap<i32, (i32, Kit)>,
     parties: BTreeMap<i32, Vec<i32>>,
@@ -211,10 +215,22 @@ impl Practice {
             m.seconds == 0 && m.alive.contains(&a) && m.alive.contains(&b) && m.side(a) != m.side(b)
         })
     }
+    // The host may keep a completed arena visible until its return animation ends.
+    pub fn hold_podium(&mut self, slot: usize) {
+        if matches!(self.arenas.get(slot), Some(None)) {
+            self.podiums.insert(slot);
+        }
+    }
+    pub fn release_podium(&mut self, slot: usize) {
+        if self.podiums.remove(&slot) {
+            self.search.wake();
+        }
+    }
     fn free(&self) -> Option<usize> {
         self.arenas
             .iter()
-            .position(Option::is_none)
+            .enumerate()
+            .position(|(slot, duel)| duel.is_none() && !self.podiums.contains(&slot))
             .or_else(|| (self.arenas.len() < 32).then_some(self.arenas.len()))
     }
     pub fn queued(&self, id: i32) -> bool {
@@ -279,12 +295,12 @@ impl Practice {
         } else {
             match kit {
                 Kit::BuildUhc => vec![3],
-                Kit::Classic | Kit::Soup | Kit::Archer => vec![0, 1, 2],
+                Kit::Classic | Kit::Soup | Kit::Archer => vec![0, 1, 2, 7, 8],
                 Kit::Sumo | Kit::StickFight | Kit::Bridge | Kit::BedFight | Kit::FireballFight => {
                     unreachable!()
                 }
                 Kit::Boxing | Kit::Gapple | Kit::Combo | Kit::NoDebuff | Kit::PearlFight => {
-                    vec![4, 5]
+                    vec![4, 5, 9]
                 }
             }
         };
@@ -697,6 +713,19 @@ mod tests {
                 assert_eq!(p.fighting(id), t >= 60);
             }
         }
+    }
+    #[test]
+    fn reserved_podium_cannot_receive_another_match() {
+        let mut p = Practice::default();
+        cmd(&mut p, 1, "queue classic");
+        cmd(&mut p, 2, "queue classic");
+        p.tick(60);
+        p.death(1);
+        p.hold_podium(0);
+        assert_eq!(p.free(), Some(1));
+        assert!(!p.can_hit(1, 2));
+        p.release_podium(0);
+        assert_eq!(p.free(), Some(0));
     }
     #[test]
     fn building_only_during_active_build_uhc() {

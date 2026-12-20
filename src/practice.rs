@@ -209,7 +209,7 @@ pub(super) fn bed_hit(a: &Player, rt: &mut Runtime, clicked: [i32; 3]) -> bool {
         .blocks
         .remove_bed(&a.world, clicked[0])
         .into_iter()
-        .chain([ui::chat(&format!(
+        .chain([ui::notice(&format!(
             "{} hat das gegnerische Bett zerstört!",
             a.name
         ))])
@@ -240,6 +240,14 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
     let Some(i) = players.iter().position(|a| a.id == actor) else {
         return;
     };
+    if players[i].celebrating {
+        if line == "leave" {
+            transfer(players, rt, actor, None);
+        } else {
+            players[i].chat("Rundenende • Gleich zurück in der Lobby");
+        }
+        return;
+    }
     let mut parts = line.split_whitespace();
     let cmd = parts.next().unwrap_or("");
     let arg = parts.next().unwrap_or("");
@@ -354,7 +362,7 @@ pub(super) fn command(players: &mut [Player], rt: &mut Runtime, actor: i32, line
     }
     let names = players
         .iter()
-        .filter(|a| !a.closed && a.ready && !a.dead && !a.spectating)
+        .filter(|a| !a.closed && a.ready && !a.dead && !a.spectating && !a.celebrating)
         .map(|a| (a.id, a.name.clone()))
         .collect::<Vec<_>>();
     let actions = rt.practice.command(actor, line, &names, rt.practice_time);
@@ -366,7 +374,11 @@ pub(super) fn tick(players: &mut [Player], rt: &mut Runtime) {
         return;
     }
     rt.practice_time += 1;
+    finish_tick(players, rt);
     for i in 0..players.len() {
+        if players[i].celebrating {
+            continue;
+        }
         let id = players[i].id;
         if !players[i].dead
             && !players[i].pending
@@ -550,6 +562,11 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                 ranked,
             } => {
                 let world = WORLDS[arena];
+                let celebrate = winner.filter(|_| {
+                    rt.matches
+                        .get(&arena)
+                        .is_some_and(|r| rt.practice_time >= r.start + 60)
+                });
                 if let Some(r) = rt.matches.remove(&arena)
                     && let [a, b] = r.people.as_slice()
                     && let Some(db) = rt.ratings.as_mut()
@@ -604,22 +621,125 @@ pub(super) fn apply(players: &mut [Player], rt: &mut Runtime, actions: Vec<Actio
                     rt.plugins
                         .event(19, id, winner.unwrap_or(0), i32::from(ranked));
                 }
-                for i in 0..players.len() {
-                    if players[i].world == world {
-                        transfer(players, rt, players[i].id, None);
-                    }
-                }
                 rt.projectiles.remove_world(world);
-                rt.blocks.remove(world);
-                rt.containers.remove(world);
-                rt.spawns.remove(world);
-                rt.overrides.remove(world);
-                rt.worlds.remove(world);
+                if let Some(champion) = celebrate.and_then(|id| {
+                    players
+                        .iter()
+                        .find(|p| p.id == id && p.world == world && !p.closed)
+                }) {
+                    let center = champion.pos;
+                    rt.practice.hold_podium(arena);
+                    rt.finishes.insert(
+                        arena,
+                        Finale {
+                            center,
+                            start: rt.practice_time,
+                        },
+                    );
+                    for a in players.iter_mut().filter(|a| a.world == world) {
+                        a.celebrating = true;
+                        a.cancel_use();
+                        a.trade = None;
+                        rt.blocks.cancel(a.id);
+                        a.impulse([0.; 3], rt.practice_time * 50);
+                        a.emit(ui::actionbar("§d◆ §fRundenende  §8┃  §7Zurück zur Lobby …"));
+                    }
+                } else {
+                    release(players, rt, arena);
+                }
             }
         }
     }
 }
 
+const FINALE_TICKS: u64 = 50;
+pub(super) struct Finale {
+    center: [f64; 3],
+    start: u64,
+}
+fn release(players: &mut [Player], rt: &mut Runtime, arena: usize) {
+    let world = WORLDS[arena];
+    for i in 0..players.len() {
+        if players[i].world == world {
+            transfer(players, rt, players[i].id, None);
+        }
+    }
+    rt.blocks.remove(world);
+    rt.containers.remove(world);
+    rt.spawns.remove(world);
+    rt.overrides.remove(world);
+    rt.worlds.remove(world);
+    rt.practice.release_podium(arena);
+}
+fn finish_tick(players: &mut [Player], rt: &mut Runtime) {
+    if rt.finishes.is_empty() {
+        return;
+    }
+    let mut done = Vec::new();
+    for (&arena, show) in &rt.finishes {
+        let age = rt.practice_time.saturating_sub(show.start);
+        if age >= FINALE_TICKS
+            || !players
+                .iter()
+                .any(|a| a.world == WORLDS[arena] && !a.closed)
+        {
+            done.push(arena);
+            continue;
+        }
+        let frames = fireworks(show.center, age);
+        if !frames.is_empty() {
+            for a in players
+                .iter_mut()
+                .filter(|a| a.world == WORLDS[arena] && !a.closed && a.social.particles)
+            {
+                a.batch(frames.clone());
+            }
+        }
+    }
+    for arena in done {
+        rt.finishes.remove(&arena);
+        release(players, rt, arena);
+    }
+}
+// Cosmetic rockets only. No damage, entities or block edits survive the bursts.
+fn fireworks([x, y, z]: [f64; 3], age: u64) -> Vec<Packet> {
+    let mut frames = vec![];
+    for (i, start) in [1u64, 11, 21].into_iter().enumerate() {
+        let Some(t) = age.checked_sub(start) else {
+            continue;
+        };
+        if t > 14 || !t.is_multiple_of(2) {
+            continue;
+        }
+        let angle = i as f64 * std::f64::consts::TAU / 3.;
+        let radius = 1.6 + t as f64 * 0.06;
+        let pos = [
+            x + angle.cos() * radius,
+            y + 0.6 + t as f64 * 0.28,
+            z + angle.sin() * radius,
+        ];
+        if t < 14 {
+            frames.push(crate::visuals::simple_particles(
+                25, pos, [0.05; 3], [0.02; 3], 2,
+            ));
+        } else {
+            frames.push(ui::sound(pos, ui::Sound::Pickup));
+            for n in 0..8 {
+                let theta = n as f64 * std::f64::consts::TAU / 8.;
+                let [a, b, c] = pos;
+                let point = [a + theta.cos(), b + theta.sin(), c + theta.cos() * 0.55];
+                frames.push(crate::visuals::simple_particles(
+                    if n % 2 == 0 { 25 } else { 70 },
+                    point,
+                    [0.09; 3],
+                    [0.08; 3],
+                    3,
+                ));
+            }
+        }
+    }
+    frames
+}
 fn observer(rt: &Runtime, world: &str) -> [f64; 3] {
     let ring = rt
         .matches
@@ -645,6 +765,7 @@ fn transfer(
     hud::clear(a);
     a.chunks.invalidate();
     let previous = a.inventory.state_id();
+    a.celebrating = false;
     a.spectating = false;
     a.close_workbench(rt);
     a.cancel_use();
@@ -765,6 +886,15 @@ mod tests {
             (1, 2, 4.5, -16)
         );
         assert!(!side.inventory.player_slots()[27].is_empty());
+    }
+    #[test]
+    fn fireworks_finish_before_transfer_and_bound_packets() {
+        let frames: Vec<_> = (0..FINALE_TICKS)
+            .flat_map(|t| fireworks([0., 65., 0.], t))
+            .collect();
+        assert_eq!(frames.iter().filter(|p| p.0 == 120).count(), 3);
+        assert_eq!(frames.iter().filter(|p| p.0 == 49).count(), 45);
+        assert!(fireworks([0.; 3], FINALE_TICKS).is_empty());
     }
     #[test]
     fn combo_breaks_on_counterhit_or_timeout_without_losing_points() {
