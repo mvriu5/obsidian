@@ -304,6 +304,12 @@ impl Watch {
             self.aim = Runs::default();
             return;
         }
+        // Past the rewind limit the server no longer tests the pose the client
+        // aimed at. An honest swing at a moving target then misses by design.
+        if !on_target && ping > crate::physics::MAX_REWIND_MS {
+            self.aim = Runs::default();
+            return;
+        }
         let slack = 0.25 + ping as f64 * 0.002;
         if on_target && distance > limit + slack {
             if self.reach.add(now, 2500, 4) {
@@ -734,6 +740,23 @@ mod tests {
             w.hit(2., 3., false, 13000 + n * 100, 30);
         }
         assert!(raised(&w, Check::Aim));
+    }
+    #[test]
+    fn aim_is_only_judged_within_the_rewind_window() {
+        let mut w = Watch::default();
+        for n in 0..20 {
+            w.hit(1.36, 3., false, n * 100, 265);
+        }
+        assert!(w.pending.is_empty());
+        for n in 20..30 {
+            w.hit(1.36, 3., false, n * 100, 150);
+        }
+        assert!(raised(&w, Check::Aim));
+        // Reach has its own latency allowance and stays active.
+        for n in 30..34 {
+            w.hit(5., 3., true, n * 100, 265);
+        }
+        assert!(raised(&w, Check::Reach));
     }
     #[test]
     fn normal_jump_and_lag_are_not_hover() {

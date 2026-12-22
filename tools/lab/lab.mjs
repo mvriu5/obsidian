@@ -2,7 +2,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {snapshot,observeAction,blockChange} from './monitor.mjs';
 import {connect} from './client.mjs';
 import {createFighter} from './fight.mjs';
-import {check,config,plan,command,update,resolvePing,kits} from './rules.mjs';
+import {check,config,plan,command,update,resolvePing,kits,maxPlayers} from './rules.mjs';
 import {automate} from './scenarios.mjs';
 
 export class Lab {
@@ -56,7 +56,7 @@ export class Lab {
   async add(input,signal=this.lifetime.signal) {
     const opts=config(input), key=opts.name.toLowerCase();
     check(this.server.ready,'Testserver noch nicht bereit.');
-    check(!this.players.has(key) && this.players.size<32,'Name belegt oder 32 Testspieler erreicht.');
+    check(!this.players.has(key) && this.players.size<maxPlayers,'Name belegt oder 50 Testspieler erreicht.');
     const p={...opts,ping:resolvePing(opts.ping,this.players.size),key,messages:[],kit:'',status:'Verbindet',cancel:new AbortController()};
     this.players.set(key,p);
     try {
@@ -68,7 +68,7 @@ export class Lab {
         observeAction(p,kind,fields);
         return send(kind,...fields);
       };
-      p.fighter=createFighter(p.client);
+      p.fighter=createFighter(p.client,{skill:p.skill,style:p.style,random:this.random});
       if(p.status==='Verbindet') p.status='Lobby';
       this.log(p.name+' · verbunden');
       return p;

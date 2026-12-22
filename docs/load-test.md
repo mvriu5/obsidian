@@ -70,6 +70,21 @@ Die erste Zeile des Paper-Berichts enthält dieselben Konfigurationsfelder wie d
 
 Die letzte Zeile enthält `done: true`, `samples` mit der Anzahl der Messzeilen und `disconnects: 0`. Fehlende Daten und gescheiterte Messungen verhindern einen Vergleich. Für Vergleiche zwischen Obsidian-Versionen gibt es zusätzlich den [Regressionstest](profiler.md#version-regression-gate).
 
+## Kampflast mit allen Kits
+
+`tools/combat-benchmark.mjs` lässt 25 oder 50 Testspieler in echten Duellen gegeneinander kämpfen. Die Paare wechseln durch alle 14 Kits, mit unterschiedlicher Spielstärke und verschiedenen Kampfstilen. Geprüft werden Paarung, Ergebnis, Rückkehr in die Lobby und Inventar. Bei `builduhc`, `bridge`, `bedfight` und `fireballfight` setzt ein Spieler zusätzlich einen Block, damit eine wiederverwendete Arena auf vollständiges Zurücksetzen geprüft wird.
+
+```powershell
+node tools/combat-benchmark.mjs --self-test
+node tools/combat-benchmark.mjs --run .\target\release\obsidian.exe --clients 50 --minutes 3
+node tools/combat-benchmark.mjs --run .\target\release\obsidian.exe --clients 50 --minutes 3 --ping 150 --jitter 60 --loss 8
+node tools/combat-benchmark.mjs --check .\benchmark-combat-<Zeit>.jsonl
+```
+
+`--kit` beschränkt den Lauf auf ein Kit, `--skill` auf eine Spielstärke, `--seed` macht die Zufallswerte der Spieler wiederholbar. `--ping -1` verteilt verschiedene Latenzen. Der Test belegt die Ports 25566, 8767 und 8765, deshalb darf nur ein Lauf gleichzeitig aktiv sein und das Lab muss beendet sein. Bei ungerader Spielerzahl bleibt ein Spieler in der Lobby.
+
+Exitcode 1 bedeutet weniger als 19,5 TPS, mehr als 25 MSPT, zu wenig Kampf, verlorene Dashboard-Abfragen oder einen überlasteten Testtreiber. Anti-Cheat-Meldungen stehen im Ergebnis. Da die Testspieler regulär spielen, ist jede davon ein möglicher Fehlalarm. Duelle, die das Zeitlimit abschneidet, zählen als Aufgabe. `corrections` zählt Positionskorrekturen des Servers während der Kämpfe je Kit. Die Testspieler kennen Arenawände und feste Hindernisse nicht und laufen dagegen, deshalb taugt der Wert nur zum Vergleich gleicher Läufe und nicht als Maß für Desync bei echten Clients.
+
 ## Mehrstündiger Dauertest
 
 `node tools/soak.mjs --self-test` prüft die Messwertauswahl, Eingabegrenzen und Bewegungsdaten offline. Erst `--run` startet einen eigenen Server und lokale Clients. Ein Beispiel für zwei Stunden in der Lobby ist

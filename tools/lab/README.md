@@ -42,7 +42,7 @@ Die 14 Kits stehen für direkte Duelle und Warteschlangen zur Verfügung. Benutz
 
 ## Automatische Serien
 
-Vor dem Start alle manuellen Testspieler trennen und selbst die Testinstanz verlassen. Bis zum Ende der Serie nicht erneut verbinden. Die Schaltfläche **Testserie starten** startet die gewählte Serie. Es gibt keinen automatischen Start beim Öffnen, Aktualisieren oder Neustarten. Zwei bis 32 virtuelle Spieler, maximal 100 Runden pro Gruppe. Bei einem Fehler endet die Serie mit einer Meldung im Protokoll. Stoppen trennt alle Spieler der Serie.
+Vor dem Start alle manuellen Testspieler trennen und selbst die Testinstanz verlassen. Bis zum Ende der Serie nicht erneut verbinden. Die Schaltfläche **Testserie starten** startet die gewählte Serie. Es gibt keinen automatischen Start beim Öffnen, Aktualisieren oder Neustarten. Zwei bis 50 virtuelle Spieler, maximal 100 Runden pro Gruppe. Bei einem Fehler endet die Serie mit einer Meldung im Protokoll. Stoppen trennt alle Spieler der Serie.
 
 | Szenario | Geprüfter Ablauf |
 | --- | --- |
@@ -61,6 +61,10 @@ Die Rotation folgt dieser Reihenfolge ab dem gewählten Startkit und beginnt dan
 Das Lab prüft die sichtbaren Gegner, die Startausrüstung stichprobenartig, die Rückkehr zur Lobby sowie Leben und Inventar. Bei Sumo und StickFight prüft es auch Karte und Starthöhe. Eine erfolgreiche Serie belegt nicht, dass jede einzelne Spielregel oder jeder natürliche Siegweg des Kits funktioniert.
 
 Bei Rotation, Ranked und 2v2 erzwingt das Lab nach 30 Sekunden ohne Entscheidung eine Aufgabe. Für Gapple, Boxing, Soup, Bridge, BedFight und FireballFight sind es 90 Sekunden. Solche Aufgaben werden protokolliert. Siege und Niederlagen zählen die beteiligten Spieler. Die Anzeige für TPS, MSPT, Spielerzahl und unter Windows den Arbeitsspeicher der Serverinstanz aktualisiert sich etwa alle fünf Sekunden. Diese lokalen Testläufe ersetzen keine Latenztests mit echten Spielern.
+
+### Spielstärke und Kampfstil
+
+Die Spielstärke einer Serie bestimmt Klicktempo, Reaktionszeit, Zielfehler, Reichweite und den Zeitpunkt der Heilung. Zur Wahl stehen `steady` (bisheriges Verhalten), `beginner`, `average`, `expert` und `mixed`. Bei `mixed` wechseln die drei Stufen reihum. Zusätzlich gibt es die Stile `rush`, `strafe`, `reset` (Sprint-Reset per W-Tap) und `defensive` (Blockhit und Rückzug). Die Werte sind für Lasttests gewählt und nicht aus Aufnahmen echter Spieler kalibriert.
 
 ### Messwerte und Fehlerberichte
 

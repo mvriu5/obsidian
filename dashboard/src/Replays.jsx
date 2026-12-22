@@ -42,7 +42,10 @@ function ArchivePlayer({id,initialTick,token,go,notify}){
    if(!res.ok||Number(res.headers.get('content-length'))>archiveBytes)throw Error()
    const file=await res.json()
    if(file.id!==id)throw Error()
-   set({archive:file,frames:serverClip(file)})
+   // Review marks are optional. The clip still plays without them.
+   const marks=await fetch('/api/cases?replay='+id,{headers,signal:controller.signal,cache:'no-store'})
+    .then(r=>r.ok?r.json():[]).catch(()=>[])
+   set({archive:{...file,highlights:[...file.highlights,...marks].sort((a,b)=>a.tick-b.tick)},source:file,frames:serverClip(file)})
   }
   load().catch(()=>{if(!controller.signal.aborted)set({error:'Replay konnte nicht geladen werden. Prüfe Verbindung und Zugriffsrechte.'})})
   return ()=>controller.abort()
@@ -57,7 +60,7 @@ function ArchivePlayer({id,initialTick,token,go,notify}){
    {result?.archive&&<>
     <strong>{result.archive.kit} · {result.archive.players.join(' vs. ')}</strong>
     <button className="btn mono push" title="Replay-ID kopieren" onClick={copy}><Copy size={15}/>{id}</button>
-    <button className="btn" onClick={()=>save(result.archive,'replay-'+id)}>Exportieren</button>
+    <button className="btn" onClick={()=>save(result.source,'replay-'+id)}>Exportieren</button>
    </>}
    {!result&&<p role="status">Replay wird geladen …</p>}
    {result?.error&&<><p role="alert">{result.error}</p>{isReplayId(id)&&<button className="btn" onClick={()=>retry(attempt+1)}>Erneut versuchen</button>}</>}
@@ -178,7 +181,7 @@ function Player({frames,archive,initialTick}){
    <div className="flex replayEvents">
     {highlights.map((h,i)=><button className="btn" key={i} data-kind={h.kind} aria-pressed={index===h.index} onClick={()=>jump(h.index)}>
      <span className="mono">{seconds(frames[h.index].at-frames[0].at)}</span>
-     <b>{{kill:'K. o.',combo:'Combo',hit:'Treffer'}[h.kind]}</b> {h.player} → {h.target}
+     <b>{{kill:'K. o.',combo:'Combo',hit:'Treffer',flag:'Hinweis',report:'Meldung'}[h.kind]}</b> {h.case?<span title={h.reason}>{h.player} · {h.kind==='flag'?h.check:h.reason}</span>:<>{h.player} → {h.target}</>}
     </button>)}
     {!highlights.length&&<p>{allHits?'Keine Treffer aufgezeichnet.':'Keine Combos oder K. o. aufgezeichnet.'}</p>}
    </div>

@@ -25,6 +25,7 @@
 .studio [data-kind=combo]{color:#e1b4ff}
 .studio [data-kind=hit]{color:var(--green)}
 .studio [data-kind=kill]{color:#ffcb78}
+.studio :is([data-kind=flag],[data-kind=report]){color:#ff8f8f}
 .replayTrack i{position:absolute;bottom:-4px;height:7px;width:3px;border-radius:2px;background:currentColor;pointer-events:none}
 @media(max-width:680px){.replayRow{grid-template-columns:62px minmax(0,1fr) 18px;gap:8px}.replayRow>span:nth-child(3){grid-column:2}.replayRow>svg{grid-column:3;grid-row:1}.replayRow img{grid-row:1/3}}
 .replayLobby{background:radial-gradient(#473565,#191722);border-radius:12px;display:grid;justify-items:center;padding:20px;gap:12px}

@@ -1,5 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {check, kits, resolvePing} from './rules.mjs';
+import {check, kits, lineup, resolvePing} from './rules.mjs';
 import {vi, floats} from './client.mjs';
 
 const primary={classic:1068,bridge:1068,bedfight:1058,fireballfight:1058,archer:1031,stickfight:1083};
@@ -62,8 +62,8 @@ export async function automate(lab,run,signal) {
     }
   }
   const roster=[];
-  const join=async (name,ping=resolvePing(run.ping,roster.length))=>{
-    const p=await lab.add({name,mode:'passive',ping},signal);
+  const join=async (name,ping=resolvePing(run.ping,roster.length),index=roster.length)=>{
+    const p=await lab.add({name,mode:'passive',ping,...lineup(run.skill,index)},signal);
     await wait(()=>lobbyReady(p),name+' Lobby');
     p.original=inventory(p);
     return p;
@@ -99,7 +99,7 @@ export async function automate(lab,run,signal) {
       const previous=b.original;
       lab.remove(b);
       await wait(()=>a.result==='win' && a.status==='Lobby','Disconnect-Sieg');
-      group[1]=await join(b.name,b.ping);
+      group[1]=await join(b.name,b.ping,roster.indexOf(b));
       check(group[1].original===previous && a.delta===0,'Inventar oder Wertung nach Reconnect fehlerhaft.');
       await wait(()=>group.every(p=>inventory(p)===p.original && p.client.hp===20),'Inventar nach Reconnect');
       run.rounds++;run.wins++;run.losses++;

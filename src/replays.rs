@@ -304,8 +304,16 @@ impl Replays {
         }
     }
     pub(super) fn catalog(&self) -> serde_json::Value {
-        let entries = self.catalog.lock().unwrap().clone();
-        serde_json::json!(entries)
+        // Highlights belong to the clip. The list only needs its headline data.
+        let entries = self.catalog.lock().unwrap();
+        entries
+            .iter()
+            .map(|s| {
+                serde_json::json!({"id":s.id,"created":s.created,"kit":s.kit,"map":s.map,
+                "mapIndex":s.map_index,"ranked":s.ranked,"players":s.players,"winner":s.winner,
+                "ticks":s.ticks,"version":s.version,"partial":s.partial})
+            })
+            .collect()
     }
     pub(super) fn tick_for(&self, id: i32) -> Option<u64> {
         self.recording

@@ -1,7 +1,8 @@
 // Packet fixtures only. No transport, game server, players or match runner.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createFighter} from './fight.mjs';
+import {createFighter,randomFrom} from './fight.mjs';
+import {skills,styles} from './rules.mjs';
 
 function fixture() {
   const packets = [];
@@ -159,4 +160,62 @@ test('FireballFight and PearlFight use their ranged items',()=>{
     for(let i=0;i<12;i++)tick('fight','Red',kit);
     assert.equal(packets.filter(p=>p.id===67).length,1);
   }
+});
+
+test('skill levels cover every rule entry and change reaction, range and rate',()=>{
+  const run=skill=>{
+    const packets=[];
+    const state={pos:[0,65,0],hp:20,state:6,slots:Array.from({length:46},()=>({item:0,count:0})),
+      peers:new Map([[2,{id:2,name:'Red',x:2.2,y:65,z:0}]]),send(id,...f){packets.push({id,data:Buffer.concat(f)});}};
+    const {tick}=createFighter(state,{skill,random:randomFrom(7)});
+    for(let i=0;i<60;i++)tick('fight','Red');
+    const yaws=packets.filter(p=>p.id===31).map(p=>p.data.readFloatBE(24));
+    return {hits:packets.filter(p=>p.id===1).length,spread:Math.max(...yaws)-Math.min(...yaws)};
+  };
+  const [beginner,average,expert]=skills.map(run);
+  assert.ok(beginner.hits<average.hits && average.hits<expert.hits);
+  assert.ok(beginner.spread>average.spread && average.spread>expert.spread);
+  assert.deepEqual(run('average'),average);
+});
+
+test('styles strafe, release W and blockhit with matching use and release',()=>{
+  const run=(style,hp=20)=>{
+    const {state,packets}=fixture();
+    state.hp=hp;
+    state.peers.get(2).x=3.4;
+    const {tick}=createFighter(state,{skill:'expert',style,random:randomFrom(3)});
+    for(let i=0;i<120;i++)tick('fight','Red');
+    return packets;
+  };
+  const keys=rows=>rows.filter(p=>p.id===43).map(p=>p.data[0]);
+  assert.ok(keys(run('strafe')).some(k=>k&12));
+  assert.ok(!keys(run('rush')).some(k=>k&14));
+  assert.ok(keys(run('defensive',5)).includes(2));
+  const guard=run('defensive');
+  const used=guard.filter(p=>p.id===67).length, released=guard.filter(p=>p.id===41).length;
+  assert.ok(used>0 && used-released<=1);
+  // Every use must be followed by its release before the next attack.
+  let open=false;
+  for(const p of guard){
+    if(p.id===67)open=true;
+    if(p.id===41)open=false;
+    if(p.id===1)assert.equal(open,false);
+  }
+  assert.ok(styles.length===4);
+});
+
+test('a click with the crosshair off the target only swings',()=>{
+  const {state,packets}=fixture();
+  // Beginners click every 6 ticks and see the target 4 ticks late.
+  const fighter=createFighter(state,{skill:'beginner',random:()=>.5});
+  const click=()=>packets.splice(0).filter(p=>p.id===46||p.id===1).map(p=>p.id);
+  fighter.tick('fight','red');
+  assert.deepEqual(click(),[46,1]);
+  fighter.tick('fight','red');
+  fighter.tick('fight','red');
+  Object.assign(state.peers.get(2),{x:-2});
+  for(let i=0;i<4;i++)fighter.tick('fight','red');
+  assert.deepEqual(click(),[46]);
+  for(let i=0;i<6;i++)fighter.tick('fight','red');
+  assert.deepEqual(click(),[46,1]);
 });

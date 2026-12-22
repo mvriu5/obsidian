@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {FlaskConical,Square,X} from 'lucide-react'
-import {kits} from '../../tools/lab/rules.mjs'
+import {kits,maxPlayers} from '../../tools/lab/rules.mjs'
 import './Series.css'
 
 const origin='http://127.0.0.1:8765'
@@ -49,7 +49,7 @@ export default function Series({data,act,offline,go,children,recording}){
  function start(e){
   e.preventDefault()
   const fields=new FormData(e.currentTarget)
-  submit({action:'start',scenario,count:Number(fields.get('count')),kit:fields.get('kit')||'builduhc',limit:Number(fields.get('limit')),ping:Number(fields.get('ping'))})
+  submit({action:'start',scenario,count:Number(fields.get('count')),kit:fields.get('kit')||'builduhc',limit:Number(fields.get('limit')),ping:Number(fields.get('ping')),skill:fields.get('skill')||undefined})
  }
  const button=<button className="labShortcut" disabled={offline} onClick={()=>open()}><FlaskConical size={15}/>{active?'Testserie':'Test starten'}</button>
  return <>
@@ -77,10 +77,11 @@ export default function Series({data,act,offline,go,children,recording}){
       state.manual?<p>Entferne zuerst die {state.manual} manuellen Testspieler über die Spielersteuerung.</p>:
       <form onSubmit={start}>
        <label>Szenario<select value={scenario} onChange={e=>{choose(e.target.value);if(e.target.value==='party')setCount(Math.ceil(count/4)*4)}}>{Object.entries(scenarios).map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>
-       <div className="pair"><label>Testspieler<input required type="number" name="count" value={count} min={step} step={step} max="32" onChange={e=>setCount(e.target.value)}/></label>
+       <div className="pair"><label>Testspieler<input required type="number" name="count" value={count} min={step} step={step} max={maxPlayers} onChange={e=>setCount(e.target.value)}/></label>
         <label>Runden pro Gruppe<input required type="number" name="limit" min="1" max="100" defaultValue={kits.length}/></label></div>
        {scenario!=='builduhc'&&<label>{scenario==='rotation'?'Startkit':'Kit'}<select name="kit">{kits.map(k=><option key={k}>{k}</option>)}</select></label>}
        <label>Zusätzlicher Ping<select name="ping">{[0,-1,10,30,60,100,150].map(n=><option key={n} value={n}>{n<0?'Gemischt':n?n+' ms':'Aus'}</option>)}</select></label>
+       <label>Spielstärke<select name="skill" defaultValue="mixed"><option value="mixed">Gemischt</option><option value="beginner">Anfänger</option><option value="average">Fortgeschritten</option><option value="expert">Experte</option><option value="">Fehlerfrei</option></select></label>
        <button className="btn primary" disabled={busy}>Testserie starten</button>
       </form>}
       {!standalone&&!active&&<button className="link" onClick={()=>{if(window.confirm('Testumgebung beenden und Testspieler trennen?'))act('labStop')}}>Testumgebung beenden</button>}
