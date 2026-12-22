@@ -5,6 +5,9 @@ const FightCamera=(()=>{
   let spin=0,tilt=.32,radius=1,center,previous=0,heading=0,dist=0;
   let live=false,points=new Map();
   let analysing=false,lastTime,firstPerson=false;
+  // Free flight. Null while the camera orbits or follows somebody.
+  let fly=null,speed=9,view={pos:[0,12,-20],yaw:0,pitch:.5};
+  const pressed=new Set(),trail=new Map();
   function analysisControl(){
     if($('analysis'))return;
     const toggle=document.createElement('button');
@@ -200,10 +203,38 @@ const FightCamera=(()=>{
     gl.drawArrays(gl.TRIANGLES,0,count);
   }
   const fabrics=['6444bc','1495bd','cc394b','e78a32','358464','6b53cc','b14eab','876432'].map(hex);
+  // Live samples arrive every 100 ms. Glide between them.
+  function flight(id){
+    const t=trail.get(id);
+    if(!t)return null;
+    const k=Math.min(1,(performance.now()-t.at)/110);
+    return t.to.map((v,j)=>mix(t.from[j],v,k));
+  }
+  function track(state){
+    const next=new Map(),at=performance.now();
+    if(state?.live)for(const [id,,...pos] of state.shots){
+      const to=pos.slice(0,3);
+      next.set(id,{from:flight(id)||to,to,at});
+    }
+    trail.clear();
+    for(const [id,t] of next)trail.set(id,t);
+  }
+  function steer(dt){
+    const on=k=>pressed.has(k)?1:0,step=speed*dt;
+    const ahead=on('forward')-on('back'),side=on('right')-on('left');
+    const scale=step/Math.max(1,Math.hypot(ahead,side));
+    const s=sin(fly.yaw),c=cos(fly.yaw);
+    shift([(-s*ahead-c*side)*scale,(on('up')-on('down'))*step,(c*ahead-s*side)*scale]);
+  }
+  function shift(by){
+    const limit=[[-110,110],[-40,90],[-110,110]];
+    fly.pos=fly.pos.map((v,j)=>Math.min(limit[j][1],Math.max(limit[j][0],v+by[j])));
+  }
   function effects(out){
     const floor=ground(model);
     const box=(x,y,z,size,color)=>cube(out,(a,b,c)=>[x+(a-.5)*size,y+(b-.5)*size,z+(c-.5)*size],hex(color));
-    for(const [,name,x,worldY,z,owner,yaw,pitch] of scene.shots.slice(0,512)){
+    for(const shot of scene.shots.slice(0,512)){
+      const [id,name,,,,owner,yaw,pitch]=shot,[x,worldY,z]=flight(id)||shot.slice(2,5);
       const item=itemName(name),y=worldY-floor;
       if(item.includes('rod')||item.includes('hook')){
         box(x,y,z,.146,'ee575c');box(x,y+.11,z,.11,'fff7db');
@@ -241,7 +272,7 @@ const FightCamera=(()=>{
   }
   function figure(out,q,p,time){
     const [x,y,z]=q.xyz,rot=q.rot,C=cos(rot),S=sin(rot);
-    const hurt=scene?p.hurtAt>0&&time-p.hurtAt<230:q.damage>time;
+    const hurt=scene&&!scene.live?p.hurtAt>0&&time-p.hurtAt<230:q.damage>time;
     const armor=slot=>p.gear?.[5]?.slots?.find(e=>e.slot===slot)?.stack?.item;
     const tint=hurt?hex('fa666d'):armor(6)?hex(colorFor(itemName(armor(6)))):fabrics[q.shirt];
     const project=(a,b,d)=>[x+C*a-S*d,y+b,z+S*a+C*d];
@@ -428,18 +459,20 @@ const FightCamera=(()=>{
     center=center.map((v,i)=>mix(v,target[i],k));
     dist=mix(dist,desired,k);
     heading+=delta((lead?lead.rot:0)-heading)*k;
-    const yaw=pov?lead.rot:heading+spin;
-    const pitch=pov?Math.max(-90,Math.min(90,pov.pitch??0))*pi/180:tilt;
+    if(fly)steer(dt);
+    const yaw=fly?fly.yaw:pov?lead.rot:heading+spin;
+    const pitch=fly?fly.pitch:pov?Math.max(-90,Math.min(90,pov.pitch??0))*pi/180:tilt;
     const cs=cos(yaw),sn=sin(yaw),ct=cos(pitch),st=sin(pitch);
-    const forward=[-sn*ct,-st,cs*ct],right=[cs,0,sn],up=[-sn*st,ct,cs*st];
-    // At yaw zero the player faces south, with west on their right.
-    if(pov){right[0]=-cs;right[2]=-sn;}
-    const eye=pov?[lead.xyz[0],lead.xyz[1]+(pov.eyeHeight??(pov.sneak?1.27:1.62)),lead.xyz[2]]:center.map((v,j)=>v-dist*forward[j]);
+    const forward=[-sn*ct,-st,cs*ct],up=[-sn*st,ct,cs*st];
+    // At yaw zero the view faces south, with west on the right.
+    const right=[-cs,0,-sn];
+    const eye=fly?fly.pos:pov?[lead.xyz[0],lead.xyz[1]+(pov.eyeHeight??(pov.sneak?1.27:1.62)),lead.xyz[2]]:center.map((v,j)=>v-dist*forward[j]);
+    if(!fly)view={pos:eye,yaw,pitch};
     gl.viewport(0,0,gl.canvas.width,gl.canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     for(const [name,v] of [['eye',eye],['rightDir',right],['upDir',up],['forward',forward]]) gl.uniform3fv(gl.getUniformLocation(program,name),v);
     gl.uniform2f(gl.getUniformLocation(program,'focal'),f/aspect,f);
-    draw(terrain,staticSize,pov?0:dist*.88);
+    draw(terrain,staticSize,pov||fly?0:dist*.88);
     if(patchSize)draw(patches,patchSize,0);
     const vertices=[];
     if(scene)effects(vertices);
@@ -498,23 +531,53 @@ const FightCamera=(()=>{
   function start(map,key,rows,state){
     if(!gl&&!init($('stage')))return false;
     analysisControl();
+    if(state!==scene)track(state);
     scene=state;updateMap(map,rows[0]?.kit,state?.tiles);
     roster=rows.filter(p=>p.pos&&(map===0||p.status!=='Zuschauer'));
     for(const name of points.keys())if(!roster.some(p=>p.name===name))points.delete(name);
     if(!roster.length&&map!==0)return false;
-    if(!live||key!==id){points.clear();center=null;tracking='';firstPerson=false;spin=0;tilt=map===0?.73:.32;radius=1;id=key;}
+    if(!live||key!==id){points.clear();center=null;tracking='';firstPerson=false;fly=null;pressed.clear();spin=0;tilt=map===0?.73:.32;radius=1;id=key;}
     const select=$('tracking'),keys=roster.map(p=>p.name);
     if(!keys.includes(tracking)){tracking='';firstPerson=false;}
     if(select.dataset.list!==keys.join(',')){
       select.dataset.list=keys.join(',');
-      select.replaceChildren(new Option('Alle im Bild',''),...keys.map(n=>new Option('Ego · '+n,'pov:'+n)),...keys.map(n=>new Option('Folge '+n,n)));
+      select.replaceChildren(new Option('Alle im Bild',''),new Option('Freie Kamera','fly:'),...keys.map(n=>new Option('Ego · '+n,'pov:'+n)),...keys.map(n=>new Option('Folge '+n,n)));
     }
-    select.value=(firstPerson?'pov:':'')+tracking;
+    select.value=mode();
     if(!live){live=true;frame=requestAnimationFrame(frameStep);}
     return true;
   }
-  function turn(dx,dy){if(firstPerson)return;spin-=dx*.009;tilt=Math.min(1.47,Math.max(.05,tilt+dy*.007));}
-  function follow(name){firstPerson=name.startsWith('pov:');tracking=firstPerson?name.slice(4):name;spin=0;center=null;radius=1;$('tracking').value=name;}
-  function zoomBy(n){radius=n?Math.min(model===0?5:2.4,Math.max(model===0?.09:.42,radius*n)):1;if(!n){spin=0;tilt=model===0?.73:.32;}}
-  return {start,stop,turn,follow,zoomBy,percent:()=>Math.round(100/radius)+'%',active:()=>live};
+  const mode=()=>fly?'fly:':(firstPerson?'pov:':'')+tracking;
+  function turn(dx,dy){
+    if(fly){fly.yaw+=dx*.005;fly.pitch=Math.min(1.55,Math.max(-1.55,fly.pitch+dy*.005));return;}
+    if(firstPerson)return;
+    spin+=dx*.009;tilt=Math.min(1.47,Math.max(.05,tilt+dy*.007));
+  }
+  function press(key,on){if(on)pressed.add(key);else pressed.delete(key);}
+  // The wheel sets the flight speed. Elsewhere it zooms.
+  function wheel(dy){
+    if(fly)speed=Math.min(40,Math.max(2,speed*Math.exp(-dy*.0015)));
+    else zoomBy(Math.exp(Math.max(-240,Math.min(240,dy))*.0012));
+  }
+  function follow(name){
+    pressed.clear();
+    if(name==='fly:'){
+      fly??={...view,pos:view.pos.slice()};
+      firstPerson=false;tracking='';$('tracking').value=name;
+      return;
+    }
+    fly=null;firstPerson=name.startsWith('pov:');tracking=firstPerson?name.slice(4):name;spin=0;center=null;radius=1;$('tracking').value=name;
+  }
+  function zoomBy(n){
+    if(fly){
+      if(!n)fly={pos:[0,16,-24],yaw:0,pitch:.55};
+      else{
+        const d=(1-n)*12,c=cos(fly.pitch);
+        shift([-sin(fly.yaw)*c*d,-sin(fly.pitch)*d,cos(fly.yaw)*c*d]);
+      }
+      return;
+    }
+    radius=n?Math.min(model===0?5:2.4,Math.max(model===0?.09:.42,radius*n)):1;if(!n){spin=0;tilt=model===0?.73:.32;}
+  }
+  return {start,stop,turn,follow,zoomBy,press,wheel,mode,percent:()=>Math.round(100/radius)+'%',active:()=>live};
 })();

@@ -54,7 +54,7 @@ try {
   assert(!admin.sword && admin.peers.size===0);
   const peer=await join('CoreBravo');
   await until(()=>poses.includes(0),'standing pose');
-  await observe(peer).command('combat reach 5',/permission/i);
+  await observe(peer).command('combat reach 5',/Keine Berechtigung/);
   peer.socket.write(peer.packet(43,Buffer.from([32])));
   await until(()=>poses.includes(5),'crouching pose');
   peer.socket.write(peer.packet(43,Buffer.from([0])));
@@ -69,7 +69,7 @@ try {
     admin.socket.write(admin.packet(30,pos));await delay(i===4?325:50);
   }
   assert.equal(admin.teleports,initial,'unexpected sprint jump correction');
-  await command('reload', /reloaded/i);
+  await command('reload', /Konfiguration.*aktualisiert/);
   await command('combat', /vertical 0\.4,/);
   peer.left = true; peer.socket.destroy(); await until(() => !admin.peers.has(peer.id), 'peer despawn');
   console.log('PASS: commands, player poses, melee, immunity and sprint jump');

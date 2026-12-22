@@ -125,7 +125,17 @@ struct Snapshot {
     state: Value,
     bytes: [OnceLock<Vec<u8>>; 3],
 }
+/// One match watched by an open 3D camera. Blocks are sent only after a change.
+struct Scene {
+    seen: Instant,
+    revision: u64,
+    // Object members without the closing brace, so blocks can follow.
+    body: String,
+    tiles: String,
+}
+const SCENES: usize = 8;
 struct Shared {
+    scenes: Mutex<std::collections::BTreeMap<usize, Scene>>,
     access: Access,
     host: String,
     origin: String,
@@ -168,6 +178,31 @@ impl Dashboard {
             if let Ok(mut retired) = self.shared.retired.lock() {
                 retired.extend(old);
             }
+        }
+    }
+    /// Matches with an open camera and the block revision they already hold.
+    pub fn watched(&self) -> Vec<(usize, u64)> {
+        let mut scenes = self.shared.scenes.lock().expect("scenes");
+        scenes.retain(|_, s| s.seen.elapsed() < Duration::from_secs(2));
+        scenes.iter().map(|(&id, s)| (id, s.revision)).collect()
+    }
+    /// `None` means the match is over. Tiles stay unchanged when omitted.
+    pub fn publish_scene(&self, id: usize, scene: Option<(u64, Value, Option<Value>)>) {
+        let mut scenes = self.shared.scenes.lock().expect("scenes");
+        let Some(entry) = scenes.get_mut(&id) else {
+            return;
+        };
+        let Some((revision, body, tiles)) = scene else {
+            entry.revision = 0;
+            entry.body.clear();
+            entry.tiles.clear();
+            return;
+        };
+        entry.revision = revision;
+        entry.body = body.to_string();
+        entry.body.pop();
+        if let Some(tiles) = tiles {
+            entry.tiles = tiles.to_string();
         }
     }
     pub fn poll(&self) -> Option<(Value, Reply)> {
@@ -215,6 +250,7 @@ fn listen(port: u16) -> io::Result<Dashboard> {
         activity: 0.into(),
         latest: Mutex::new(None),
         retired: Mutex::default(),
+        scenes: Mutex::default(),
     });
     // Fixed pool bounds both slow readers and action waiters. Drop the
     // listener's sender on shutdown to release waiting workers.
@@ -354,6 +390,34 @@ fn request<'a>(head: &'a str, host: &str, origin: &str, token: &str) -> Result<R
     })
 }
 
+fn scene(server: &Shared, query: &str) -> Result<String, Error> {
+    let (id, revision) = query.split_once("&rev=").ok_or(INVALID)?;
+    let id: usize = id.parse().map_err(|_| INVALID)?;
+    let revision: u64 = revision.parse().map_err(|_| INVALID)?;
+    if !(1..=crate::settings::PRACTICE_WORLDS.len()).contains(&id) {
+        return Err(INVALID);
+    }
+    let mut scenes = server.scenes.lock().expect("scenes");
+    if !scenes.contains_key(&id) && scenes.len() >= SCENES {
+        return Err((503, BUSY));
+    }
+    let entry = scenes.entry(id).or_insert_with(|| Scene {
+        seen: Instant::now(),
+        revision: 0,
+        body: String::new(),
+        tiles: String::new(),
+    });
+    entry.seen = Instant::now();
+    if entry.body.is_empty() {
+        return Ok(r#"{"ready":false}"#.into());
+    }
+    Ok(if entry.revision == revision {
+        format!("{}}}", entry.body)
+    } else {
+        format!("{},\"tiles\":{}}}", entry.body, entry.tiles)
+    })
+}
+
 fn serve(stream: &mut TcpStream, server: &Shared) -> io::Result<()> {
     stream.set_write_timeout(Some(TIMEOUT))?;
     let deadline = Instant::now() + TIMEOUT;
@@ -393,6 +457,12 @@ fn serve(stream: &mut TcpStream, server: &Shared) -> io::Result<()> {
     let session = req.session.to_owned();
     let role = server.access.role(&session);
     match req.path {
+        path if path.starts_with("/api/scene?match=") => {
+            match scene(server, &path["/api/scene?match=".len()..]) {
+                Ok(body) => respond(stream, 200, "application/json", body.as_bytes()),
+                Err(e) => fail(stream, e),
+            }
+        }
         path if path.starts_with("/api/cases?before=") => {
             if role == Role::Viewer {
                 return fail(stream, FORBIDDEN);
@@ -636,6 +706,34 @@ mod tests {
         assert!(!s.contains("Access-Control-Allow-Origin"));
         assert!(s.contains("frame-ancestors 'none'"));
         assert!(s.contains("frame-src http://127.0.0.1:8765"));
+    }
+
+    #[test]
+    fn scenes_exist_only_while_watched_and_send_blocks_once() {
+        let server = listen(0).unwrap();
+        let get = |q: &str| scene(&server.shared, q);
+        assert!(server.watched().is_empty());
+        server.publish_scene(3, Some((5, json!({"ready":true}), Some(json!([])))));
+        assert!(server.watched().is_empty());
+        assert_eq!(get("3&rev=0").unwrap(), r#"{"ready":false}"#);
+        assert_eq!(server.watched(), [(3, 0)]);
+        let body = json!({"ready":true});
+        server.publish_scene(3, Some((5, body.clone(), Some(json!([[1, 2, 3]])))));
+        assert_eq!(
+            get("3&rev=0").unwrap(),
+            r#"{"ready":true,"tiles":[[1,2,3]]}"#
+        );
+        server.publish_scene(3, Some((5, body, None)));
+        assert_eq!(get("3&rev=5").unwrap(), r#"{"ready":true}"#);
+        server.publish_scene(3, None);
+        assert_eq!(get("3&rev=5").unwrap(), r#"{"ready":false}"#);
+        for bad in ["0&rev=0", "33&rev=0", "x&rev=0", "3", "3&rev=-1"] {
+            assert!(get(bad).is_err(), "{bad}");
+        }
+        for id in 1..=8 {
+            let _ = get(&format!("{id}&rev=0"));
+        }
+        assert_eq!(get("20&rev=0"), Err((503, BUSY)));
     }
 
     #[test]

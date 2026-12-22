@@ -541,6 +541,19 @@ impl Player {
             }
             return Ok(());
         }
+        if matches!(kind, 41 | 66 | 67)
+            && (self.dead
+                || self.pending
+                || !self.ready
+                || self.menu != 0
+                || self.container.is_some())
+        {
+            if self.refuse_action(kind, &body) {
+                // The lobby shows menu items instead of the personal hotbar.
+                practice_ui::resync(self, rt);
+            }
+            return Ok(());
+        }
         if self.special_input(others, kind, &body, now, rt)?
             || self.container_input(others, kind, &body, rt)?
             || self.item_input(others, kind, &body, now, rt)?

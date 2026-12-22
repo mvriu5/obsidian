@@ -13,7 +13,6 @@ pub struct Target {
     pub world: String,
     pub velocity: Point,
     pub sneak: bool,
-    pub ground: bool,
     pub holding_rod: bool,
 }
 
@@ -82,6 +81,8 @@ struct Body {
     resting: bool,
     embedded: Option<[i32; 3]>,
     pickup_at: u32,
+    // Fully drawn arrows roll extra damage on impact.
+    critical: bool,
 }
 
 fn distance(a: Point, b: Point) -> f64 {
@@ -380,7 +381,13 @@ impl Body {
                         } else {
                             0.5 * (1. + f64::from(self.stack.power.min(5)))
                         };
-                        (speed * (2. + bonus)).ceil() as f32
+                        let damage = (speed * (2. + bonus)).ceil() as u32;
+                        let extra = if self.critical {
+                            rand::random::<u32>() % (damage / 2 + 2)
+                        } else {
+                            0
+                        };
+                        (damage + extra) as f32
                     } else {
                         0.
                     };
@@ -586,8 +593,14 @@ impl Body {
             } else {
                 0.99
             };
-            self.v = self.v.map(|x| x * drag);
-            if !self.resting {
+            if self.stack.item == Item::FishingRod && !self.dropped && !wet {
+                // Legacy hooks fall first and then lose 8% of their speed.
+                self.v[1] -= 0.04;
+                self.v = self.v.map(|x| x * 0.92);
+            } else {
+                self.v = self.v.map(|x| x * drag);
+            }
+            if !self.resting && (wet || self.dropped || self.stack.item != Item::FishingRod) {
                 if wet && (self.dropped || self.stack.item == Item::FishingRod) {
                     self.v[1] = (self.v[1] + 0.02).min(0.1);
                 } else {
@@ -679,6 +692,7 @@ impl Projectiles {
             hooked: None,
             embedded: None,
             pickup_at: 20,
+            critical: false,
         };
         let out = body.spawn().into_iter().map(|p| body.packet(p)).collect();
         // Retain the launch even if the first physics step consumes this
@@ -703,7 +717,9 @@ impl Projectiles {
         stack: Stack,
         power: f64,
     ) -> Vec<Event> {
-        let mut v = match stack.item {
+        // Legacy throws start at the look vector alone. The thrower's own
+        // movement was only added to projectiles in later versions.
+        let v = match stack.item {
             Item::Bow if power >= 0.1 => direction(yaw, pitch, 3. * power.min(1.)),
             Item::FishingRod => {
                 if let Some(i) = self.active.iter().position(|e| {
@@ -722,14 +738,12 @@ impl Projectiles {
             }
             _ => return vec![],
         };
-        if stack.item != Item::FishingRod && stack.item.name() != "fire_charge" {
-            for (i, n) in v.iter_mut().enumerate() {
-                if i != 1 || !owner.ground {
-                    *n += owner.velocity[i].clamp(-1., 1.)
-                }
-            }
+        let before = self.active.len();
+        let out = self.create(owner, stack, v, false);
+        if let Some(body) = self.active.get_mut(before) {
+            body.critical = stack.item == Item::Bow && power >= 1.;
         }
-        self.create(owner, stack, v, false)
+        out
     }
     pub fn drop_item(&mut self, owner: &Target, yaw: f32, pitch: f32, stack: Stack) -> Vec<Event> {
         self.create(owner, stack, offset(direction(yaw, pitch, 0.3), 0.1), true)
@@ -863,7 +877,7 @@ impl Projectiles {
             Vec::new()
         };
         // Bin candidates per world and horizontal chunk. The halo covers
-        // arrow flight plus inherited motion, or potion range plus movement.
+        // arrow flight, or potion range plus movement.
         let mut bins = std::collections::BTreeMap::new();
         let tile = |v: f64| (v.floor() as i32).div_euclid(16);
         if targets.len() > 8 {
@@ -950,7 +964,6 @@ mod tests {
             pos: [0., 64., z],
             world: "main".into(),
             velocity: [0.; 3],
-            ground: true,
             sneak: false,
             holding_rod: true,
         }
@@ -1182,13 +1195,65 @@ mod tests {
         bow.power = 2;
         bow.punch = 1;
         p.launch(&owner, 0., 0., bow, 1.);
-        assert_eq!(p.active[0].v, [0., 0., 3.2]);
+        assert_eq!(p.active[0].v, [0., 0., 3.]);
         let events = p.tick(&[player(2, 3.), player(3, 2.)], &Blocks::default());
         assert!(
             events.iter().any(
-                |e| matches!(e,Event::Hit{target:3,damage:12.,velocity,..}if velocity[2]>0.99)
+                |e| matches!(e,Event::Hit{target:3,damage,velocity,..}if (11.0..=17.).contains(damage) && velocity[2]>0.99)
             )
         );
+    }
+    #[test]
+    fn hooks_and_throws_follow_legacy_flight() {
+        let b = Blocks::default();
+        let mut owner = player(1, 0.);
+        owner.velocity = [0.2, 0.3, 0.28];
+        // Position after five ticks of the 1.7.10 update order.
+        for (item, drag, gravity, falls_first) in [
+            (Item::FishingRod, 0.92, 0.04, true),
+            (Item::EnderPearl, 0.99, 0.03, false),
+        ] {
+            let mut p = Projectiles::default();
+            p.launch(&owner, 0., 0., Stack::new(item, 1), 1.);
+            let [mut y, mut z] = [65.52, 0.];
+            let [mut vy, mut vz] = [0., 1.5];
+            for _ in 0..5 {
+                p.tick(std::slice::from_ref(&owner), &b);
+                y += vy;
+                z += vz;
+                vy = if falls_first {
+                    (vy - gravity) * drag
+                } else {
+                    vy * drag - gravity
+                };
+                vz *= drag;
+            }
+            let pos = p.active[0].pos;
+            assert!(pos[0].abs() < 1e-9);
+            assert!((pos[1] - y).abs() < 1e-9 && (pos[2] - z).abs() < 1e-9);
+        }
+    }
+    #[test]
+    fn only_full_draws_roll_bonus_damage() {
+        let hits = |power| {
+            let mut p = Projectiles::default();
+            for _ in 0..200 {
+                p.launch(&player(1, 0.), 0., 0., Stack::new(Item::Bow, 1), power);
+            }
+            let mut seen: Vec<_> = p
+                .tick(&[player(2, 2.)], &Blocks::default())
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Hit { damage, .. } => Some(damage as i32),
+                    _ => None,
+                })
+                .collect();
+            seen.sort_unstable();
+            seen.dedup();
+            seen
+        };
+        assert_eq!(hits(1.), [6, 7, 8, 9, 10]);
+        assert_eq!(hits(0.9), [6]);
     }
     #[test]
     fn wall_intercepts_arrows_and_permits_recovery() {
@@ -1387,9 +1452,9 @@ mod tests {
             e,
             Event::Hit {
                 target: 3,
-                damage: 6.,
+                damage,
                 ..
-            }
+            } if (6.0..=10.).contains(damage)
         )));
         assert!(p.active.is_empty());
     }

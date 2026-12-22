@@ -27,3 +27,7 @@ Launch with `Start.cmd` to support restarts. The launcher relaunches the server 
 ## Storage
 
 The dashboard samples file sizes on a background worker about every 30 seconds while open. World size includes the database. Database size counts the main SQLite file alone. The scanner skips linked directories and reads profile, game and season counts using a read-only connection. Backup counts include directories with a manifest. Check the displayed scan time and errors before relying on counts.
+
+## Dashboard updates
+
+The dashboard polls instead of using WebSockets. With 50 fighting players one state reply measured 205 KiB and took 29 ms at the median. The listener only accepts loopback connections, so the traffic never leaves the machine. An open 3D camera fetches its match separately ten times per second. These replies are about 650 bytes and contain changed blocks only once per revision. The server prepares them only while a camera is open. Revisit this choice if the dashboard ever leaves loopback or one page needs updates faster than 100 ms.

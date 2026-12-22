@@ -681,6 +681,39 @@ impl Blocks {
     pub fn block_revision(&self, world: &str) -> u64 {
         self.maps.get(world).map_or(0, |m| m.revision)
     }
+    /// Cells that differ from the untouched arena. Removed blocks report 0.
+    pub(crate) fn arena_changes(&self, world: &str) -> Snapshot {
+        let (Some(map), Some((_, base))) = (self.maps.get(world), self.arenas.get(world)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (key, column) in &map.columns {
+            let old = base.columns.get(key);
+            // Untouched columns are still shared with the template.
+            if old.is_some_and(|old| Arc::ptr_eq(old, column)) {
+                continue;
+            }
+            let before = |p: &Cell| old.and_then(|c| c.get(p)).copied().unwrap_or(0);
+            out.extend(
+                column
+                    .iter()
+                    .filter(|(p, state)| before(p) != **state)
+                    .map(|(&p, &state)| (p, state)),
+            );
+        }
+        for (key, old) in &base.columns {
+            let now = map.columns.get(key);
+            if now.is_some_and(|now| Arc::ptr_eq(old, now)) {
+                continue;
+            }
+            out.extend(
+                old.keys()
+                    .filter(|p| now.is_none_or(|c| !c.contains_key(*p)))
+                    .map(|&p| (p, 0)),
+            );
+        }
+        out
+    }
     pub fn is_arena(&self, world: &str) -> bool {
         self.arenas.contains_key(world)
     }
@@ -1428,6 +1461,22 @@ mod tests {
             b.lights("w", [0, 0]),
             [([-6, 65, -7], 14), ([16, 65, 16], 14)]
         );
+    }
+    #[test]
+    fn arena_changes_list_placed_blocks_and_broken_beds_only() {
+        let mut b = Blocks::default();
+        b.prepare_arena("a", 3, obsidian_practice::Kit::BedFight)
+            .unwrap();
+        assert!(b.arena_changes("a").is_empty());
+        assert!(b.arena_changes("unknown").is_empty());
+        let free = [-6, 65, -7];
+        assert!(b.edit("a", free, 14));
+        assert!(!b.remove_bed("a", 16).is_empty());
+        let mut changes = b.arena_changes("a");
+        changes.sort();
+        assert_eq!(changes, [(free, 14), ([16, 65, 0], 0)]);
+        assert!(b.edit("a", free, 0));
+        assert_eq!(b.arena_changes("a"), [([16, 65, 0], 0)]);
     }
     #[test]
     fn shared_arenas_detach_only_changed_columns() {

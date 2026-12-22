@@ -13,7 +13,6 @@ impl Player {
             id: self.id,
             pos: self.pos,
             velocity: self.velocity,
-            ground: self.ground,
             sneak: self.sneak,
             holding_rod: (0..=1)
                 .any(|hand| self.inventory.held(hand).item == crate::stack::Item::FishingRod),

@@ -154,3 +154,5 @@ svg{flex-shrink:0}
 .customize input{accent-color:var(--accent)}
 .homegrid>.stack:empty{display:none}
 .homegrid:has(>.stack:empty){grid-template-columns:1fr}
+
+@media(pointer:coarse){.hamb{min-width:44px;min-height:44px}main .link,.contest button,.om-search input{min-height:36px}main td .link,main td button{min-height:32px}}

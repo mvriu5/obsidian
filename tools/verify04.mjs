@@ -46,11 +46,11 @@ try {
   await admin.command('entities', /entit|player/i);
   await admin.command('plugins', /plugin|none/i);
   for (const name of ['movement', 'damage', 'packets']) {
-    await peer.command('debug ' + name, /permission/i);
+    await peer.command('debug ' + name, /Keine Berechtigung/);
     await admin.command('debug ' + name, new RegExp(name, 'i'));
     await admin.command('debug ' + name, new RegExp(name, 'i'));
   }
-  await peer.command('reload', /permission/i);
+  await peer.command('reload', /Keine Berechtigung/);
   const text = 'Hallo Obsidian!';
   const message = Buffer.from(text);
   // Java 779: timestamp, salt, absent signature, empty last-seen update.

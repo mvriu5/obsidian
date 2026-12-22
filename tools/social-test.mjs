@@ -7,6 +7,7 @@ import { readdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const exe = await realpath(resolve(process.argv[2] ?? 'obsidian-0.30.exe'));
 const listener = createServer();
@@ -71,8 +72,10 @@ function login(name, identity) {
       await until(() => c.menu?.state !== state,'editor changed');
     };
     c.choose = async (hotbar, slot) => {
+      // Without a hotbar slot, open the overview through its command.
       c.menu = undefined;
-      c.use(hotbar);
+      if (hotbar === null) c.command('menu');
+      else c.use(hotbar);
       await until(() => c.menu?.state !== undefined, name + ' menu on hotbar ' + hotbar);
       const { window, state, size } = c.menu;
       assert(window >= 80 && window <= 119, 'unexpected Practice window ' + window);
@@ -148,18 +151,25 @@ try {
   await c.expect('Spieler ausgeblendet');
   await until(() => !c.peers.has(a.id) && !c.peers.has(b.id), 'players hidden');
   assert(a.peers.has(b.id), 'other players unaffected');
-  c.use(8);
+  await c.choose(null,22);
   await c.expect('Spieler sichtbar');
   await until(() => c.peers.has(a.id) && c.peers.has(b.id), 'players restored');
-  console.log('PASS lobby visibility toggle using command and hotbar');
+  console.log('PASS lobby visibility toggle using command and menu');
 
   clear(a,b,c);
   a.command('editor classic');
-  await until(() => a.menu?.size === 90,'editor');
-  await a.click(27);
-  await a.click(28);
-  const {window,state}=a.menu;
-  a.socket.write(a.packet(18, vi(window), vi(state), Buffer.from([0,51,0,0,0,0])));
+  await a.expect('Öffne dein Inventar');
+  // The draft uses the player's own inventory window. Swap the first two
+  // hotbar slots and walk to save.
+  for (const slot of [36,37]) {
+    const state = a.state;
+    a.socket.write(a.packet(18, vi(0), vi(state), Buffer.from([0,slot,0,0,0,0])));
+    await until(() => a.state !== state,'layout click ' + slot);
+  }
+  const step = Buffer.alloc(25);
+  [.5,92,-17.1].forEach((n,i) => step.writeDoubleBE(n,i*8));
+  step[24] = 1;
+  a.socket.write(a.packet(30, step));
   await a.expect('Kit-Layout gespeichert');
   await a.choose(1,10);
   await a.expect('Warteschlange: classic (ranked)');
@@ -179,9 +189,9 @@ try {
   console.log('PASS ranked Classic via menus, spectating, profile, history and leaderboard');
 
   clear(a,b);
-  await a.choose(4,19);
+  await a.choose(null,19);
   await b.expect('fordert dich heraus');
-  await b.choose(3,11);
+  b.command('accept CoreAster');
   await fight(a,b);
   await forfeit(a,b);
   await ranking(a);
@@ -228,6 +238,9 @@ try {
   a.command('ranked combo');
   await a.expect('Warteschlange: combo');
   b.command('ranked combo');
+  // Recent opponents only meet again after 20 seconds in the ranked queue.
+  await delay(15000);
+  assert(a.at[1] === 92 && b.at[1] === 92, 'recent opponents matched too early');
   await fight(a,b);
   b.left = true;
   b.socket.destroy();

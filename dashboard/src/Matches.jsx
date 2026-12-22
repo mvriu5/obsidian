@@ -105,7 +105,7 @@ function Round({m,players,go,act,sandbox}){
     <div className="om-columns">
       <div className="om-box">
         <div className="om-tabs cameraMode">{['Karte','3D-Kamera'].map((name,i)=><button key={name} aria-pressed={camera===!!i} onClick={()=>showCamera(!!i)}>{name}</button>)}</div>
-        {camera?<Camera match={m} roster={roster} sandbox={sandbox}/>:<>
+        {camera?<Camera live match={m} roster={roster} sandbox={sandbox}/>:<>
         <Radar index={m.mapIndex} roster={roster} m={m} onPlayer={onPlayer}/>
         <footer><MapIcon size={15}/>Grundkarte · Live-Positionen und Blickrichtung</footer></>}
       </div>

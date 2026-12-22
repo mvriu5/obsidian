@@ -183,6 +183,19 @@ fn ack(sequence: i32) -> Packet {
     var(&mut b, sequence);
     (5, b)
 }
+/// First field and prediction sequence of an item or block action.
+fn action_sequence(kind: i32, body: &[u8]) -> Option<(i32, i32)> {
+    let mut r = body;
+    let op = int(&mut r).ok()?;
+    match kind {
+        41 => drop(bytes::<9>(&mut r).ok()?),
+        66 => drop(bytes::<23>(&mut r).ok()?),
+        67 => (),
+        _ => return None,
+    }
+    let sequence = int(&mut r).ok()?;
+    (sequence >= 0).then_some((op, sequence))
+}
 fn hand(r: &mut &[u8]) -> io::Result<i32> {
     match int(r)? {
         h @ 0..=1 => Ok(h),
@@ -217,6 +230,24 @@ impl Player {
         }
         self.batch(self.inventory.resync());
         broken
+    }
+    /// The client applies block and item actions before the server answers. An
+    /// action that arrives during a correction, in a menu or after death must
+    /// still be answered. Otherwise the predicted block stays as a ghost and
+    /// the used item is missing from the client's inventory.
+    pub(super) fn refuse_action(&mut self, kind: i32, body: &[u8]) -> bool {
+        let Some((op, sequence)) = action_sequence(kind, body) else {
+            return false;
+        };
+        if kind == 41 && op == 6 {
+            self.cancel_use();
+        }
+        // Acknowledging makes the client restore the blocks it knew before.
+        // The caller sends the inventory again after a true result.
+        if kind != 41 || sequence > 0 {
+            self.emit(ack(sequence));
+        }
+        true
     }
     pub(super) fn cancel_use(&mut self) {
         if self.items.active.take().is_some() {
@@ -584,6 +615,82 @@ impl Player {
         }
     }
 
+    /// Use the held item without a targeted block. Returns whether the
+    /// inventory must be sent again.
+    fn use_in_air(
+        &mut self,
+        mut r: &[u8],
+        now: u64,
+        rt: &mut Runtime,
+        others: &mut [Player],
+    ) -> io::Result<bool> {
+        let h = hand(&mut r)?;
+        let sequence = int(&mut r)?;
+        let yaw = f32::from_be_bytes(bytes(&mut r)?);
+        let pitch = f32::from_be_bytes(bytes(&mut r)?);
+        if sequence < 0 || !r.is_empty() || !yaw.is_finite() || !pitch.is_finite() {
+            return Err(invalid());
+        }
+        self.yaw = yaw;
+        self.pitch = pitch.clamp(-90., 90.);
+        self.emit(ack(sequence));
+        let item = self.inventory.held(h).item;
+        rt.blocks.cancel(self.id);
+        if self.inventory.is_open()
+            || (self.before_match.is_some()
+                && (!rt.practice.fighting(self.id)
+                    || (!rt.practice.building(self.id)
+                        && matches!(item, Item::Bucket | Item::WaterBucket | Item::LavaBucket))))
+            || rt.plugins.event(8, self.id, item.id(), 67) & 1 != 0
+        {
+            self.emit(self.use_flags());
+        } else if matches!(item, Item::Bucket | Item::WaterBucket | Item::LavaBucket) {
+            self.bucket(h, item, others, rt);
+        } else {
+            return Ok(self.use_held(h, now, rt, others));
+        }
+        Ok(true)
+    }
+    /// Drop, release or swap the held item. False ends the input early.
+    fn hand_action(
+        &mut self,
+        op: i32,
+        mut r: &[u8],
+        now: u64,
+        rt: &mut Runtime,
+        others: &mut [Player],
+    ) -> io::Result<bool> {
+        let _pos_dir = bytes::<9>(&mut r)?;
+        let sequence = int(&mut r)?;
+        if sequence < 0 || !r.is_empty() {
+            return Err(invalid());
+        }
+        if sequence > 0 {
+            self.emit(ack(sequence));
+        }
+        if matches!(op, 4 | 5 | 8) && rt.plugins.event(9, self.id, 41, op) & 1 != 0 {
+            self.batch(self.inventory.resync());
+            return Ok(false);
+        }
+        rt.blocks.cancel(self.id);
+        // Protocol 779 added CHANGE_DESTROY_DIRECTION and CANCEL_USE_ITEM.
+        match op {
+            4 | 5 if !rt.cfg.world_rules(&self.world).item_dropping => (),
+            4 | 5 => {
+                let stack = self.inventory.take_drop(op == 4);
+                if !stack.is_empty() {
+                    self.drop_stack(stack, rt);
+                }
+            }
+            6 => self.release_bow(now, rt, others),
+            7 => (),
+            8 => self.inventory.swap_hands(),
+            9 => return Ok(false),
+            _ => return Err(invalid()),
+        }
+        self.items.active = None;
+        Ok(true)
+    }
     pub(super) fn item_input(
         &mut self,
         others: &mut [Player],
@@ -807,66 +914,13 @@ impl Player {
                         }
                     }
                 } else {
-                    let _pos_dir = bytes::<9>(&mut r)?;
-                    let sequence = int(&mut r)?;
-                    if sequence < 0 || !r.is_empty() {
-                        return Err(invalid());
-                    }
-                    if sequence > 0 {
-                        self.emit(ack(sequence));
-                    }
-                    if matches!(op, 4 | 5 | 8) && rt.plugins.event(9, self.id, kind, op) & 1 != 0 {
-                        self.batch(self.inventory.resync());
+                    if !self.hand_action(op, r, now, rt, others)? {
                         return Ok(true);
                     }
-                    rt.blocks.cancel(self.id);
-                    // Protocol 779 added CHANGE_DESTROY_DIRECTION and CANCEL_USE_ITEM.
-                    match op {
-                        4 | 5 if !rules.item_dropping => (),
-                        4 | 5 => {
-                            let stack = self.inventory.take_drop(op == 4);
-                            if !stack.is_empty() {
-                                self.drop_stack(stack, rt);
-                            }
-                        }
-                        6 => self.release_bow(now, rt, others),
-                        7 => (),
-                        8 => self.inventory.swap_hands(),
-                        9 => return Ok(true),
-                        _ => return Err(invalid()),
-                    }
-                    self.items.active = None;
                 }
             }
             67 => {
-                let h = hand(&mut r)?;
-                let sequence = int(&mut r)?;
-                let yaw = f32::from_be_bytes(bytes(&mut r)?);
-                let pitch = f32::from_be_bytes(bytes(&mut r)?);
-                if sequence < 0 || !r.is_empty() || !yaw.is_finite() || !pitch.is_finite() {
-                    return Err(invalid());
-                }
-                self.yaw = yaw;
-                self.pitch = pitch.clamp(-90., 90.);
-                self.emit(ack(sequence));
-                let item = self.inventory.held(h).item;
-                rt.blocks.cancel(self.id);
-                if self.inventory.is_open()
-                    || (self.before_match.is_some()
-                        && (!rt.practice.fighting(self.id)
-                            || (!rt.practice.building(self.id)
-                                && matches!(
-                                    item,
-                                    Item::Bucket | Item::WaterBucket | Item::LavaBucket
-                                ))))
-                    || rt.plugins.event(8, self.id, item.id(), kind) & 1 != 0
-                {
-                    self.emit(self.use_flags());
-                } else if matches!(item, Item::Bucket | Item::WaterBucket | Item::LavaBucket) {
-                    self.bucket(h, item, others, rt);
-                } else {
-                    sync = self.use_held(h, now, rt, others);
-                }
+                sync = self.use_in_air(r, now, rt, others)?;
             }
             _ => unreachable!(),
         }
@@ -1143,6 +1197,27 @@ mod tests {
         p.splash(Item::SplashSpeed, 100, 1.);
         assert_eq!(p.hp, 0.);
         assert_eq!(p.items.swift, 0);
+    }
+    #[test]
+    fn refused_actions_are_answered_so_no_ghost_block_remains() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        let mut p = Player::new(1, [0; 16], "Ghost".into(), tx, [0., 65., 0.]);
+        let place = |sequence: u8| {
+            let mut b = vec![0; 1 + 8 + 1 + 12 + 2];
+            b.push(sequence);
+            b
+        };
+        let mut dig = vec![0; 1 + 8 + 1];
+        dig.push(9);
+        let mut using = vec![0, 8];
+        using.extend([0; 8]);
+        for (kind, body, sequence) in [(66, place(7), 7), (41, dig, 9), (67, using, 8)] {
+            assert!(p.refuse_action(kind, &body));
+            let sent: Vec<_> = rx.try_iter().collect();
+            assert_eq!(sent, [(5, vec![sequence])], "{kind}");
+        }
+        assert!(!p.refuse_action(66, &place(7)[..12]));
+        assert!(rx.try_recv().is_err());
     }
     #[test]
     fn soup_heals_once_and_leaves_a_bowl_without_changing_hunger() {

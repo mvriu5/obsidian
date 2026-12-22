@@ -51,8 +51,8 @@ impl Blocks {
             out.push((p, update(p, id)))
         }
     }
-    // Prefer the nearest ledge. Limit the search to two additional
-    // horizontal steps and avoid revisiting the upstream cell.
+    // Prefer the nearest ledge. Legacy fluids look up to four further
+    // horizontal steps ahead and never turn straight back.
     fn outlet(&self, w: &str, p: Cell, prev: Cell, remaining: u8) -> u8 {
         let down = offset(p, FACES[0]);
         if down[1] >= 64 && !self.protected(w, down) && matches!(self.state(w, down), 0 | 4962) {
@@ -151,7 +151,7 @@ impl Blocks {
             {
                 continue;
             }
-            let distance = self.outlet(w, q, p, if base == 89 { 2 } else { 1 });
+            let distance = self.outlet(w, q, p, 4);
             best = best.min(distance);
             routes[i] = Some((q, distance));
         }
@@ -347,6 +347,25 @@ mod tests {
         assert_eq!(b.state("w", [-1, 65, 0]), 0);
         assert_eq!(b.state("w", [13, 64, 0]), 4925);
         assert_eq!(b.state("w", [11, 64, 0]), 14);
+    }
+    #[test]
+    fn water_heads_for_a_ledge_four_steps_past_its_first_cell() {
+        // A stone floor at y=64 with a single hole along +x.
+        for (hole, straight) in [(5, true), (6, false)] {
+            let mut b = Blocks::default();
+            let mut cells = vec![([0, 65, 0], 89)];
+            for x in -9..=9 {
+                for z in -9..=9 {
+                    if [x, z] != [hole, 0] {
+                        cells.push(([x, 64, z], 1));
+                    }
+                }
+            }
+            b.restore("w", &cells).unwrap();
+            run(&mut b, 6);
+            assert_eq!(b.state("w", [1, 65, 0]), 90);
+            assert_eq!(b.state("w", [-1, 65, 0]) == 0, straight);
+        }
     }
     #[test]
     fn gravity_support_and_mixing() {

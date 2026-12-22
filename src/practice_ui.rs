@@ -213,6 +213,11 @@ fn buttons(queued: bool) -> [(&'static str, &'static str, Action); 9] {
     slots
 }
 
+/// Send the inventory as the player currently sees it.
+pub(super) fn resync(a: &mut Player, rt: &Runtime) {
+    a.batch(projection(a, rt).resync());
+}
+
 fn projection(a: &Player, rt: &Runtime) -> Inventory {
     let mut inv = a.inventory.clone();
     if lobby(a, rt) {
@@ -808,6 +813,7 @@ pub(super) fn input(
         return Ok(false);
     }
     if opened && matches!(kind, 1 | 26 | 41 | 54 | 66 | 67) {
+        a.refuse_action(kind, body);
         return Ok(true);
     }
     if !overlay || !a.inventory.cursor().is_empty() {

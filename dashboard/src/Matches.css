@@ -87,3 +87,7 @@
 .cameraTools :is(button,select){display:flex;align-items:center;border:1px solid var(--line);background:#24232e;border-radius:8px;min-height:35px;font-size:13px;padding:8px;max-width:100%}
 .cameraTools button:hover,.cameraTools button[aria-pressed=true]{color:var(--accent);background:#392b55}
 .cameraTools select{margin-right:auto}
+.flyPad{display:flex;gap:6px;align-items:center;padding:12px 12px 0}
+.flyPad button{display:none;place-items:center;flex:1;min-width:0;height:48px;border:1px solid var(--line);border-radius:8px;background:#24232e;color:inherit;touch-action:none;user-select:none}
+.flyPad button:active{color:var(--accent);background:#392b55}
+@media(pointer:coarse){.flyPad button{display:grid}.flyPad small{display:none}.cameraTools :is(button,select){min-height:44px;min-width:44px;justify-content:center}}

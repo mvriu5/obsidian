@@ -63,6 +63,13 @@ jobs:
           node-version: 22
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo build --release --locked
+      - name: Integration and hard-kill recovery tests
+        run: |
+          for test in crash persistence practice lobby social terrain container plugin; do
+            echo "::group::$test"
+            node "tools/$test-test.mjs" target/release/obsidian
+            echo "::endgroup::"
+          done
       # Fails on disconnects, wrong results, dirty arenas or a clear slowdown.
       - name: Fight every kit with 50 players
         run: node tools/combat-benchmark.mjs --run target/release/obsidian --clients 50 --minutes 3

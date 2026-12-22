@@ -14,6 +14,10 @@ The server uses the same combat and reach settings for every kit and arena. Gear
 - Airborne projectiles sweep against movement of up to two blocks between consecutive target samples in the same world. New shots, longer gaps in position and world changes use the current target. Impact checks also trace through the projectile hitbox padding toward the target’s body. Fishing rods push away on contact. Reeling only removes the hook.
 - Rod contact requires an unobstructed line from the angler to the target. At identical horizontal positions the cast supplies the push direction. A pearl requires an active owner in its launch world. Glancing hits first try to clear the contacted face without sliding sideways along it. A corner fallback checks up to two blocks along the incoming path and stops at intervening solids.
 
+- Projectile constants were read from the local Java 1.7.10 client. The fishing hook loses 0.04 vertical speed and then 8% of its velocity every tick, so it drops much earlier than a snowball. Pearls, potions, arrows, eggs and snowballs start along the look vector and do not inherit the thrower's movement.
+- A fully drawn bow is critical. It adds a random zero to half the arrow damage plus one, which gives 6 to 10 damage for a plain bow at point-blank range. Partial draws have no bonus. The rod push of 0.37 and 0.29 is a tuned value, not a legacy constant.
+- A block, use or drop action received during a position correction, in a menu or after death is refused with an inventory update and an acknowledgement. The client then removes its predicted block.
+
 ## Reproducible sequences
 
 Run `cargo test -p obsidian-combat legacy_combo` for the input and immunity sequence. Times are milliseconds relative to a fixed test clock. These checks pin Obsidian’s global defaults and do not claim a measured match to a particular historical server.
@@ -31,7 +35,7 @@ Run `cargo test --workspace rod_to_sword_combo` for one overlapping cast, two ti
 
 ## Visual reference
 
-In [Painful’s 2016 Badlion Build UHC Ranked recording](https://www.youtube.com/watch?v=BhN0KU3_72Y&t=152s) the fight moves from bow pressure at 2:32 to close contact by 2:42. Around 2:52–2:53 the opponent lands and moves away, the player swings several times and switches to the fishing rod. This is a useful sequence for checking spacing and responsiveness. The recording cannot establish movement input, RTT, client build or server impulse constants. Keep one global profile and compare server samples in the Combat view.
+In [Painful’s 2016 Badlion Build UHC Ranked recording](https://www.youtube.com/watch?v=BhN0KU3_72Y&t=152s) the fight moves from bow pressure at 2:32 to close contact by 2:42. Around 2:52–2:53 the opponent lands and moves away, the player swings several times and switches to the fishing rod. This is a useful sequence for checking spacing and responsiveness. The recording cannot establish movement input, RTT, client build or server impulse constants. Its frame rate and unknown latency also rule out deriving knockback from it, so the constants come from the 1.7.10 client instead. Keep one global profile and compare server samples in the Combat view.
 
 ## Acceptance checks
 

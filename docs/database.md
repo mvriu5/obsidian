@@ -12,3 +12,7 @@ Practice opens two SQLite connections to `worlds/practice.sqlite3` in WAL mode. 
 The queue holds 128 jobs. Excess queries receive a busy message. If the queue fills with writes, match submission waits for capacity. A failed transaction is logged, reported to connected participants and surfaced by the next flush. An unsuccessful write is not replayed automatically.
 
 Save barriers, direct SQLite backups and season changes wait for earlier jobs. Shutdown joins the worker. A forced process exit can lose jobs still in memory. Do not copy the main SQLite file alone while the server is running as committed data can still be in the WAL.
+
+## Crash test
+
+`node tools/crash-test.mjs [exe]` kills a disposable server without warning during a match, right after an announced result, at five moments of a save and after a ban. The next start must keep the personal inventory, the result, a complete old or new profile, the ban and the replay up to its last five-second checkpoint. Changes since the last save are lost. The test cannot simulate a power failure.

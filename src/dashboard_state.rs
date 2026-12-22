@@ -296,6 +296,77 @@ impl History {
         data
     }
 }
+/// Live view of one match for the 3D camera: bodies, projectiles and, if the
+/// arena changed since `known`, every block that differs from the empty map.
+pub(super) fn scene(
+    players: &[Player],
+    rt: &Runtime,
+    id: usize,
+    known: u64,
+) -> Option<(u64, Value, Option<Value>)> {
+    let slot = id.checked_sub(1)?;
+    let world = *PRACTICE_WORLDS.get(slot)?;
+    let info = rt
+        .matches
+        .get(&slot)
+        .or_else(|| rt.finishes.get(&slot)?.finished.as_ref())?
+        .info
+        .as_ref()?;
+    let bodies: Vec<_> = info
+        .players
+        .iter()
+        .enumerate()
+        .filter_map(|(source, id)| {
+            let p = players
+                .iter()
+                .find(|p| p.id == *id && p.world == world && !p.spectating && !p.closed)?;
+            let armor: Vec<_> = p
+                .inventory
+                .armor_slots()
+                .iter()
+                .map(|s| (!s.is_empty()).then(|| s.item.name()))
+                .collect();
+            Some(json!({"id":p.id,"source":source,"pos":p.pos.map(precise),"yaw":p.yaw,"pitch":p.pitch,
+                "hp":round(f64::from(p.hp)),"sneak":p.sneak,"sprint":p.sprint,"using":p.using_item(),"blocking":p.blocking(),
+                "held":p.inventory.weapon(),"off":p.inventory.held(1).item.name(),"armor":armor}))
+        })
+        .collect();
+    let shots: Vec<_> = rt
+        .projectiles
+        .replay(world, &info.players)
+        .into_iter()
+        .take(512)
+        .map(|(id, item, [x, y, z], owner, [yaw, pitch], _)| {
+            let owner = info.players.iter().position(|p| *p == owner);
+            json!([
+                id,
+                item,
+                precise(x),
+                precise(y),
+                precise(z),
+                owner,
+                yaw,
+                pitch
+            ])
+        })
+        .collect();
+    let revision = rt.blocks.block_revision(world);
+    let tiles = (revision != known).then(|| {
+        rt.blocks
+            .arena_changes(world)
+            .into_iter()
+            .map(|([x, y, z], state)| {
+                let name = crate::blocks::state_name(state).unwrap_or("unknown");
+                json!([x, y, z, state, name])
+            })
+            .collect()
+    });
+    let body = json!({"ready":true,"start":info.start,"tick":rt.practice_time,"rev":revision,"players":bodies,"shots":shots});
+    Some((revision, body, tiles))
+}
+fn precise(n: f64) -> f64 {
+    (n * 1000.).round() / 1000.
+}
 fn surface(rt: &Runtime, world: &str, [cx, cz]: [i32; 2]) -> Value {
     let mut top = [[(63, "minecraft:grass_block"); 33]; 33];
     for x in (cx - 32) >> 4..=(cx + 32) >> 4 {

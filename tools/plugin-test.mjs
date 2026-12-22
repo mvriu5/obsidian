@@ -70,7 +70,7 @@ async function exercise(server) {
   await until(() => b.saw(125, 'PrivateEcho'), 'plugin arguments');
   assert(!a.saw(125, 'PrivateEcho'));
   b.command('staffdemo');
-  await until(() => b.saw(125, 'permission'), 'non-operator rejection');
+  await until(() => b.saw(125, 'Berechtigung'), 'non-operator rejection');
   a.command('staffdemo');
   await until(() => a.saw(117, 'Team'), 'operator title');
   assert(!b.saw(117, 'Team'));

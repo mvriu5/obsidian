@@ -2,6 +2,9 @@ use super::*;
 use crate::{console, dashboard, dashboard_lab::Lab};
 use serde_json::json;
 
+/// Open 3D cameras get every second game tick.
+const SCENE_PERIOD: Duration = Duration::from_millis(100);
+
 pub(super) struct Admin {
     http: Option<dashboard::Dashboard>,
     tasks: operations::Operations,
@@ -10,6 +13,7 @@ pub(super) struct Admin {
     lab: Lab,
     sample: Instant,
     refresh: Instant,
+    scene: Instant,
 }
 impl Admin {
     pub(super) fn open(port: u16) -> Option<Self> {
@@ -30,6 +34,7 @@ impl Admin {
             lab: Default::default(),
             sample: Instant::now(),
             refresh: Instant::now(),
+            scene: Instant::now(),
         })
     }
     pub(super) fn tick(&mut self, players: &mut [Player], rt: &mut Runtime, m: &Metrics) {
@@ -61,6 +66,12 @@ impl Admin {
                 Err(msg) => json!({"ok":false,"error":msg}),
             };
             let _ = reply.try_send(response);
+        }
+        if now >= self.scene {
+            self.scene = now + SCENE_PERIOD;
+            for (id, revision) in http.watched() {
+                http.publish_scene(id, dashboard_state::scene(players, rt, id, revision));
+            }
         }
         if now >= self.sample {
             self.history.sample(players, rt, m);
