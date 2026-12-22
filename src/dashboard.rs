@@ -135,6 +135,8 @@ struct Shared {
     start: Instant,
     activity: AtomicU64,
     latest: Mutex<Option<Arc<Snapshot>>>,
+    // Freeing a large snapshot takes time the simulation should not spend.
+    retired: Mutex<Vec<Arc<Snapshot>>>,
 }
 pub struct Dashboard {
     shared: Arc<Shared>,
@@ -161,7 +163,11 @@ impl Dashboard {
             bytes: Default::default(),
         });
         if let Ok(mut current) = self.shared.latest.lock() {
-            *current = Some(next);
+            let old = current.replace(next);
+            drop(current);
+            if let Ok(mut retired) = self.shared.retired.lock() {
+                retired.extend(old);
+            }
         }
     }
     pub fn poll(&self) -> Option<(Value, Reply)> {
@@ -208,6 +214,7 @@ fn listen(port: u16) -> io::Result<Dashboard> {
         start: Instant::now(),
         activity: 0.into(),
         latest: Mutex::new(None),
+        retired: Mutex::default(),
     });
     // Fixed pool bounds both slow readers and action waiters. Drop the
     // listener's sender on shutdown to release waiting workers.
@@ -234,9 +241,15 @@ fn listen(port: u16) -> io::Result<Dashboard> {
         .name("dashboard-listener".into())
         .spawn(move || {
             while !stop.stop.load(Relaxed) {
+                let old = std::mem::take(&mut *stop.retired.lock().expect("retired snapshots"));
+                drop(old);
                 match listener.accept() {
                     Ok((s, _)) => {
-                        let _ = send.try_send(s);
+                        // Windows sockets inherit the listener's nonblocking
+                        // mode. Requests and large replies would be cut short.
+                        if s.set_nonblocking(false).is_ok() {
+                            let _ = send.try_send(s);
+                        }
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(25))
@@ -394,6 +407,19 @@ fn serve(stream: &mut TcpStream, server: &Shared) -> io::Result<()> {
             match crate::arena::moderation::page(before) {
                 Ok(v) => respond(stream, 200, "application/json", v.to_string().as_bytes()),
                 Err(_) => fail(stream, (503, "Verlauf nicht erreichbar.")),
+            }
+        }
+        path if path.starts_with("/api/cases?replay=") => {
+            if role == Role::Viewer {
+                return fail(stream, FORBIDDEN);
+            }
+            let id = &path["/api/cases?replay=".len()..];
+            if id.len() != 16 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return fail(stream, INVALID);
+            }
+            match crate::arena::moderation::replay_marks(id) {
+                Ok(v) => respond(stream, 200, "application/json", v.to_string().as_bytes()),
+                Err(_) => fail(stream, (503, "Hinweise nicht erreichbar.")),
             }
         }
         path if path.starts_with("/api/replay?id=") => {
@@ -610,6 +636,24 @@ mod tests {
         assert!(!s.contains("Access-Control-Allow-Origin"));
         assert!(s.contains("frame-ancestors 'none'"));
         assert!(s.contains("frame-src http://127.0.0.1:8765"));
+    }
+
+    #[test]
+    fn late_request_and_large_reply_survive() {
+        let server = listen(0).unwrap();
+        server.publish(json!({"players":["x".repeat(6_000_000)]}));
+        let host = server.shared.host.clone();
+        let mut stream = TcpStream::connect(&host).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        // Let a worker start reading before the request arrives.
+        thread::sleep(Duration::from_millis(150));
+        write!(stream, "GET /api/state HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        thread::sleep(Duration::from_millis(150));
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains(&format!("Content-Length: {}\r\n", body.len())));
+        assert!(serde_json::from_str::<Value>(body).is_ok());
     }
 
     #[test]

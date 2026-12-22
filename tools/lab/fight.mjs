@@ -27,8 +27,51 @@ function nearest(client, pos, names) {
   return best;
 }
 
-export function createFighter(client) {
+// interval: ticks between clicks. delay: ticks behind the target's last known
+// position. error: aim deviation in degrees. Without a skill the fighter keeps
+// perfect aim, which the packet fixtures rely on.
+const levels = {
+  beginner:{interval:6,delay:4,error:9,range:2.6,heal:7},
+  average:{interval:3,delay:2,error:4,range:2.85,heal:11},
+  expert:{interval:2,delay:1,error:1.2,range:2.95,heal:13}
+};
+const steady = {interval:4,delay:0,error:0,range:2.95,heal:13};
+// Styles: rush holds W, strafe circles the target, reset releases W after each
+// hit, defensive blockhits and backs off when low. See rules.mjs for the lists.
+
+// A game client only sends an attack while its crosshair is on the target.
+// Otherwise the click is a swing in the air.
+function onTarget(eye,yaw,pitch,p) {
+  const a = yaw/DEG, b = pitch/DEG;
+  const ray = [-Math.sin(a)*Math.cos(b),-Math.sin(b),Math.cos(a)*Math.cos(b)];
+  let near = 0, far = 3;
+  for (const [i,min,max] of [[0,p.x-.3,p.x+.3],[1,p.y,p.y+1.8],[2,p.z-.3,p.z+.3]]) {
+    if (Math.abs(ray[i]) < 1e-9) {
+      if (eye[i] < min || eye[i] > max) return false;
+      continue;
+    }
+    const t = [(min-eye[i])/ray[i],(max-eye[i])/ray[i]];
+    near = Math.max(near,Math.min(...t));
+    far = Math.min(far,Math.max(...t));
+  }
+  return near <= far;
+}
+
+// Small seeded generator, so a benchmark repeats the same decisions.
+export function randomFrom(seed) {
+  let a = seed>>>0;
+  return () => {
+    a = (a+0x6d2b79f5)|0;
+    let t = Math.imul(a^(a>>>15),1|a);
+    t = (t+Math.imul(t^(t>>>7),61|t))^t;
+    return ((t^(t>>>14))>>>0)/4294967296;
+  };
+}
+
+export function createFighter(client,{skill,style='rush',random=Math.random}={}) {
+  const level = levels[skill] ?? steady;
   let pos, velocity, selected, running, time, nextAttack, nextHeal, nextSpeed, nextPearl;
+  let side, nextSide, release, guard, retreat, nextRetreat, drift, trail, tracked;
   let actionUntil, nextSwap, sequence = 0;
   let goal, bedAttempts, nextBed, nextFire, bowRelease;
   const additions = new Set();
@@ -36,7 +79,12 @@ export function createFighter(client) {
     pos = client.pos?.slice();
     velocity = [0,0,0];
     selected = null;
-    running = false;
+    running = 0;
+    side = random()<.5 ? 1 : -1;
+    nextSide = release = guard = retreat = nextRetreat = 0;
+    drift = [0,0];
+    trail = [];
+    tracked = null;
     time = nextAttack = nextHeal = nextSpeed = actionUntil = nextSwap = 0;
     nextPearl = 10;
     goal = null;
@@ -49,7 +97,9 @@ export function createFighter(client) {
     if (e.type === 'teleport') {
       pos = e.pos.slice();
       velocity = [0,0,0];
-      running = false;
+      running = 0;
+      guard = 0;
+      trail = [];
       bowRelease = 0;
       actionUntil = 0;
       selected = null;
@@ -90,7 +140,7 @@ export function createFighter(client) {
       }
       return true;
     }
-    if (client.hp <= 13 && time >= nextHeal) {
+    if (client.hp <= level.heal && time >= nextHeal) {
       if (soup >= 0) {
         use(soup,yaw,0,1);
         nextHeal = time+5;
@@ -160,6 +210,25 @@ export function createFighter(client) {
     nextBed=time+12;
   }
 
+  // Delayed observation plus slowly wandering error, like a mouse correction.
+  function observe(p) {
+    if (tracked !== p.id) { trail = []; tracked = p.id; }
+    trail.push([p.x,p.y,p.z]);
+    if (trail.length > level.delay+1) trail.shift();
+    if (level.error) drift = drift.map(v => v*.8+(random()+random()-1)*level.error*.9);
+    const [x,y,z] = trail[0];
+    return {id:p.id,x,y,z};
+  }
+  function block(yaw,pitch) {
+    if (![1058,1068,1073].includes(client.slots[36+(selected??0)]?.item)) return;
+    client.send(67,vi(0),vi(++sequence),floats(yaw,pitch));
+    guard = time+3;
+  }
+  function unblock() {
+    client.send(41,vi(6),Buffer.alloc(8),vi(1),vi(++sequence));
+    guard = 0;
+  }
+
   function clear(x,z) {
     for (const dx of [-0.3,0.3]) for (const dz of [-0.3,0.3]) {
       const cell = [Math.floor(x+dx),FLOOR,Math.floor(z+dz)];
@@ -174,7 +243,9 @@ export function createFighter(client) {
     if (client.closed || client.hp <= 0 || !pos) return;
     time++;
     const active = mode === 'fight' || mode === 'approach';
-    const p = active && nearest(client,pos,targetName);
+    const seen = active && nearest(client,pos,targetName);
+    const p = seen && observe(seen);
+    if (guard && time >= guard) unblock();
     const [x,y,z] = pos;
     const beds = kit==='bedfight' || kit==='fireballfight';
     const advance = mode==='fight' && (kit==='bridge' || (beds && bedAttempts<3));
@@ -189,15 +260,37 @@ export function createFighter(client) {
     const grounded = y === floorAt(x,z,dohyo);
     if (!advance && !p && !running && grounded && !velocity.some(Boolean)) return;
     const stop = advance ? (beds ? 2 : .3) : kit==='archer' && client.slots.some(s=>s.item===1032) ? 13 : 2.2;
-    const walk = gap > stop && time >= actionUntil;
-    if (walk !== running) {
-      client.send(43,vi(walk ? 65 : 0));
-      running = walk;
+    const free = time >= actionUntil && !guard;
+    const duel = mode==='fight' && p && !advance && gap < 5;
+    if (style==='defensive' && duel && client.hp <= 8 && time >= nextRetreat) {
+      retreat = time+15;
+      nextRetreat = time+80;
     }
-    const speed = walk ? Math.min(gap-stop,0.28) / gap : 0;
+    const back = duel && free && time < retreat;
+    const walk = !back && gap > stop && free && time >= release;
+    // Stay on the small Dohyo instead of circling over its rim.
+    const circle = style==='strafe' && duel && free && !dohyo && gap > .5;
+    if (circle && time >= nextSide) {
+      side = random()<.5 ? 1 : -1;
+      nextSide = time+12+Math.floor(random()*18);
+    }
+    const keys = (walk ? 65 : back ? 2 : 0) | (circle ? side > 0 ? 8 : 4 : 0);
+    if (keys !== running) {
+      client.send(43,vi(keys));
+      running = keys;
+    }
+    let speed = walk ? Math.min(gap-stop,0.28) / gap : back ? -.13/gap : 0;
+    let mx = dx*speed, mz = dz*speed;
+    if (circle) {
+      mx -= dz/gap*side*.18;
+      mz += dx/gap*side*.18;
+      const length = Math.hypot(mx,mz);
+      if (length > .28) { mx *= .28/length; mz *= .28/length; }
+    }
+    speed = gap ? Math.hypot(mx,mz)/gap : 0;
     const acceleration = grounded ? 0.454 : 0.09;
     const [vx,vy,vz] = velocity;
-    let nx = x + vx + dx*speed*acceleration, nz = z + vz + dz*speed*acceleration;
+    let nx = x + vx + mx*acceleration, nz = z + vz + mz*acceleration;
     if (!clear(nx,nz)) {
       // Slide around player-placed blocks in BuildUHC.
       if (clear(nx,z) && Math.abs(nx-x)>0.01) nz = z;
@@ -216,9 +309,10 @@ export function createFighter(client) {
     pos = [nx,ny,nz];
     const aim = marker ? {x:goal+.5,y:64.35,z:.5} : p;
     const distance = aim ? Math.hypot(aim.x-nx,aim.z-nz) : 0;
-    const yaw = aim ? Math.atan2(nx-aim.x,aim.z-nz)*DEG : 0;
+    const yaw = aim ? Math.atan2(nx-aim.x,aim.z-nz)*DEG + (marker ? 0 : drift[0]) : 0;
     const drop = kit==='archer' ? .025*(distance/3)**2 : 0;
-    const pitch = aim ? Math.atan2(ny+1.62-aim.y-1.15-drop,distance)*DEG : 0;
+    const pitch = aim ? Math.max(-90,Math.min(90,
+      Math.atan2(ny+1.62-aim.y-1.15-drop,distance)*DEG + (marker ? 0 : drift[1]*.5))) : 0;
     const coords = Buffer.alloc(24);
     pos.forEach((value,i) => coords.writeDoubleBE(value,i*8));
     client.send(31,coords,floats(yaw,pitch),vi(ny === floor ? 1 : 0));
@@ -229,10 +323,14 @@ export function createFighter(client) {
     }
     if (!p) return;
     if (kit!=='sumo' && items(yaw,distance,kit)) return;
-    if (Math.hypot(distance,ny-p.y) <= 2.95 && time >= nextAttack) {
+    if (guard) return;
+    if (Math.hypot(distance,ny-p.y) <= level.range && time >= nextAttack) {
       client.send(46);
+      nextAttack = time+level.interval;
+      if (!onTarget([nx,ny+1.62,nz],yaw,pitch,seen)) return;
       client.send(1,vi(p.id));
-      nextAttack = time+4;
+      if (style==='reset') release = time+2;
+      if (style==='defensive' && random()<.35) block(yaw,pitch);
     }
   }
   return {tick,event,reset};

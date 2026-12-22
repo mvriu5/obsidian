@@ -259,6 +259,7 @@ node tools/online-test.mjs target/debug/obsidian
 node tools/plugin-test.mjs target/debug/obsidian
 node tools/velocity-test.mjs target/debug/obsidian
 node tools/verify-server.mjs target/debug/obsidian 10 45
+node tools/combat-benchmark.mjs --run target/release/obsidian --clients 50 --minutes 3
 ```
 
 On Windows use `target/debug/obsidian.exe`. To exercise a locally installed proxy, run `node tools/proxy-test.mjs target/debug/obsidian path/to/velocity.jar` with Java on your path.

@@ -30,7 +30,7 @@ The archive contains game state sampled on server ticks. A projectile that spawn
 
 The archive worker writes `worlds/replays/<id>.json.gz` and a matching `.meta` summary. The newest 80 summaries populate the dashboard and in-game lists. Older IDs keep working. Monitor disk usage and archive both files together when retiring old clips. Anyone on the server who has the ID can view a clip including recorded names. Personal lists use display names.
 
-The dashboard uses `GET /api/replay?id=<id>`. The response contains the summary plus `frames` in tick order. Each frame has a tick and one entry per participant in the summary's order. An entry is either null or `[x,y,z,yaw,pitch,hp,sneaking,hits]`. The reader rejects clips larger than 64 MiB compressed or expanded.
+The dashboard uses `GET /api/replay?id=<id>`. The response contains the summary plus `frames` in tick order. Each frame has a tick and one entry per participant in the summary's order. An entry is either null or `[x,y,z,yaw,pitch,hp,sneaking,hits]`. `GET /api/cases?replay=<id>` returns the moderation marks for a clip and requires at least the moderator role. The reader rejects clips larger than 64 MiB compressed or expanded.
 
 Version 2 adds `events` with `tick`, `kind` and `data`, plus `keyframes` every 100 ticks. Each keyframe contains persistent state through its tick, relative to the map template. To seek, select the last keyframe at or before the destination, apply only subsequent state changes through that tick and read its player frame. This skips earlier one-shot sounds and animations. Archives are server-owned files and should remain writable only by trusted operators.
 

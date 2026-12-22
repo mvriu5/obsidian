@@ -6,6 +6,14 @@ export function resolvePing(value=0,index=0) {
     'Ping muss zwischen 10 und 150 ms liegen, 0 (aus) oder -1 (gemischt).');
   return value===-1 ? profiles[index%profiles.length] : value;
 }
+export const maxPlayers = 50;
+export const skills = ['beginner','average','expert'];
+export const styles = ['rush','strafe','reset','defensive'];
+// Spread levels and styles so neighbours in a pairing differ.
+export function lineup(skill,index) {
+  if (!skill) return {};
+  return {skill:skill==='mixed'?skills[index%3]:skill,style:styles[index%4]};
+}
 export const modes = ['fight','approach','passive'];
 export const scenarios = ['rotation','ranked','disconnect','party','builduhc'];
 export const validName = s => typeof s === 'string' && /^[a-zA-Z0-9_]{3,16}$/.test(s);
@@ -13,22 +21,25 @@ export function check(value, message) {
   if (!value) throw new Error(message);
 }
 export function config(input) {
-  const {name, mode='fight', autoAccept=false, target=''} = input;
+  const {name, mode='fight', autoAccept=false, target='', skill, style} = input;
+  check((skill===undefined || skills.includes(skill)) && (style===undefined || styles.includes(style)),'Unbekannte Spielstärke oder Strategie.');
   check(validName(name), 'Name muss aus 3–16 Buchstaben, Ziffern oder Unterstrichen bestehen.');
   check(modes.includes(mode) && typeof autoAccept === 'boolean', 'Ungültiges Verhalten.');
   check(target === '' || validName(target) && target.toLowerCase() !== name.toLowerCase(), 'Ungültiger Gegner.');
   resolvePing(input.ping);
   const {jitter=0,loss=0}=input;
   check(Number.isInteger(jitter)&&jitter>=0&&jitter<=100&&Number.isInteger(loss)&&loss>=0&&loss<=20,'Ungültiges Netzwerkprofil.');
-  return {name, mode, autoAccept, target, ping:input.ping??0,...(input.jitter!==undefined?{jitter}:{}),...(input.loss!==undefined?{loss}:{})};
+  return {name, mode, autoAccept, target, ping:input.ping??0,...(input.jitter!==undefined?{jitter}:{}),...(input.loss!==undefined?{loss}:{}),
+    ...(skill?{skill}:{}),...(style?{style}:{})};
 }
-export function plan({scenario, count, limit, kit, ping}) {
+export function plan({scenario, count, limit, kit, ping, skill}) {
   check(scenarios.includes(scenario) && kits.includes(kit), 'Unbekanntes Szenario oder Kit.');
-  check(Number.isInteger(count) && count >= 2 && count <= 32 && count % (scenario==='party'?4:2) === 0,
-    '2–32 Spieler, gerade Anzahl, für 2v2 ein Vielfaches von vier.');
+  check(Number.isInteger(count) && count >= 2 && count <= maxPlayers && count % (scenario==='party'?4:2) === 0,
+    '2–50 Spieler, gerade Anzahl, für 2v2 ein Vielfaches von vier.');
   check(Number.isInteger(limit) && limit >= 1 && limit <= 100, '1–100 Runden pro Gruppe.');
   resolvePing(ping);
-  return {scenario,count,limit,kit:scenario==='builduhc'?'builduhc':kit,...(ping===undefined?{}:{ping})};
+  check(skill===undefined || skill==='mixed' || skills.includes(skill),'Unbekannte Spielstärke.');
+  return {scenario,count,limit,kit:scenario==='builduhc'?'builduhc':kit,...(ping===undefined?{}:{ping}),...(skill?{skill}:{})};
 }
 export function command(raw) {
   check(typeof raw === 'string' && /^[A-Za-z0-9_ /-]{1,80}$/.test(raw),'Ungültiger Befehl.');

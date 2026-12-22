@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {plan,command,config,update,resolvePing} from './rules.mjs';
+import {plan,command,config,update,resolvePing,lineup,skills,styles} from './rules.mjs';
 import {lobbyReady,verifyGroup,verifyScore} from './scenarios.mjs';
 import {settings} from './sandbox.mjs';
 import {handler} from './main.mjs';
@@ -23,7 +23,7 @@ test('practice-only command grammar and name limits',()=>{
 test('limits and room size',()=>{
   const base={scenario:'party',count:4,limit:10,kit:'combo'};
   assert.deepEqual(plan(base),base);
-  for(const opts of [{count:2},{count:36},{limit:0},{limit:101},{limit:1.5},{kit:'other'}])
+  for(const opts of [{count:2},{count:52},{limit:0},{limit:101},{limit:1.5},{kit:'other'}])
     assert.throws(()=>plan({...base,...opts}));
   assert.equal(plan({...base,scenario:'builduhc'}).kit,'builduhc');
 });
@@ -153,4 +153,17 @@ test('a quick restart waits for the previous sockets to leave before joining',as
   assert.equal(attempts,1);
   assert.equal(counts.length,0);
   assert.match(lab.run.detail,/Fixture reached join/);
+});
+
+test('skill selection is validated and mixed lineups differ within a pair',()=>{
+  const base={scenario:'rotation',count:50,limit:1,kit:'classic'};
+  assert.equal(plan({...base,skill:'mixed'}).skill,'mixed');
+  assert.throws(()=>plan({...base,skill:'pro'}));
+  assert.throws(()=>config({name:'Tester',style:'fly'}));
+  assert.deepEqual(lineup(undefined,3),{});
+  const rows=Array.from({length:50},(_,i)=>lineup('mixed',i));
+  for(let i=0;i<50;i+=2) assert.notDeepEqual(rows[i],rows[i+1]);
+  assert.deepEqual(new Set(rows.map(r=>r.skill)),new Set(skills));
+  assert.deepEqual(new Set(rows.map(r=>r.style)),new Set(styles));
+  assert.equal(new Set(rows.map(r=>r.skill+r.style)).size,12);
 });

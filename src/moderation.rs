@@ -14,6 +14,9 @@ fn now() -> i64 {
 pub(super) struct Moderation {
     db: Connection,
     staff: Vec<i32>,
+    // The simulation thread builds dashboard snapshots several times a second.
+    // Writes clear this copy. Expiring penalties need a refresh every second.
+    view: std::cell::RefCell<Option<(Instant, Value)>>,
 }
 
 fn identity(name: &str, uuid: [u8; 16], verified: bool) -> String {
@@ -62,9 +65,14 @@ impl Moderation {
  CREATE INDEX IF NOT EXISTS by_review ON cases(review,id);
         CREATE INDEX IF NOT EXISTS by_actor ON cases(actor COLLATE NOCASE,kind,at);
         CREATE INDEX IF NOT EXISTS by_expiry ON cases(until);
+        CREATE INDEX IF NOT EXISTS by_replay ON cases(replay) WHERE replay IS NOT NULL;
         ",
         )?;
-        Ok(Self { db, staff: vec![] })
+        Ok(Self {
+            db,
+            staff: vec![],
+            view: Default::default(),
+        })
     }
     pub(super) fn refresh_staff(&mut self, players: &[Player]) {
         self.staff.clear();
@@ -145,6 +153,7 @@ impl Moderation {
             dst.extend(metrics);
         }
         let replay = replay.map(|(key, _)| key);
+        self.view.take();
         self.db.execute(
             "INSERT INTO cases(at,profile,name,kind,category,reason,actor,review,replay,evidence)
              VALUES(?,?,?,?,?,?,?,'open',?,?)",
@@ -158,6 +167,7 @@ impl Moderation {
             return Err("Dauer muss 1 bis 43200 Minuten betragen.".into());
         }
         let at = now();
+        self.view.take();
         let changed = self
             .db
             .execute(
@@ -174,6 +184,7 @@ impl Moderation {
     }
 
     fn resolve(&mut self, id: i64, status: Option<&str>) -> Result<String, String> {
+        self.view.take();
         let tx = self.db.transaction().map_err(failed)?;
         let at = now();
         let (changed, kind, label) = match status {
@@ -243,23 +254,62 @@ impl Moderation {
                     r.get::<_, i64>(0)
                 })?;
         let levels=self.db.prepare_cached("SELECT max(name),category,count(*) FROM cases WHERE kind='flag' AND review!='dismissed' AND at>? GROUP BY profile,category ORDER BY count(*) DESC LIMIT 256")?.query_map([at-900],|row|Ok(json!({"name":row.get::<_,String>(0)?,"check":row.get::<_,String>(1)?,"level":row.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(
-            json!({"active":active,"history":history,"open":open,"staff":self.staff,"levels":levels}),
-        )
+        Ok(json!({"active":active,"history":history,"open":open,"levels":levels}))
     }
     pub(super) fn snapshot(&self) -> Value {
-        self.rows().unwrap_or_else(
-            |e| json!({"error":failed(e),"active":[],"history":[],"open":0,"staff":self.staff}),
-        )
+        let mut view = self.view.borrow_mut();
+        if view
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(1))
+        {
+            let rows = self.rows().unwrap_or_else(
+                |e| json!({"error":failed(e),"active":[],"history":[],"open":0,"levels":[]}),
+            );
+            *view = Some((Instant::now(), rows));
+        }
+        let mut result = view.as_ref().unwrap().1.clone();
+        result["staff"] = json!(self.staff);
+        result
     }
 }
 
-pub(crate) fn page(before: i64) -> rusqlite::Result<Value> {
+fn reader() -> rusqlite::Result<Connection> {
     let db = Connection::open_with_flags(
         "worlds/moderation.sqlite3",
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     db.busy_timeout(Duration::from_millis(150))?;
+    Ok(db)
+}
+/// Flags and reports as timeline marks. They stay in this database because
+/// anyone who knows a replay ID can open the clip itself.
+pub(crate) fn replay_marks(id: &str) -> rusqlite::Result<Value> {
+    marks(&reader()?, id)
+}
+fn marks(db: &Connection, id: &str) -> rusqlite::Result<Value> {
+    let rows = db
+        .prepare(
+            "SELECT id,name,kind,category,reason,review,evidence FROM cases
+             WHERE replay=? AND kind IN ('flag','report') ORDER BY id LIMIT 200",
+        )?
+        .query_map([id], |r| {
+            let tick = r
+                .get::<_, Option<String>>(6)?
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| v["replayTick"].as_u64());
+            Ok(
+                json!({"case":r.get::<_,i64>(0)?,"player":r.get::<_,String>(1)?,
+                "kind":r.get::<_,String>(2)?,"check":r.get::<_,String>(3)?,
+                "reason":r.get::<_,String>(4)?,"review":r.get::<_,String>(5)?,"tick":tick}),
+            )
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Value::Array(
+        rows.into_iter().filter(|r| r["tick"].is_u64()).collect(),
+    ))
+}
+pub(crate) fn page(before: i64) -> rusqlite::Result<Value> {
+    let db = reader()?;
     let rows=db.prepare("SELECT id,at,name,kind,category,reason,actor,until,review,replay,evidence,revoked FROM cases WHERE id<? ORDER BY id DESC LIMIT 40")?.query_map([before],|r|{
 let evidence=r.get::<_,Option<String>>(10)?.and_then(|s|serde_json::from_str::<Value>(&s).ok());
 Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,i64>(1)?,"name":r.get::<_,String>(2)?,
@@ -492,6 +542,11 @@ mod tests {
         assert_eq!(state["history"][0]["evidence"]["lagGrace"], false);
         assert_eq!(state["history"][0]["check"], "Pitch");
         assert!(state["history"][0]["evidence"]["frames"][0]["t"].is_number());
+        let marks = marks(&m.db, "test1").unwrap();
+        assert_eq!(marks.as_array().unwrap().len(), 1);
+        assert_eq!(marks[0]["tick"], 42);
+        assert_eq!(marks[0]["check"], "Pitch");
+        assert_eq!(super::marks(&m.db, "other").unwrap(), json!([]));
     }
 
     #[test]

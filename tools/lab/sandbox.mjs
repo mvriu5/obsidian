@@ -11,17 +11,18 @@ export const labDashboardUrl="http://127.0.0.1:"+labDashboardPort;
 export const settings = (port,dashboard=false) => [
   'port='+port,'view_distance=4','local_admin=false','operators=[]','pvp=true',
   '[practice]','enabled=true','lobby=true',
-  '[network]','dashboard_port='+(dashboard?labDashboardPort:0),'bind="127.0.0.1"','online_mode=false','max_players=40','compression=256',
+  '[network]','dashboard_port='+(dashboard?labDashboardPort:0),'bind="127.0.0.1"','online_mode=false','max_players=60','compression=256',
   'motd="Obsidian Practice Lab"','[combat]',''
 ].join('\n');
 
 export class Sandbox {
   port=25566;
   ready=false;
+  constructor(exe) { this.exe=exe; }
   metrics={players:null,tps:null,mspt:null,memoryMiB:null};
   async start(log,exit,dashboard=false) {
     const managed=process.argv.includes('--managed') && process.env.OBSIDIAN_LAB_EXE;
-    const exe=managed||fileURLToPath(new URL('../../obsidian-0.30.exe',import.meta.url));
+    const exe=this.exe||managed||fileURLToPath(new URL('../../obsidian-0.30.exe',import.meta.url));
     await access(exe).catch(()=>{throw Error('Server-Build für das Lab fehlt im Projektordner.');});
     this.dir=await mkdtemp(join(tmpdir(),'obsidian-lab-'));
     await writeFile(join(this.dir,'obsidian.toml'),settings(this.port,dashboard),{flag:'wx'});

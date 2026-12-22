@@ -1,0 +1,75 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+      - run: cargo fmt --all --check
+      - run: cargo test --workspace --locked
+
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Lab and offline driver checks
+        run: |
+          node --test tools/lab/*.test.mjs
+          for tool in benchmark combat-benchmark regression soak; do node "tools/$tool.mjs" --self-test; done
+      - name: Updater tests
+        run: python3 -B -m unittest discover -s deploy -p 'test_*.py'
+      - name: Dashboard bundle matches its source
+        working-directory: dashboard
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          git diff --exit-code -- dist
+
+  combat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      # Fails on disconnects, wrong results, dirty arenas or a clear slowdown.
+      - name: Fight every kit with 50 players
+        run: node tools/combat-benchmark.mjs --run target/release/obsidian --clients 50 --minutes 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: combat-benchmark
+          path: benchmark-combat-*.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
